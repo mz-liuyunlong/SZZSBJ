@@ -66,16 +66,12 @@ class Board(BaseModel):
 
 
 def allowed(db: Session, user: Principal) -> set[str] | None:
-    if user.is_super_admin and user.user_id.isdecimal() and int(user.user_id) > 0:
-        return None
-    if not user.user_id.isdecimal():
-        return set()
     repo = RbacRepository(db)
     if not {"primary", "*"}.intersection(
-        repo.resolve_user_data_scope(user_id=int(user.user_id), scope_type="source_account")
+        repo.resolve_business_scope(user, scope_type="source_account")
     ):
         return set()
-    values = repo.resolve_user_data_scope(user_id=int(user.user_id), scope_type="finance_store")
+    values = repo.resolve_business_scope(user, scope_type="finance_store")
     return None if "*" in values else {v for v in values if v.isdecimal()}
 
 

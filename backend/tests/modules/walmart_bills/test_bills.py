@@ -133,11 +133,9 @@ def test_live_schedule_refresh():
     assert read_schedules(db).lingxing.state == "disabled"
 
 
-def test_legacy_principal_scope(monkeypatch):
-    from types import SimpleNamespace
-
-    assert api.allowed(None, SimpleNamespace(is_super_admin=True, user_id="10")) is None
-    assert api.allowed(None, SimpleNamespace(is_super_admin=True, user_id="preview")) == set()
+def test_business_principal_scope(monkeypatch):
+    assert api.allowed(None, Principal(is_super_admin=True, user_id="10")) is None
+    assert api.allowed(None, Principal(is_super_admin=True, user_id="preview")) == set()
     monkeypatch.setattr(
         api.RbacRepository,
         "resolve_user_data_scope",
@@ -145,7 +143,7 @@ def test_legacy_principal_scope(monkeypatch):
             {"primary"} if scope_type == "source_account" else {"101"}
         ),
     )
-    assert api.allowed(None, SimpleNamespace(is_super_admin=False, user_id="10")) == {"101"}
+    assert api.allowed(None, Principal(is_super_admin=False, user_id="10")) == {"101"}
 
 
 def test_archive_validates_totals_and_early_period(tmp_path):
