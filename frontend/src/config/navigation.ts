@@ -161,6 +161,7 @@ export const navigation: NavigationGroup[] = [
     icon: createElement(AppstoreOutlined, { 'aria-hidden': true }),
     children: [
       page('products', 'product_management', '产品管理', '/products/management'),
+      page('products', 'walmart_products', 'Walmart产品', '/products/walmart-products', { status: 'testing', readOnly: true, migrationMode: 'native', source: 'openapi', viewPermissionKey: 'page:products:walmart-products:view' }),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management', {
         help: { enabled: true, title: 'Listing管理使用说明', helpUrl: '/help/listing-management.html', openInNewTab: true },
       }),

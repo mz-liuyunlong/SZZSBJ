@@ -167,3 +167,7 @@ Registry Status: `draft; approved only after owner review and merge`
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
+
+## WM-VIEWS
+
+[Walmart 商品与仓储费只读查询](WM-VIEWS.md) · feat/walmart-product-storage-views-20261228 · 312af2a · draft

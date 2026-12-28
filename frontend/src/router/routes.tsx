@@ -41,6 +41,8 @@ import ApprovalWorkspacePage from "@/pages/data-center/approval-workspace/Approv
 import ApiDocsPage from "@/pages/data-center/ApiDocsPage";
 import DataImportPage from "@/pages/data-center/DataImportPage";
 import FinancePageSwitch from "@/pages/finance/FinancePageSwitch";
+import WalmartProductsPage from "@/pages/products/WalmartProductsPage";
+import WalmartStorageFeePage from "@/pages/warehouse/walmart-storage-fee/WalmartStorageFeePage";
 import WfsFeeAlertPage from "@/pages/warehouse/WfsFeeAlertPage";
 import PurchaseBoardPage from "@/pages/pmc/purchase-board/PurchaseBoardPage";
 import DomesticWarehousePage from "@/pages/pmc/domestic-warehouse/DomesticWarehousePage";
@@ -190,6 +192,8 @@ function BusinessRoute({
           <ProductManagementPage page={page} preferenceScope={activeUser.username} />
         ) : page.key === "products_woocommerce_product_management" ? (
           <WooCommerceProductManagementPage permissions={activeUser.permissions} page={page} canManage={activeUser.permissions.includes("*")} />
+        ) : page.key === "products_walmart_products" ? (
+          <WalmartProductsPage page={page} />
         ) : page.key === "products_listing_management" ? (
           <ListingManagementPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "products_new_product_analysis" ? (
@@ -230,6 +234,8 @@ function BusinessRoute({
           <OperationLogPage page={page} />
         ) : page.key === "operations_plan" ? (
           <OperationPlanPage page={page} />
+        ) : page.key === "warehouse_storage_fee" ? (
+          <WalmartStorageFeePage page={page} />
         ) : page.key === "warehouse_wfs_fee_alert" ? (
           <WfsFeeAlertPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "pmc_purchase_board" ? (

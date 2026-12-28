@@ -933,3 +933,8 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 五个 alert_scripts 任务复用 ops_alert_script_runs.summary 保存当日已确认的投递 UUID、尝试次数、失败及去重数量。ops_alert_script_marks 中 ARR-05-ACK 记录目标和商品组合的回执，ARR-05 表示商品已获全部当前目标确认。无新表、接口或权限。见[投递与回滚说明](../delivery/alert-delivery-retry.md)。
 
 任务中心 WFS 同批进度复用现有运行查询。以 gov_integration_sync_run_events 的可见任务为起点，从 ops_walmart_wfs_report_jobs 读取同次排期同范围的自动费用任务，按同店同源关联 raw_walmart_wfs_fee_files 统计行数。仅返回授权店铺，详见 [同步任务 API](../api/integration-sync-task-api.md)。
+
+## WM-VIEWS · Walmart 商品与仓储费只读查询
+
+[数据来源、读写边界和接口](../tasks/WM-VIEWS.md)
+
