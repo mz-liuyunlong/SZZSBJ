@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from backup_scope import backup_scope
+
 
 def git(*args):
     return subprocess.check_output(["git", *args]).decode().strip()
@@ -37,6 +39,9 @@ TOOLS = {
     "frontend/AGENTS.md",
     "infra/deploy/README.md",
     "infra/deploy/release_tier.py",
+    "infra/deploy/backup_scope.py",
+    "infra/deploy/backup-if-needed.sh",
+    "infra/deploy/test_backup_scope.py",
     "infra/deploy/frontend_release.py",
     "infra/deploy/test_frontend_release.py",
 }
@@ -73,7 +78,7 @@ def kind(path):
     return "review"
 
 
-def plan(backend, frontend, target):
+def plan(backend, frontend, target, data_change="none"):
     # A newer frontend must never hide a pending migration or a gateway change.
     server = changes(backend, target)
     ui = changes(frontend, target)
@@ -90,7 +95,12 @@ def plan(backend, frontend, target):
         ),
         "none",
     )
+    scope = backup_scope(backend, target, groups.get("database", []), data_change)
+    if data_change != "none" and tier in ("none", "frontend", "backend"):
+        tier = "database"
     return {
+        **scope,
+        "data_change": data_change,
         "backend": backend,
         "frontend": frontend,
         "target": target,
@@ -105,8 +115,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("backend", "frontend", "target"):
         parser.add_argument(field)
+    parser.add_argument(
+        "--data-change",
+        choices=("none", "additive", "destructive", "review"),
+        default="none",
+    )
+    parser.add_argument(
+        "--backup-gate",
+        action="store_true",
+        help="exit 3 if a scoped backup is required",
+    )
     args = parser.parse_args()
-    result = plan(args.backend, args.frontend, args.target)
+    result = plan(args.backend, args.frontend, args.target, args.data_change)
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    if result["tier"] in ("blocked", "review"):
+    if result["tier"] in ("blocked", "review") or result["backup_review"]:
         raise SystemExit(2)
+    if args.backup_gate and result["extra_db_backup"] == "required":
+        raise SystemExit(3)

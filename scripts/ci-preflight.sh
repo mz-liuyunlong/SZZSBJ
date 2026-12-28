@@ -23,6 +23,7 @@ rules() {
   bash infra/deploy/test-production-policy.sh
   bash infra/deploy/test-frontend-publish.sh
   python3 -B infra/deploy/test_frontend_release.py
+  python3 -B infra/deploy/test_backup_scope.py
   python3 -B infra/deploy/test_queue_coverage.py
 }
 backend() {
