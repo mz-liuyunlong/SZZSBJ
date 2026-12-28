@@ -19,6 +19,10 @@ export interface SyncTaskFilters {
 }
 
 export interface WfsReportProgress {
+  submitted_at?: string | null;
+  finished_at?: string | null;
+  rows_new?: number | null;
+  rows_duplicate?: number | null;
   download_ready?: boolean;
   store_code: string;
   report_type: string;
@@ -81,6 +85,7 @@ export interface SyncTaskRow {
 
 export interface SyncTaskLog {
   wfsReports?: WfsReportProgress[];
+  wfsBatchReports?: WfsReportProgress[];
   id: string;
   taskId: string;
   runAt: string;

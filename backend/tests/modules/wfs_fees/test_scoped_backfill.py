@@ -644,3 +644,70 @@ def test_only_unambiguous_bill_range_can_replace_missing_summary(session):  # no
     lines[0].extra_fields = {"periodRange": "2026-11-27-2026-12-12"}
     session.flush()
     assert actual(session, [A], NOW.date()) == {}
+
+
+def test_schedule_log_separates_step_from_scoped_batch(session, monkeypatch):  # noqa: F811
+    from app.modules.integration_sync.models import IntegrationSyncRunEvent
+    from app.modules.integration_sync.service import IntegrationSyncService
+    from app.modules.wfs_fees.models import WalmartWfsFeeFile
+    from app.modules.wfs_fees.report_sync import progress
+
+    cfg = _register(session, schedule=True)
+    run = IntegrationSyncRun(
+        config_id=cfg.id,
+        interface_id=cfg.interface_id,
+        provider="walmart",
+        interface_key="walmartWfsFeeReports",
+        source_account_ref=cfg.source_account_ref,
+        trigger_type="schedule",
+        status="queued",
+        idempotency_key=f"wfs-{uuid4()}",
+        queued_at=NOW,
+    )
+    session.add(run)
+    a = _job(session, store=A, status="imported", finished_at=NOW)
+    b = _job(session, store=B, status="submitted", walmart_status="READY")
+    _job(session, store=B, status="failed", created_at=NOW - timedelta(days=5))
+    _job(session, store=A, status="failed", origin="manual")
+    file = WalmartWfsFeeFile(
+        source_account_ref=a.source_account_ref,
+        store_id=A,
+        fee_source="settlement",
+        origin="sync",
+        file_name="test.csv",
+        sha256="1" * 64,
+        storage_path="synthetic",
+        status="parsed",
+        actor="test",
+        rows_new=0,
+        rows_duplicate=12,
+        row_count=12,
+    )
+    session.add(file)
+    session.flush()
+    a.file_ids = [str(file.id)]
+    session.add(
+        IntegrationSyncRunEvent(
+            run_id=run.id,
+            sequence_no=1,
+            event_type="report_jobs_resolved",
+            message_code="WFS_REPORT_JOBS_RESOLVED",
+            safe_details={"job_ids": [str(a.id)]},
+            occurred_at=NOW,
+        )
+    )
+    session.flush()
+
+    def read(scope):
+        monkeypatch.setattr(progress, "store_grants", lambda *args: scope)
+        return IntegrationSyncService(session)._read_runs([run], "101")[0]
+
+    row = read({"*"})
+    assert len(row.wfs_reports) == 1
+    assert row.wfs_reports[0].rows_new == 0 and row.wfs_reports[0].rows_duplicate == 12
+    assert len(row.wfs_batch_reports) == 2
+    assert any(r.store_code == b.store_code and r.download_ready for r in row.wfs_batch_reports)
+    assert len(read({A}).wfs_batch_reports) == 1
+    assert read({B}).wfs_batch_reports is None
+    run.trigger_type = "manual"
+    assert read({"*"}).wfs_batch_reports is None

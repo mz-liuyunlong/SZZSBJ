@@ -35,6 +35,7 @@ interface ConfigDto {
 }
 interface RunDto {
   ads_billing_progress?: string | null;
+  wfs_batch_reports?: SyncTaskLog["wfsBatchReports"] | null;
   wfs_reports?: SyncTaskRow["wfsReports"] | null;
   id: string;
   config_id: string | null;
@@ -578,6 +579,7 @@ export async function listIntegrationSyncTasks() {
     triggerType: trigger(run.trigger_type),
     status: integrationRunDisplayStatus(run),
     wfsReports: run.wfs_reports ?? undefined,
+    wfsBatchReports: run.wfs_batch_reports ?? undefined,
     duration: run.finished_at && run.started_at
       ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
       : null,
@@ -634,6 +636,7 @@ export async function listIntegrationSyncRunLogPage(params: {
       triggerType: trigger(run.trigger_type),
       status: integrationRunDisplayStatus(run),
       wfsReports: run.wfs_reports ?? undefined,
+      wfsBatchReports: run.wfs_batch_reports ?? undefined,
       duration: run.finished_at && run.started_at
         ? `${Math.max(Date.parse(run.finished_at) - Date.parse(run.started_at), 0)}ms`
         : null,

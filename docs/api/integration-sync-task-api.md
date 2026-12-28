@@ -153,3 +153,9 @@ GET `/api/integrations/sync-tasks/dashboard` 的 latest_runs、GET `/api/integra
 结算使用洛杉矶已结束日期，闭区间最多 45 天。仓储从 options 返回的已结束账期中选择，含起止日。仅 missing 可以补拉，covered、active、partial、review 分别表示已覆盖、处理中、部分重叠、待核。旧 storage_month 入参已移除，前后端须同版切换。提交、重试和出站均复查授权。options、preview 不调外部平台。403 表示授权不足；422 表示日期或选择无效；409 包括线路未就绪、范围变化、已阻塞或需要人工复核。旧运行没有范围快照时请重新选择。来源和步骤见[数据源决策](../data-sources/decisions/finance-wfs-report-backfill-decision.md)及[财务运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
 
 任务中心 WFS 进度沿用原任务，`wfs_reports[].download_ready` 来自任务最近一次 Walmart READY 状态。已提交时默认显示等待平台生成，就绪显示待下载。仓储费满一小时仍在生成则重新申请，每任务最多提交三次，详见 [WFS 报表运行手册](../runbooks/finance-wfs-fee-report-sync.md)。
+
+### WFS 调度和同批进度
+
+运行记录的 `wfs_reports` 仍只返回该轮事件关联的可见任务。新增可空 `wfs_batch_reports`，仅自动调度有可见的定时费用报表时，按财务来源、同次排期的 UTC 创建时间、报表类型、起止日关联同批任务，按当前任务来源和财务店铺范围过滤。手工、重试、评价报名和无可见关联时不扩展。两个数组均为查询时的状态，不能跨轮累加。
+
+每份报表增加可空的 `submitted_at`、`finished_at`、`rows_new`、`rows_duplicate`。仅已入库且文件全部可核对时，汇总同来源同店的关联文件，按文件 ID 去重。未知为 null，零表示确认无新增或重复。未返回文件路径、平台凭证或费用内容。
