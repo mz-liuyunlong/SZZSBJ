@@ -65,6 +65,7 @@ const renderProductSourceTag = (
 const empty = <Typography.Text type="secondary">-</Typography.Text>;
 const missingRootCodes = new Set([
   "missing_purchase_cost",
+  "missing_first_leg_cost",
   "missing_gross_weight",
   "missing_package_dimensions",
 ]);

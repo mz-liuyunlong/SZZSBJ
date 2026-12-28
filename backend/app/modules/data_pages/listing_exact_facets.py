@@ -277,7 +277,7 @@ def listing_facet(
     if field == "store":
         return Facet(scalar=func.coalesce(c["store_name"], c["store_id"]))
     if field == "owner":
-        return Facet(scalar=func.coalesce(c["owner_name"], c["owner_ref"], "未分配"))
+        return Facet(scalar=func.coalesce(c["owner_name"], "未分配"))
     if field == "archiveStatus":
         return Facet(
             scalar=case((_archive_value(c, "is_archived").is_(True), "已归档"), else_="未归档")
@@ -459,7 +459,7 @@ COMPLETE_FACET_RESPONSE_BYTES = 16 * 1024 * 1024
 # including unused source lineage, tags and other large JSON columns.
 _BATCH_FACET_COLUMNS = {
     "store": ("store_name", "store_id"),
-    "owner": ("owner_name", "owner_ref"),
+    "owner": ("owner_name",),
     "archiveStatus": ("source_account_ref",),
     "productTags": ("product_tags_json",),
     "tags": ("source_account_ref", "item_id"),

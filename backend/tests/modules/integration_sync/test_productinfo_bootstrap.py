@@ -19,6 +19,7 @@ from app.core.auth import Principal, get_optional_principal
 from app.db.model_registry import register_productlist_sync_models
 from app.db.session import get_db_session
 from app.main import create_app
+from app.modules.fx_rates.models import LingxingFxRate
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.integration_sync.handlers.lingxing_batch_product_info import (
     LingxingBatchGetProductInfoSyncHandler,
@@ -76,6 +77,7 @@ def product_management_db_session() -> Iterator[Session]:
 def _create_product_management_storage(engine: Engine) -> None:
     register_productlist_sync_models()
     sources = (
+        LingxingFxRate.__table__,
         Product.__table__,
         ProductPlatformListing.__table__,
         LingxingSkuIdentity.__table__,
@@ -110,6 +112,27 @@ def _create_product_management_storage(engine: Engine) -> None:
             ),
         )
     storage.create_all(engine)
+    # Match the business month used by ProductManagementService. Include the
+    # next month for a run crossing midnight at the end of a month.
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(UTC)
+    la = ZoneInfo("America/Los_Angeles")
+    months = {d.astimezone(la).strftime("%Y-%m") for d in (now, now + timedelta(days=1))}
+    with engine.begin() as conn:
+        for month in months:
+            conn.execute(
+                storage.tables["fact_lingxing_fx_rate"]
+                .insert()
+                .values(
+                    rate_month=month,
+                    currency_code="USD",
+                    my_rate=Decimal("7.20"),
+                    source="seed",
+                    updated_at=now,
+                )
+            )
 
 
 def _add_unbootstrapped_identity(session: Session) -> tuple[LingxingSkuIdentity, str]:
@@ -512,6 +535,9 @@ def test_summary_counts_pricing_with_complete_inputs_even_without_images(
     current = product_management_db_session.scalar(select(LingxingSkuProductInfoCurrent))
     assert current is not None
     current.purchase_cost_cny = Decimal("20")
+    current.purchase_cost_currency_code = "CNY"
+    current.us_first_leg_cost = Decimal("2.50")
+    current.us_first_leg_currency = "CNY"
     current.product_gross_weight_g = Decimal("800")
     current.package_length_cm = Decimal("30.48")
     current.package_width_cm = Decimal("30.48")

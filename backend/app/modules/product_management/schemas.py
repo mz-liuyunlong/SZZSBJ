@@ -46,6 +46,7 @@ DecimalSix = Annotated[
 ]
 RootMissingCode = Literal[
     "missing_purchase_cost",
+    "missing_first_leg_cost",
     "missing_gross_weight",
     "missing_package_dimensions",
     "missing_dimension_image",
