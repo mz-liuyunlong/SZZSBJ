@@ -938,3 +938,4 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 
 [数据来源、读写边界和接口](../tasks/WM-VIEWS.md)
 
+商品页规格接口仅返回身份、期间及尺寸重量。仓储完整金额由原有超级管理员权限单独控制。
