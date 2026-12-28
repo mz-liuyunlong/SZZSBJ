@@ -161,7 +161,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
       header: { flexShrink: 0 },
       body: { minHeight: 0, overflowY: "auto" },
       footer: { flexShrink: 0 },
-    }
+    }}
     title={<Space wrap><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
       <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">测试创建仅在本地模拟，确认创建会提交 Walmart。</Typography.Text><Space wrap>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
