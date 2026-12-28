@@ -8,6 +8,7 @@ test("账单筛选、差额与原件下载",async({page})=>{
     complete:true,available:true,fees:{Adjustment:"14.94"}};
   await page.route("**/api/**",async route=>{
     const path=new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
     if(path.endsWith("/download")){
       expect(route.request().postDataJSON().items).toEqual([{store:"101",day:"2026-12-15"}]);
       return route.fulfill({contentType:"application/octet-stream",body:"fixture"});
@@ -74,6 +75,7 @@ test("超过 100 期分包，缺原件不打包",async({page})=>{
   const sizes:number[]=[];
   await page.route("**/api/**",async route=>{
     const path=new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
     if(path.endsWith("/download")){
       const posted=route.request().postDataJSON().items;
       sizes.push(posted.length);
