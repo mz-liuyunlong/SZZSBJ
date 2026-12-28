@@ -1,26 +1,6 @@
-import { Tag, Tooltip } from "antd";
+import { Table, Tag, Tooltip } from "antd";
 import type { WfsReportProgress } from "../syncTaskTypes";
-
-const names: Record<string, string> = {
-  SETTLEMENT: "结算", WFS_STORAGE_FEE: "仓储费", REVIEW_ACCELERATOR: "评价报名",
-};
-
-function reportState(report: WfsReportProgress) {
-  if (report.status === "imported") return { label: "已入库", color: "success" };
-  if (report.status === "empty") return { label: "空报表", color: "default" };
-  if (report.status === "pii_blocked") return { label: "已拦截", color: "error" };
-  if (report.status === "failed" && report.error_code === "WFS_REPORT_CANCELLED_BY_USER")
-    return { label: "已取消", color: "default" };
-  if (report.status === "failed") return { label: "拉取失败", color: "error" };
-  if (report.error_code?.includes("PENDING_REVIEW")) return { label: "待核对", color: "warning" };
-  if (report.error_code === "WFS_REPORT_PAUSED") return { label: "已暂停", color: "warning" };
-  if (report.status === "queued" && report.error_code === "WFS_REPORT_NOT_GENERATED")
-    return { label: "生成超时，重新申请中", color: "warning" };
-  if (report.error_code) return { label: "失败待重试", color: "warning" };
-  if (report.status === "submitted") return { label: report.download_ready ? "待下载" : "等待平台生成", color: "processing" };
-  if (report.status === "queued") return { label: "排队中", color: "blue" };
-  return { label: "状态待核对", color: "default" };
-}
+import { names, reportState, stamp } from "./wfsReportDetails";
 
 export function WfsProgress({ reports, compact = false }: {
   reports: WfsReportProgress[]; compact?: boolean;
@@ -50,4 +30,26 @@ export function WfsProgress({ reports, compact = false }: {
     <span>{Array.from(counts, ([label, { count, color }]) =>
       <Tag key={label} color={color}>{label} {count}</Tag>)}</span>
   </Tooltip>;
+}
+
+export function WfsBatch({ rows }: { rows: WfsReportProgress[] }) {
+  const type = rows[0]?.report_type;
+  const sameType = type && rows.every(row => row.report_type === type);
+  return <Table<WfsReportProgress> size="small" pagination={false} scroll={{ x: 785, y: "min(440px, 50vh)" }}
+    dataSource={rows} rowKey={r => [r.store_code, r.report_type, r.period_start, r.period_end].join("/")}
+    columns={[
+      { title: "店铺", dataIndex: "store_code", width: 82 },
+      { title: sameType ? `${names[type] ?? type}报表范围` : "报表范围", width: 204,
+        render: (_, r) => <>{!sameType && <div>{names[r.report_type] ?? r.report_type}</div>}
+          {r.period_start} ～ {r.period_end}</> },
+      { title: "当前进度", width: 150, render: (_, r) => <>
+        <Tag color={reportState(r).color}>{reportState(r).label}</Tag>
+        {r.error_code && <div style={{ overflowWrap: "anywhere" }}>{r.error_code}</div>}
+      </> },
+      { title: "提交时间", width: 110, render: (_, r) => stamp(r.submitted_at) },
+      { title: "完成 / 下次计划", width: 128, render: (_, r) => r.finished_at
+        ? stamp(r.finished_at) : r.next_action_at ? `计划 ${stamp(r.next_action_at)}` : "—" },
+      { title: "新增 / 重复行", width: 108, align: "right", render: (_, r) =>
+        `${r.rows_new ?? "—"} / ${r.rows_duplicate ?? "—"}` },
+    ]} />;
 }

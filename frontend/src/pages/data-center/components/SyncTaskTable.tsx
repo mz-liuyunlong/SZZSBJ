@@ -29,6 +29,9 @@ interface SyncTaskTableProps {
 }
 
 const statusColors: Record<SyncTaskStatus, string> = {
+  进行中: "processing",
+  已完成: "success",
+  需关注: "warning",
   已调度: "blue",
   成功: "success",
   失败: "error",
@@ -39,7 +42,7 @@ const statusColors: Record<SyncTaskStatus, string> = {
   未执行: "default",
 };
 
-const anomalyStatuses = new Set<SyncTaskStatus>(["失败", "超时", "部分成功"]);
+const anomalyStatuses = new Set<SyncTaskStatus>(["失败", "超时", "部分成功", "需关注"]);
 
 const compareText = (left: string, right: string) => left.localeCompare(right, "zh-CN");
 const compareDate = (left?: string | null, right?: string | null) => Date.parse(left ?? "") - Date.parse(right ?? "");
@@ -132,8 +135,8 @@ function SyncTaskTable({
       width: 124,
       render: (_, row) => row.adsBillingProgress
         ? <StatusTagCell label={row.adsBillingProgress} color={statusColors[row.lastStatus]} />
-        : row.lastStatus === "已调度" && row.wfsReports?.length
-        ? <WfsProgress reports={row.wfsReports} compact />
+        : ["进行中", "已完成", "需关注"].includes(row.lastStatus) && row.wfsReports?.length
+        ? <><StatusTagCell label={row.lastStatus} color={statusColors[row.lastStatus]} /><WfsProgress reports={row.wfsReports} compact /></>
         : <StatusTagCell label={row.lastStatus} color={statusColors[row.lastStatus]} />,
     },
     {

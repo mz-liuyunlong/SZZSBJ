@@ -135,6 +135,10 @@ class BackfillRequest(TriggerRequest):
 
 
 class WfsReportProgress(StrictSchema):
+    submitted_at: datetime | None = None
+    finished_at: datetime | None = None
+    rows_new: int | None = None
+    rows_duplicate: int | None = None
     download_ready: bool = False
     store_code: str
     report_type: str
@@ -169,6 +173,7 @@ class SyncRunRead(StrictSchema):
     ads_execution: AdsExecution | None = None
     ads_billing_progress: str | None = None
     wfs_reports: list[WfsReportProgress] | None = None
+    wfs_batch_reports: list[WfsReportProgress] | None = None
     id: UUID
     config_id: UUID | None
     interface_id: UUID

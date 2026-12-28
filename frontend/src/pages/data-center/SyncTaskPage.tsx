@@ -42,7 +42,7 @@ import type {
 } from "@/pages/data-center/syncTaskTypes";
 import "@/pages/data-center/SyncTaskPage.css";
 
-const anomalyStatuses = new Set<SyncTaskStatus>(["失败", "超时", "部分成功"]);
+const anomalyStatuses = new Set<SyncTaskStatus>(["失败", "超时", "部分成功", "需关注"]);
 
 const createInitialFilters = (): SyncTaskFilters => ({
   keyword: "",
@@ -244,6 +244,9 @@ function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
   );
   const syncTaskStatuses: SyncTaskStatus[] = [
     "成功",
+    "进行中",
+    "已完成",
+    "需关注",
     "已调度",
     "失败",
     "运行中",
