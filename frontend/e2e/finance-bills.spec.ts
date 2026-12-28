@@ -17,10 +17,14 @@ test("账单筛选、差额与原件下载",async({page})=>{
   });
   await page.goto("/#/finance/settlement-bills");
   await expect(page.getByText("测试店甲").first()).toBeVisible({timeout:15000});
+  await page.locator(".sb-page .ant-select-multiple .ant-select-selector").click();
+  await page.locator(".ant-select-item-option").filter({hasText:"测试店甲"}).first().click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
   await page.locator(".ant-table-row-expand-icon").first().click();
   await expect(page.getByText("保证金释放", {exact:true})).toBeVisible();
   await page.getByRole("button",{name:/有差异/}).click();
-  await expect(page.getByText("测试店乙")).toHaveCount(0);
+  await expect(page.getByRole("row").filter({hasText:"测试店乙"})).toHaveCount(0);
   const pending=page.waitForEvent("download");
   await page.getByRole("button",{name:/批量下载原件/}).click();
   expect((await pending).suggestedFilename()).toMatch(/zip$/);
@@ -28,4 +32,3 @@ test("账单筛选、差额与原件下载",async({page})=>{
   await page.locator(".ant-select-item-option").filter({hasText:"11 月"}).first().click();
   await expect(page.getByText("2026-11-17")).toBeVisible();
 });
-
