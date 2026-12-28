@@ -197,6 +197,13 @@ def _cleanup(engine: Engine) -> None:
             )
         ).all()
         for table, column in sorted(tables):
+            if table == "ops_wfs_operating_rates":
+                # The history guard rejects even a zero-row DELETE. Never mutate evidence.
+                assert not conn.scalar(
+                    text("select exists (select 1 from ops_wfs_operating_rates where store_id=:s)"),
+                    {"s": STORE},
+                )
+                continue
             value: Any = STORE if column == "store_id" else MONTH
             kind = conn.scalar(
                 text(

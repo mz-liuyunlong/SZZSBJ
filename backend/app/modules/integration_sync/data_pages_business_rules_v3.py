@@ -118,5 +118,8 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
         return resolved
 
     def _refresh_daily_sales_mart(self) -> int:
+        from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+        lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         self._resolve_historical_ad_identities()
         return super()._refresh_daily_sales_mart()

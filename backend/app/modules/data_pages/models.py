@@ -431,6 +431,7 @@ class WalmartOrderItemFact(Base):
     order_status_raw: Mapped[str | None] = mapped_column(String(64))
     order_sub_status_raw: Mapped[str | None] = mapped_column(String(64))
     flow_node_raw: Mapped[str | None] = mapped_column(String(64))
+    lingxing_unit_price_usd: Mapped[Decimal | None] = mapped_column(Numeric())
     sales_revenue_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     sales_revenue_currency_code: Mapped[str | None] = mapped_column(String(3))
     order_total_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))

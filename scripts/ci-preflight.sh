@@ -31,6 +31,9 @@ backend() {
   uv run ruff format --check .
   uv run ruff check .
   uv run pytest
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    uv run python scripts/wfs_isolated_ci.py
+  fi
   uv run python -c "import app.main"
 }
 frontend() {

@@ -110,6 +110,9 @@ PRP：`PRPs/pmc-wfs-shipment-board-pr4.md`；接口：`docs/api/pmc-wfs-shipment
 | `POST /api/pmc/wfs/pending-packing/inbound-preview` | 单票试算普通货件和 ITS，经公共网关 wfs_inbound_preview，要求页面查看和 preview 或 create、账号及店铺范围。无业务写入。[决策](../data-sources/decisions/pmc-wfs-inbound-preview-decision.md) | testing |
 | `GET /api/pmc/wfs/shipments`、`/shipments/{store_id}/{shipment_id}`、`/products`、`/board/meta` | 只读当前发布与 dim_lingxing_stores 店铺名称；`page:pmc:wfs-shipment-board:view` + 来源账号范围 + 店铺数据范围 | candidate |
 
+## 2026-12-16 WFS 费用证据只读展示（基础联动补充，candidate）
+
+`GET /api/warehouse/wfs-fee-evidence/orders`, `/orders/{fact_id}/snapshots`, `/raw-pages`, `/raw-pages/{ref_id}`, `/raw-transactions`（同前缀）：读取 V2 费用快照、当前订单、现有每日销售账面标准费、同步批次及领星脱敏 RAW；超级管理员及 source_account scope；原始数据主列表按交易行分页，展开全部返回字段，保留原始正负号和请求来源；无新表、无外部请求、无利润发布。详见 `docs/api/wfs-fee-evidence.md` 和 `docs/data-sources/decisions/wfs-fee-evidence-readonly-decision.md`。
 ## 2026-12-14 PMC WFS 货件看板 PR-1：领星 WFS 货件 / 平台仓发货单（迁移 0124，candidate）
 
 PRP：`PRPs/pmc-wfs-shipment-board.md`；表说明：`docs/api/pmc-wfs-lingxing-shipments-tables.md`；运行手册：`docs/runbooks/pmc-wfs-shipment-sync.md`。登记后全关，不调领星。

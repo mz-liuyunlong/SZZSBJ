@@ -235,6 +235,9 @@ def publish_sem_only(
     heartbeat: Callable[[], None],
 ) -> int:
     """Caller owns transaction and account lock. Any mismatch rolls back the day."""
+    from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+    lock_sem_mart(session, account, day)
     if source.mode != "official":
         raise DataPagesMartInvariantError("DATA_PAGES_SEM_PUBLISH_SCOPE_INVALID", business_date=day)
     before = snapshot_automatic_marts(session, account, day)

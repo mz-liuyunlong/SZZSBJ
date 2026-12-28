@@ -19,8 +19,8 @@ from app.modules.warehouse_wfs.auto_case_writer import (
 def candidate():
     return WfsAnomalyCandidate(
         source_account_ref="primary",
-        store_id="110704872940532224",
-        msku="YC00115-1A",
+        store_id="test-store",
+        msku="MOCK115-1A",
         actual_unit_fee=Decimal("6.95"),
         standard_unit_fee=Decimal("6.55"),
         unit_overcharge=Decimal("0.40"),
@@ -122,7 +122,9 @@ def test_execute_inserts_without_commit_when_both_gates_are_enabled():
 
     assert result.action == "created"
     assert result.case_id == "case-id"
-    session.execute.assert_called_once()
+    read, write = session.execute.call_args_list
+    assert "dim_walmart_listings" in str(read.args[0])
+    assert write.args[0].is_insert
     session.commit.assert_not_called()
 
 
@@ -219,3 +221,36 @@ def test_preview_and_backtest_never_persist_detection_evidence(
 
     assert result is None
     session.execute.assert_not_called()
+
+
+def test_case_display_is_scoped_and_cached():
+    session = MagicMock()
+    session.scalar.return_value = None
+    row = ("item", "MOCK115-1A", "MOCK115", "店铺甲", "负责人甲")
+    inserted = MagicMock()
+    inserted.scalar_one_or_none.return_value = uuid4()
+    session.execute.side_effect = [[row], inserted, inserted, [], inserted]
+    cache = {}
+    for store, item, expected in [
+        (candidate().store_id, "item", row[2:]),
+        (candidate().store_id, "other", (None, None, None)),
+        ("other-store", "item", (None, None, None)),
+    ]:
+        create_wfs_case(
+            session,
+            item_id=item,
+            candidate=replace(candidate(), store_id=store),
+            execute=True,
+            detect_enabled=True,
+            case_create_enabled=True,
+            display_cache=cache,
+        )
+        stmt = session.execute.call_args.args[0]
+        params = stmt.compile(dialect=postgresql.dialect()).params
+        assert (
+            params["local_sku_snapshot"],
+            params["store_name_snapshot"],
+            params["owner_name_snapshot"],
+        ) == expected
+        assert "owner_ref" not in params
+    assert session.execute.call_count == 5

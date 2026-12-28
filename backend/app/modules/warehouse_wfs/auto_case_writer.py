@@ -8,11 +8,12 @@ from decimal import Decimal
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.dml import ReturningInsert
 
+from app.modules.sku_detail.alias_resolution import SKU_ALIAS_CTE
 from app.modules.warehouse_wfs.anomaly_detection import WfsAnomalyCandidate
 from app.modules.warehouse_wfs.models import WfsFeeAnomalyCase, WfsFeeDetectionEvidence
 
@@ -198,6 +199,56 @@ def build_wfs_case_insert(
     ).returning(WfsFeeAnomalyCase.id)
 
 
+@dataclass(frozen=True)
+class CaseDisplay:
+    sku: str | None = None
+    shop: str | None = None
+    owner: str | None = None
+
+
+CaseDisplayCache = dict[tuple[str, str], dict[tuple[str, str], CaseDisplay]]
+
+
+def _case_displays(
+    session: Session, account: str, store: str
+) -> dict[tuple[str, str], CaseDisplay]:
+    """One account/store per detection run. Ambiguous aliases never supply an owner."""
+    sql = (
+        SKU_ALIAS_CTE
+        + """
+    SELECT l.item_id, trim(l.msku), nullif(trim(l.local_sku), ''),
+           coalesce(nullif(trim(l.store_name), ''), (
+               SELECT min(trim(d.store_name)) FROM dim_lingxing_stores d
+               WHERE d.source_account_ref=:account AND d.store_id=:shop
+                 AND (lower(d.platform_code)='walmart' OR d.platform_code_raw='10008')
+                 AND nullif(trim(d.store_name),'') IS NOT NULL
+               HAVING count(DISTINCT trim(d.store_name))=1
+           )), nullif(trim(p.owner_name), '')
+    FROM dim_walmart_listings l
+    LEFT JOIN sku_candidates a ON a.source_account_ref=l.source_account_ref
+      AND a.sku=lower(trim(l.local_sku)) AND a.candidates=1
+    LEFT JOIN dwd_lingxing_sku_product_info_current p
+      ON p.source_account_ref=a.source_account_ref AND cast(p.identity_id AS text)=a.identity_ref
+      AND cast(p.source_snapshot_id AS text)=a.snapshot_ref
+    WHERE l.source_account_ref=:account AND l.store_id=:shop AND nullif(trim(l.msku),'') IS NOT NULL
+    """
+    )
+    rows = session.execute(text(sql), {"account": account, "shop": store})
+    result: dict[tuple[str, str], CaseDisplay] = {}
+    for item, msku, sku, shop, owner in rows:
+        key = (item, msku)
+        result[key] = (
+            CaseDisplay()
+            if key in result
+            else CaseDisplay(
+                sku,
+                shop if shop and len(shop) <= 255 else None,
+                owner if owner and len(owner) <= 128 else None,
+            )
+        )
+    return result
+
+
 def create_wfs_case(
     session: Session,
     *,
@@ -206,6 +257,7 @@ def create_wfs_case(
     execute: bool = False,
     detect_enabled: bool = False,
     case_create_enabled: bool = False,
+    display_cache: CaseDisplayCache | None = None,
 ) -> WfsCaseWriteResult:
     """Insert only with explicit authorization; never commit internally.
 
@@ -237,9 +289,17 @@ def create_wfs_case(
     if not detect_enabled or not case_create_enabled:
         raise WfsCaseWriteError("WFS_CASE_EXECUTION_NOT_ENABLED")
 
-    case_id = session.execute(
-        build_wfs_case_insert(item_id=item_id, candidate=candidate)
-    ).scalar_one_or_none()
+    cache = display_cache if display_cache is not None else {}
+    scope = (candidate.source_account_ref, candidate.store_id)
+    if scope not in cache:
+        cache[scope] = _case_displays(session, *scope)
+    display = cache[scope].get((item_id.strip(), candidate.msku.strip()), CaseDisplay())
+    statement = build_wfs_case_insert(item_id=item_id, candidate=candidate).values(
+        local_sku_snapshot=display.sku,
+        store_name_snapshot=display.shop,
+        owner_name_snapshot=display.owner,
+    )
+    case_id = session.execute(statement).scalar_one_or_none()
     return WfsCaseWriteResult(
         action="created" if case_id is not None else "already_exists",
         case_id=case_id,

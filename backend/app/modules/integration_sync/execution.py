@@ -178,6 +178,16 @@ class SyncRunExecutionService:
             if not is_listing_interface(interface) or not interface.outbound_enabled:
                 self._fail(run, "LISTING_TASK_CONTRACT_INVALID")
                 return
+        is_linkage = family == "base_data_linkage"
+        if is_linkage:
+            from app.modules.base_data_linkage.task_center import is_linkage_interface
+
+            if not is_linkage_interface(interface) or not interface.outbound_enabled:
+                self._fail(run, "BASE_LINKAGE_TASK_CONTRACT_INVALID")
+                return
+            if run.trigger_type not in {"manual", "schedule", "retry"}:
+                self._fail(run, "SYNC_TRIGGER_NOT_EXECUTABLE")
+                return
         is_listing = family == "listing_lifecycle_grade"
         is_feishu = (
             family == "feishu"
@@ -394,6 +404,7 @@ class SyncRunExecutionService:
             is_woo
             or is_woo_publish
             or is_listing
+            or is_linkage
             or is_data_pages
             or is_wfs
             or is_fx
@@ -504,6 +515,11 @@ class SyncRunExecutionService:
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
                     commit_guard=lambda: self._guard_managed_commit(run_id),
                 ).execute(run, interface)
+                return
+            if is_linkage:
+                from app.modules.base_data_linkage.task_center import execute_linkage
+
+                execute_linkage(self, run)
                 return
             if is_listing:
                 from app.modules.listing_rule_config.task_center import execute_listing
@@ -865,6 +881,16 @@ class SyncRunExecutionService:
                             and error.code == "DATA_PAGES_SEM_SPEND_UNATTRIBUTED"
                         ):
                             try:
+                                # Serialize changes to the same daily gross profit as WFS replay.
+                                from app.modules.integration_sync.data_pages_sem_source import (
+                                    lock_sem_mart,
+                                )
+
+                                lock_sem_mart(
+                                    self.session,
+                                    active_run.source_account_ref,
+                                    error.business_date or business_date,
+                                )
                                 recover_standard_ad_spend(
                                     self.session,
                                     active_run.source_account_ref,

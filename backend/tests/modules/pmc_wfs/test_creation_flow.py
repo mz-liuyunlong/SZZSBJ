@@ -1339,7 +1339,8 @@ def test_wfs_address_migration_roundtrip():
     database = create_database(url, "wfs_addr")
     try:
         for command, target in (
-            ("upgrade", "head"),
+            # Roll back the address revision without crossing the forward-only 0156.
+            ("upgrade", "20261226_0152_wfs_address"),
             ("downgrade", "20261226_0151_types_small"),
             ("upgrade", "head"),
         ):

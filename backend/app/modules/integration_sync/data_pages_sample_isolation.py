@@ -358,6 +358,9 @@ def complete_sample_financial_review(
 def mark_isolated_sample_finance(session: Session, account: str, day: date) -> None:
     # Keep gross provider sales visible as provisional, never deduct an
     # unverified sample or publish a fabricated paid-sale profit.
+    from app.modules.integration_sync.data_pages_sem_source import lock_sem_mart
+
+    lock_sem_mart(session, account, day)
     predicate = active_sample_scope_sql("m", "business_date_la")
     session.execute(
         text(
