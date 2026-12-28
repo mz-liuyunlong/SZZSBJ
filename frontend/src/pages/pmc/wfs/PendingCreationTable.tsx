@@ -123,13 +123,16 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
     { title: "SKU · 品名", width: 190, render: (_, r) => <span>{r.sku ?? "—"}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
     { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
     { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
-    { title: "装箱数据", width: 238, render: (_, r) => {
+    { title: "装箱数据", width: 285, render: (_, r) => {
       const pending = r.pending;
       const lines = pending?.order.box_set?.lines;
       if (!pending || !lines?.length) return "—";
       const fmt = (n?: string | number | null) => n != null && Number(n) > 0 ? Number(n).toFixed(2) : "—";
       return <div>{lines.map(l => <div key={l.id}>
-        {[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
+        <strong>{l.boxes} 箱</strong> · {[l.length_cm, l.width_cm, l.height_cm].map(fmt).join(" × ")} cm
+        {pending.selected_by_line && <Tag color="blue">本次 {pending.selected_by_line[l.id] ?? 0} 箱</Tag>}
+        {pending.available_by_line?.[l.id] != null && pending.available_by_line[l.id] < l.boxes &&
+          <span className="wfs-create__sub">可用 {pending.available_by_line[l.id]} 箱</span>}
         <div className="wfs-create__sub">{l.units_per_box} 件/箱 · {fmt(l.gross_weight_kg)} kg/箱</div>
       </div>)}
       {canEdit && !pending.occupied_boxes && <Button size="small" type="link" onClick={() => onBox(r, "edit")}>修改</Button>}

@@ -5,7 +5,7 @@ import { BackendRequestError, backendDownload, backendRequest } from "@/api/back
 import { isDeliveryState, pendingPrefix, retryBlockText, type BoardMeta, type DeliveryState } from "./pendingCreationApi";
 import type { ReturnAddress } from "./storeSettingsApi";
 
-export interface OrderSelection { selected_boxes?: number; order_id: string; expected_version: number; expected_box_version: number }
+export interface OrderSelection { selected_lines?: { line_id: string; boxes: number }[]; selected_boxes?: number; order_id: string; expected_version: number; expected_box_version: number }
 export interface AllocationInput extends OrderSelection {
   additional_selections: OrderSelection[];
   shipping_boxes: number; shipment_count: number; shipment_boxes: number[];

@@ -15,7 +15,7 @@ def allocate(command, sources, occupied) -> AllocationPreview:
     """``sources`` = [(PackingOrder, PackingBoxSet)]；``occupied`` = {(box_line_id, 第几箱)}。"""
     boxes = []
     available = 0
-    requested = {s.order_id: s.selected_boxes for s in [command, *command.additional_selections]}
+    requested = {s.order_id: s for s in [command, *command.additional_selections]}
     for order, box_set in sorted(sources, key=lambda source: source[0].pk):
         if not box_set.completed_at:
             conflict("WFS_PACKING_NOT_COMPLETED")
@@ -28,7 +28,19 @@ def allocate(command, sources, occupied) -> AllocationPreview:
             if (line.id, ordinal) not in occupied
         ]
         available += len(free)
-        count = requested[order.id]
+        choice = requested[order.id]
+        count = choice.selected_boxes
+        if choice.selected_lines is not None:
+            # Never substitute another specification when a requested line is short.
+            remaining = {line.line_id: line.boxes for line in choice.selected_lines}
+            for box in free:
+                key = box[2].id
+                if remaining.get(key, 0):
+                    boxes.append(box)
+                    remaining[key] -= 1
+            if any(remaining.values()):
+                conflict("WFS_INSUFFICIENT_BOXES")
+            continue
         if count is not None and count > len(free):
             conflict("WFS_INSUFFICIENT_BOXES")
         # Apply per-order limits before combining orders. Never borrow from a sibling order.

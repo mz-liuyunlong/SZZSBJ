@@ -51,18 +51,24 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
   const options = useQuery({ queryKey: [...base, "options"], queryFn: ({ signal }) => pendingOptions(signal), retry: false });
   const meta = list.data?.meta ?? options.data?.meta;
   const overdueDays = options.data?.data.overdue_days ?? 3;
-  const [splits, setSplits] = useState<Record<string, number>>({});
+  const [splits, setSplits] = useState<Record<string, { key: string; byLine: Record<string, number> }>>({});
   const [box, setBox] = useState<{ key: string; action: "edit" | "split" }>();
-  const keyFor = (r: BoardRow) => JSON.stringify([r.order_id, r.pending?.order.version, r.pending?.order.box_set?.version, r.pending?.available_by_line]);
+  const keyFor = (r: BoardRow) => JSON.stringify([r.order_id, r.pending?.order.version, r.pending?.order.box_set?.version, Object.entries(r.pending?.available_by_line ?? {}).sort()]);
   const rows = (list.data?.data.items ?? []).map((r) => {
-    const count = splits[keyFor(r)];
-    return r.pending && count ? { ...r, pending: { ...r.pending, selected_boxes: count } } : r;
+    const split = splits[r.order_id];
+    const byLine = split?.key === keyFor(r) ? split.byLine : undefined;
+    const count = byLine && Object.values(byLine).reduce((sum, n) => sum + n, 0);
+    return r.pending && count ? { ...r, pending: { ...r.pending, selected_boxes: count, selected_by_line: byLine } } : r;
   });
   const current = rows.find((r) => keyFor(r) === box?.key)?.pending;
   const counts = list.data?.data.counts;
   const commit = (next: BoardFilters) => { setBox(undefined); setSplits({}); setFilters(next); setPagination((p) => ({ ...p, page: 1 })); setSelected([]); };
   const refresh = () => { setSplits({}); setBox(undefined); setSelected([]); return client.invalidateQueries({ queryKey: base }); };
   const picked = rows.filter((r) => r.pending && selected.includes(r.order_id));
+  const stale = picked.length !== selected.length || picked.some(r => {
+    const split = splits[r.order_id];
+    return split && Object.keys(split.byLine).length > 0 && split.key !== keyFor(r);
+  });
   const pickedBoxes = picked.reduce((n, r) => n + (r.pending?.selected_boxes ?? r.pending?.available_boxes ?? 0), 0);
   const hasPermission = (key: string) => permissions.includes("*") || permissions.includes(key);
   const may = (action: string) => hasPermission("action:pmc:wfs-pending-packing:" + action);
@@ -75,7 +81,7 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
     || options.data?.meta?.can_view_store_settings === true
     || hasPermission("page:pmc:wfs-store-settings:view");
   const pickedRows = picked.flatMap((r) => (r.pending ? [r.pending] : []));
-  const dialogKey = pickedRows.map((r) => `${r.order.id}:${r.order.version}:${r.order.box_set?.version}:${r.selected_boxes}:${r.order.source_account_ref}:${r.order.store_id ?? ""}`).join("|");
+  const dialogKey = pickedRows.map((r) => `${r.order.id}:${r.order.version}:${r.order.box_set?.version}:${JSON.stringify(r.selected_by_line)}:${r.order.source_account_ref}:${r.order.store_id ?? ""}`).join("|");
   const loadError = list.error ? pendingError(list.error) : undefined;
   const rowsFresh = list.status === "success" && !list.isPending && !list.isFetching && !list.isError;
   const active: CardKey | "" = filters.only_overdue ? "overdue" : filters.statuses.length === 1 ? filters.statuses[0] : "";
@@ -126,10 +132,11 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
             <ResetButton aria-label="重置待创建货件筛选" onClick={() => commit(initialFilters())} />
             <span className="wfs-create__toolbar-actions">
               {meta && mayPreview && <Space size={8}>
-                {selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
-                {selected.length > 0 && <Button type="link" size="small" onClick={() => { setSelected([]); setSplits({}); }}>清空</Button>}
+                {stale && <Typography.Text type="danger">装箱数据或可用箱数已变化，请清空后重新选箱。</Typography.Text>}
+                {!stale && selected.length > 0 && <Typography.Text>已选 {selected.length} 单 · {picked[0]?.store_name ?? picked[0]?.store_id ?? ""} · 可建 {pickedBoxes} 箱</Typography.Text>}
+                {selected.length > 0 && <Button type="link" size="small" onClick={() => { setDialog(false); setSelected([]); setSplits({}); }}>清空</Button>}
                 <Tooltip title={createHint}>
-                  <span><Button type="primary" disabled={!selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
+                  <span><Button type="primary" disabled={stale || !selected.length || list.isFetching} onClick={() => setDialog(true)}>创建 WFS 货件</Button></span>
                 </Tooltip>
                 {previewOnlyReason && <Typography.Text type="warning" className="wfs-create__reason">{previewOnlyReason}</Typography.Text>}
                 {selectionHint && <Typography.Text type="secondary" className="wfs-create__reason">{selectionHint}</Typography.Text>}
@@ -154,9 +161,9 @@ export default function PendingCreationPage({ page, scope = "anonymous", permiss
       </Card>
     </div>
     {box && current && <BoxDialog key={box.key} row={current} action={box.action} close={() => setBox(undefined)}
-      save={(n) => { setSplits({ ...splits, [box.key]: n }); setBox(undefined); }}
+      save={(byLine) => { setSplits({ ...splits, [current.order.id]: { key: box.key, byLine } }); setBox(undefined); }}
       updated={() => { void messages.success("已同步修正仓库打包单"); void refresh(); }} />}
-    {dialog && pickedRows.length > 0 && <CreationDialog key={dialogKey} canSubmit={may("create")} canBatch={may("batch")} rows={pickedRows} scope={scope}
+    {dialog && !stale && pickedRows.length > 0 && <CreationDialog key={dialogKey} canSubmit={may("create")} canBatch={may("batch")} rows={pickedRows} scope={scope}
       onCancel={() => setDialog(false)}
       onCreated={(op) => { setDialog(false); void messages.success("已确认创建，正在提交 Walmart"); setRecords(op.order_id); void refresh(); }} />}
     {records && <CreationRecords orderId={records} storeId={rows.find((r) => r.order_id === records)?.store_id ?? undefined} rows={rows} rowsFresh={rowsFresh} rowsError={list.isError} scope={scope} permissions={permissions} canRecover={may} canViewBoard={canViewBoard(permissions)} onClose={() => setRecords(undefined)} onRefresh={refresh} />}
