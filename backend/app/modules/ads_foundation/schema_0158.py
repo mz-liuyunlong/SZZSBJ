@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 metadata = sa.MetaData()
 EXTERNAL = {
+    "user_table_views",
     "products",
     "dim_kw_term",
     "biz_kw_source_event",
@@ -97,12 +98,17 @@ def window() -> tuple[Any, ...]:
     )
 
 
+WINDOWS: dict[str, tuple[str, ...]] = {}
+
+
 def active(t: sa.Table, *keys: str) -> None:
+    WINDOWS[t.name] = (SRC, *keys)
     sa.Index(
         "uq_" + t.name + "_open",
         t.c[SRC],
         *(t.c[k] for k in keys),
         unique=True,
+        postgresql_nulls_not_distinct=True,
         postgresql_where=t.c.valid_until.is_(None),
     )
 
@@ -120,14 +126,44 @@ def account() -> tuple[Any, ...]:
 
 
 def metrics() -> tuple[Any, ...]:
+    counts = (
+        "impressions",
+        "clicks",
+        "attributed_orders",
+        "attributed_units",
+        "direct_units",
+        "other_units",
+        "ntb_orders",
+        "ntb_units",
+        "video_impressions",
+        "video_5s_views",
+        "video_first_quartile_views",
+        "video_midpoint_views",
+        "video_third_quartile_views",
+        "video_complete_views",
+        "video_unmutes",
+        "viewable_impressions",
+        "view_through_orders",
+        "view_through_units",
+        "complete_view_orders",
+        "complete_view_units",
+    )
+    amounts = (
+        "spend_amount",
+        "attributed_sales_amount",
+        "direct_sales_amount",
+        "other_sales_amount",
+        "ntb_revenue",
+        "view_through_sales",
+        "complete_view_revenue",
+        "halo_complete_view_revenue",
+    )
+    fields = (*counts, *amounts)
     return (
-        opt("impressions", sa.BigInteger),
-        opt("clicks", sa.BigInteger),
-        opt("spend_amount", NUM),
-        opt("attributed_sales_amount", NUM),
-        opt("attributed_orders", sa.BigInteger),
-        opt("attributed_units", sa.BigInteger),
-        check("impressions >= 0 AND clicks >= 0 AND spend_amount >= 0"),
+        *(opt(k, sa.BigInteger) for k in counts),
+        *(opt(k, NUM) for k in amounts),
+        check("num_nonnulls(" + ",".join(fields) + ")>0"),
+        check(" AND ".join(k + ">=0" for k in fields)),
     )
 
 
@@ -166,6 +202,7 @@ campaign = table(
     opt("missing_since", TS),
     opt("archived_at", TS),
     unique("advertiser_id", "ad_type", "campaign_id"),
+    check("target_roas >= 0"),
     check("end_date_la >= start_date_la AND daily_budget >= 0 AND total_budget >= 0"),
     sa.Index("ix_ads_store_status", SRC, "store_id", "campaign_status", "ad_type"),
 )
@@ -203,8 +240,7 @@ table(
     *attr(),
     *currency(),
     *metrics(),
-    opt("direct_sales_amount", NUM),
-    opt("other_sales_amount", NUM),
+    check("revision>0"),
     col("metric_source"),
     col("published_at", TS),
     col("run_id", sa.Uuid),
@@ -259,7 +295,7 @@ listing = table(
     *window(),
     sa.Index("ix_ads_listing", SRC, "store_id", "item_id", "campaign_ref"),
 )
-active(listing, "campaign_ref", "ad_item_id", "item_id")
+active(listing, "campaign_ref", "group_ref", "ad_item_id", "item_id")
 
 owner = table(
     "hist_ads_listing_owner",
@@ -319,6 +355,13 @@ table(
     opt("platform"),
     opt("multiplier", NUM),
     opt("adjustment_ratio", NUM),
+    opt("strategy"),
+    opt("target_roas", NUM),
+    opt("min_bid", NUM),
+    opt("max_bid", NUM),
+    opt("time_zone"),
+    opt("schedule", JSONB),
+    check("target_roas>=0 AND min_bid>=0 AND max_bid>=0 AND min_bid<=max_bid"),
     obj("parameters"),
     col("enabled", sa.Boolean),
     col("observed_at", TS),
@@ -401,8 +444,26 @@ table(
     col("metrics", JSONB),
     *currency(),
     col("source_blob_id", sa.Uuid),
-    opt("run_id", sa.Uuid),
-    unique(*grain, "campaign_id", "entity_key", "currency_code"),
+    col("run_id", sa.Uuid),
+    *metrics(),
+    sa.ForeignKeyConstraint(
+        [SRC, *grain, "run_id"], [coverage.name + "." + k for k in (SRC, *grain, "run_id")]
+    ),
+    check("dimension <> 'config'"),
+    *(
+        check(f"dimension <> '{dim}' OR nullif(btrim({field}),'') IS NOT NULL")
+        for dim, field in (
+            ("searchTerms", "searched_keyword"),
+            ("keywords", "bidded_keyword"),
+            ("placements", "placement"),
+            ("adGroups", "ad_group_id"),
+            ("adItems", "item_id"),
+            ("pageTypes", "page_type"),
+            ("platforms", "platform"),
+            ("targets", "target_id"),
+        )
+    ),
+    unique(*grain, "run_id", "campaign_id", "entity_key", "currency_code"),
     check("jsonb_typeof(metrics)='object' AND jsonb_typeof(attributes)='object'"),
     sa.Index(
         "ix_delivery_dimension_date",
@@ -535,7 +596,7 @@ member = table(
     obj("review"),
     opt("operation_plan_ref"),
 )
-active(member, "project_id", "product_id", "store_id")
+active(member, "project_id", "product_id", "store_id", "item_id")
 table(
     "mart_ads_trial_daily",
     "Non-overlapping amounts allocated to one project membership per day",
@@ -593,9 +654,21 @@ unit = table(
     opt("strategy"),
     obj("settings"),
     unique("plan_version_id", "node_key"),
+    check("ad_type IN ('SP','SB','SV')"),
+    sa.Column(
+        "parent_kind",
+        S,
+        sa.Computed(
+            "CASE kind WHEN 'group' THEN 'campaign' WHEN 'item' THEN 'group' END", persisted=True
+        ),
+    ),
+    unique("plan_version_id", "node_key", "kind", "ad_type", "currency_code"),
     sa.ForeignKeyConstraint(
-        [SRC, "plan_version_id", "parent_key"],
-        ["biz_ads_plan_unit." + k for k in (SRC, "plan_version_id", "node_key")],
+        [SRC, "plan_version_id", "parent_key", "parent_kind", "ad_type", "currency_code"],
+        [
+            "biz_ads_plan_unit." + k
+            for k in (SRC, "plan_version_id", "node_key", "kind", "ad_type", "currency_code")
+        ],
     ),
     check(
         "(kind='campaign' AND parent_key IS NULL) OR (kind IN ('group','item') "
@@ -699,6 +772,7 @@ economics = table(
     opt("sample_size", sa.Integer),
     col("observed_at", TS),
     unique("store_id", "item_id", "business_date_la", "revision"),
+    check("conversion_rate BETWEEN 0 AND 1 AND units_per_order>0 AND reference_cpc>=0"),
     check("revision > 0 AND sample_size >= 0 AND price_amount >= 0"),
 )
 
@@ -713,6 +787,7 @@ pool = table(
     *currency(),
     col("limit_amount", NUM),
     col("status"),
+    unique("currency_code", "id"),
     check("limit_amount >= 0 AND parent_id <> id"),
     check("period_kind IN ('day','week','month','lifetime','custom')"),
 )
@@ -734,6 +809,11 @@ table(
     *link("pool_id", pool.name),
     *link("campaign_ref", C, optional=True),
     col("business_date_la", sa.Date),
+    *currency(),
+    sa.ForeignKeyConstraint(
+        [SRC, "currency_code", "pool_id"],
+        [pool.name + "." + k for k in (SRC, "currency_code", "id")],
+    ),
     col("event_key"),
     col("kind"),
     col("amount", NUM),
@@ -825,6 +905,22 @@ batch = table(
     col("actor_ref"),
     col("reason", sa.Text),
     col("status"),
+    col("name", sa.Text),
+    col("action"),
+    col("origin"),
+    col("selection_snapshot", JSONB),
+    obj("parameters"),
+    col("failure_policy", default="'stop'"),
+    opt("scheduled_at", TS),
+    opt("started_at", TS),
+    opt("finished_at", TS),
+    opt("cancelled_at", TS),
+    opt("cancel_reason", sa.Text),
+    col("reversible", sa.Boolean, default="false"),
+    *link("undo_batch_id", "biz_ads_batch", optional=True),
+    check("undo_batch_id <> id AND finished_at>=started_at AND cancelled_at>=started_at"),
+    check("failure_policy IN ('stop','continue','compensate')"),
+    check("status IN ('draft','pending','running','partial','confirmed','failed','cancelled')"),
     unique("request_key"),
 )
 operation = table(
@@ -849,6 +945,22 @@ operation = table(
     col("approval_required", sa.Boolean, default="true"),
     # 0037 owns approvals and immutable snapshots. Record the exact approved payload.
     opt("approval_request_id", sa.Uuid),
+    col("attempt_count", sa.Integer, default="0"),
+    col("max_attempts", sa.Integer, default="3"),
+    opt("next_retry_at", TS),
+    opt("claimed_at", TS),
+    opt("lease_owner"),
+    opt("lease_until", TS),
+    opt("last_error_code"),
+    opt("cancel_reason", sa.Text),
+    col("timeout_seconds", sa.Integer, default="60"),
+    col("verification_status", default="'pending'"),
+    check("verification_status IN ('pending','verified','mismatch','unknown')"),
+    check("max_attempts>0 AND attempt_count BETWEEN 0 AND max_attempts AND timeout_seconds>0"),
+    check("(lease_owner IS NULL)=(lease_until IS NULL) AND lease_until>claimed_at"),
+    sa.Index("ix_ads_operation_retry", SRC, "status", "next_retry_at"),
+    check("approval_snapshot_hash ~ '^[a-f0-9]{64}$'"),
+    check("NOT approval_required OR status <> 'unknown' OR approval_request_id IS NOT NULL"),
     opt("approval_snapshot_hash", sa.String(64)),
     check("(approval_request_id IS NULL) = (approval_snapshot_hash IS NULL)"),
     check(
@@ -909,7 +1021,12 @@ action = table(
     opt("executed_at", TS),
     opt("confirmed_at", TS),
     col("status"),
+    check("kind IN ('promote','exclude','reuse')"),
+    check("kind <> 'exclude' OR proposed_bid IS NULL"),
+    check("kind <> 'promote' OR match_type='exact'"),
+    check("confirmed_at IS NULL OR (executed_at IS NOT NULL AND confirmed_at>=executed_at)"),
     check("proposed_bid >= 0 AND executed_at >= decided_at AND confirmed_at >= decided_at"),
+    unique("operation_id", "id"),
     unique("term_id", "id"),
     sa.Index("ix_ads_term_destination", SRC, "term_id", "campaign_ref", "decided_at"),
 )
@@ -939,7 +1056,11 @@ table(
     "fact_ads_action_review",
     "Versioned before and after observations with confounders",
     *link("operation_id", operation.name),
-    *link("term_action_id", action.name, optional=True),
+    opt("term_action_id", sa.Uuid),
+    sa.ForeignKeyConstraint(
+        [SRC, "operation_id", "term_action_id"],
+        [action.name + "." + k for k in (SRC, "operation_id", "id")],
+    ),
     col("baseline_start_la", sa.Date),
     col("start_date_la", sa.Date),
     col("window_days", sa.Integer),
@@ -978,15 +1099,16 @@ table(
     sa.Index("ix_ads_case_events", SRC, "incident_id", "occurred_at"),
 )
 table(
-    "biz_ads_view_preference",
-    "Per-user named filters, columns and sort order",
-    col("user_id", sa.BigInteger),
-    col("page_key"),
-    col("view_key"),
-    obj("preferences"),
+    "biz_ads_view_filter",
+    "Source-specific filter and order for an existing user table view",
+    sa.Column(
+        "view_id", sa.Uuid, sa.ForeignKey("user_table_views.id", ondelete="CASCADE"), nullable=False
+    ),
+    obj("filters"),
+    col("sort_order", JSONB, default="'[]'::jsonb"),
     col("updated_at", TS, default="now()"),
-    unique("user_id", "page_key", "view_key"),
-    check("jsonb_typeof(preferences)='object'"),
+    unique("view_id"),
+    check("jsonb_typeof(filters)='object' AND jsonb_typeof(sort_order)='array'"),
 )
 
 TABLES = tuple(t for t in metadata.sorted_tables if t.name not in EXTERNAL)

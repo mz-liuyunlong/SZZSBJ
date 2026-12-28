@@ -1,6 +1,7 @@
 """Ads storage only. No changes to existing tables, grants or scheduled tasks."""
 
 from alembic import op
+from app.modules.ads_foundation.guards_0158 import install, uninstall
 from app.modules.ads_foundation.schema_0158 import TABLES
 
 revision = "20261228_0158_ads_foundation"
@@ -12,6 +13,8 @@ depends_on = None
 def upgrade() -> None:
     for table in TABLES:
         table.create(op.get_bind(), checkfirst=False)
+    for ddl in install():
+        op.execute(ddl)
 
 
 def downgrade() -> None:
@@ -25,3 +28,5 @@ def downgrade() -> None:
         )
     for table in reversed(TABLES):
         table.drop(op.get_bind(), checkfirst=False)
+    for ddl in uninstall():
+        op.execute(ddl)

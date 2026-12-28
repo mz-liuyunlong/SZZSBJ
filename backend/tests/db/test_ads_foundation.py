@@ -63,17 +63,27 @@ def test_postgresql_ads_migration() -> None:
                 "UNIQUE(source_account_ref,id))"
             )
 
+        sql("""CREATE TABLE app_approval_requests(id uuid PRIMARY KEY, source_account_ref text,
+                 business_ref text,approval_type text,
+                status text,snapshot_hash text,snapshot jsonb)""")
+        sql("ALTER TABLE biz_kw_source_event ADD term_id uuid")
+        sql("ALTER TABLE ai_kw_listing_version ADD run_id uuid")
+        sql("ALTER TABLE ai_kw_analysis_run ADD product_id uuid,ADD store_id text,ADD item_id text")
+        sql("""CREATE TABLE gov_walmart_ad_daily_coverage(source_account_ref text,
+                advertiser_id text,
+            ad_type text, business_date_la date, currency_code text,
+                run_id uuid,published_at timestamptz)""")
+        legacy = EXTERNAL | {"app_approval_requests", "gov_walmart_ad_daily_coverage"}
+
         def reject(statement: str) -> None:
             with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
                 sql(statement)
 
         with Operations.context(MigrationContext.configure(conn)):
             migration["upgrade"]()
-            assert (
-                set(sa.inspect(conn).get_table_names(schema=schema)) == set(ADS_TABLES) | EXTERNAL
-            )
+            assert set(sa.inspect(conn).get_table_names(schema=schema)) == set(ADS_TABLES) | legacy
             migration["downgrade"]()
-            assert set(sa.inspect(conn).get_table_names(schema=schema)) == EXTERNAL
+            assert set(sa.inspect(conn).get_table_names(schema=schema)) == legacy
             migration["upgrade"]()
             insert = """INSERT INTO biz_ads_campaign_config
               (source_account_ref,advertiser_id,ad_type,campaign_id,campaign_name,campaign_status,
@@ -101,29 +111,180 @@ def test_postgresql_ads_migration() -> None:
             reject(target)
             sql("UPDATE biz_ads_target SET valid_until=valid_from+interval '1 day'")
             sql(target.replace("now(),now()", "now(),now()+interval '1 day'"))
+            reject(
+                target.replace(
+                    "observed_at,valid_from", "observed_at,valid_from,valid_until"
+                ).replace("now(),now()", "now(),now(),now()+interval '3 hours'")
+            )
+            reject("DELETE FROM biz_ads_target")
+            reject("TRUNCATE hist_ads_listing_owner")
+            sql("UPDATE biz_ads_campaign_config SET store_id='s' WHERE source_account_ref='a'")
+            listing = f"""INSERT INTO bridge_ads_campaign_listing
+                (source_account_ref,campaign_ref,group_ref,store_id,item_id,ad_item_id,
+                 match_status,valid_from) VALUES ('a',
+                '{cid}','{gid}','s','i','ad','matched',now())"""
+            reject(listing.replace("'s'", "'other'"))
+            sql(listing)
+            gid2 = sql(group.replace("'3'", "'4'") + " RETURNING id").scalar_one()
+            sql(listing.replace(str(gid), str(gid2)))
+            tid = sql("select id from biz_ads_target where valid_until is null").scalar_one()
+            action = f"""INSERT INTO biz_ads_term_action
+                (source_account_ref,campaign_ref,group_ref,term_id,raw_term,action_group_id,
+                 kind,target_ref,match_type,currency_code,actor_ref,reason,decided_at,status)
+                VALUES ('a','{cid}','{gid}','{term}','k',gen_random_uuid(),'promote',
+                        '{tid}','exact','USD','u','test',now(),'pending')"""
+            reject(action.replace(str(gid), str(gid2)))
+            aid = sql(action + " RETURNING id").scalar_one()
+            coverage = """INSERT INTO gov_ads_delivery_coverage
+              (source_account_ref,advertiser_id,ad_type,dimension,business_date_la,observed_at,
+               row_count,expected_rows,store_id,pages,expected_pages,attribution_days)
+              VALUES ('a','1','SP','searchTerms',current_date,
+                now(),1,1,'s',1,1,14) RETURNING run_id"""
+            run = sql(coverage).scalar_one()
+            publish = f"""UPDATE gov_ads_delivery_coverage SET status='published',published_at=now()
+                       WHERE run_id='{run}'"""
+            reject(publish)
             report = """INSERT INTO fact_ads_delivery_daily
               (source_account_ref,store_id,advertiser_id,ad_type,dimension,business_date_la,
                campaign_id,entity_key,attributes,metrics,currency_code,attribution_days,
-               source_blob_id,observed_at)
+               source_blob_id,observed_at,run_id,searched_keyword,clicks)
               VALUES ('a','s','1','SP','searchTerms',current_date,'2','k','{}','{}','USD',
-                       14,gen_random_uuid(),now())"""
+                       14,gen_random_uuid(),now(),'RUN','test',1)""".replace("RUN", str(run))
+            reject(report.replace("'test'", "NULL"))
+            reject(report.replace(",1)", ",-1)"))
+            reject(report.replace("14,", "7,"))
             sql(report)
             reject(report)
-            sql(report.replace("14,", "7,"))
-            coverage = """INSERT INTO gov_ads_delivery_coverage
-              (source_account_ref,advertiser_id,ad_type,dimension,business_date_la,observed_at,
-               row_count,expected_rows,status,published_at)
-              VALUES ('a','1','SP','config',current_date,now(),10,10,'published',now())"""
-            reject(coverage.replace("10,10", "9,10"))
-            sql(coverage)
-            reject(coverage)
+            run7 = sql(coverage.replace(",14)", ",7)")).scalar_one()
+            sql(report.replace("14,", "7,").replace(str(run), str(run7)))
+            reject(publish.replace("SET ", "SET pages=2,"))
+            sql(publish)
+            reject("DELETE FROM fact_ads_delivery_daily")
+            reject(report.replace("'k'", "'new'"))
+            second = sql(coverage).scalar_one()
+            sql(report.replace(str(run), str(second)))
+            reject(publish.replace(str(run), str(second)))
+            sql(f"UPDATE gov_ads_delivery_coverage SET status='superseded' WHERE run_id='{run}'")
+            sql(publish.replace(str(run), str(second)))
+            crun = sql(coverage.replace("searchTerms", "campaigns")).scalar_one()
+            sql(report.replace("searchTerms", "campaigns").replace(str(run), str(crun)))
+            mart = f"""INSERT INTO mart_ads_campaign_daily
+              (source_account_ref,campaign_ref,business_date_la,currency_code,clicks,
+                metric_source,published_at,run_id)
+                VALUES ('a','{cid}',current_date,'USD',1,'campaigns',now(),'{crun}')"""
+            reject(mart)
+            sql(publish.replace(str(run), str(crun)))
+            sql(mart)
+            reject(f"UPDATE mart_ads_campaign_daily SET run_id='{run}'")
+            view_id = sql(
+                "INSERT INTO user_table_views VALUES(gen_random_uuid()) RETURNING id"
+            ).scalar_one()
+            sql(
+                f"INSERT INTO biz_ads_view_filter(source_account_ref,view_id) "
+                f"VALUES ('a','{view_id}')"
+            )
+            sql("DELETE FROM user_table_views")
+            assert sql("SELECT count(*) FROM biz_ads_view_filter").scalar_one() == 0
+            pool = """INSERT INTO biz_ads_budget_pool
+              (source_account_ref,scope_kind,scope_key,period_kind,valid_from,
+               currency_code,limit_amount,status) VALUES ('a',
+                'store','s','day',now(),'USD',20,'ok')"""
+            pid = sql(pool + " returning id").scalar_one()
+            reject(f"UPDATE biz_ads_budget_pool SET parent_id='{pid}'")
+            child = (
+                pool.replace("status)", "status,parent_id)")
+                .replace("'s'", "'c'")
+                .replace("'ok')", f"'ok','{pid}')")
+            )
+            reject(child.replace("USD", "EUR"))
+            child_id = sql(child + " RETURNING id").scalar_one()
+            reject(f"UPDATE biz_ads_budget_pool SET parent_id='{child_id}' WHERE id='{pid}'")
+            entry = f"""INSERT INTO fact_ads_budget_entry
+               (source_account_ref,pool_id,currency_code,business_date_la,event_key,kind,
+                amount,occurred_at) VALUES ('a','{pid}',
+                'USD',current_date,'e','reserve',10,now())"""
+            reject(entry.replace("USD", "EUR"))
+            sql(entry)
+            reject("UPDATE fact_ads_budget_entry SET amount=1")
+            reject("UPDATE biz_ads_budget_pool SET currency_code='EUR'")
+            prod = sql("INSERT INTO products VALUES(gen_random_uuid()) RETURNING id").scalar_one()
+            plan = f"""INSERT INTO biz_ads_plan_version
+               (source_account_ref,plan_id,version,kind,name,status,product_id,store_id)
+               VALUES ('a',gen_random_uuid(),1,'plan','p','draft','{prod}','s')"""
+            plan_id = sql(plan + " RETURNING id").scalar_one()
+            reject(
+                plan.replace("store_id)", "store_id,template_version_id)").replace(
+                    "'s')", f"'s','{plan_id}')"
+                )
+            )
+            unit = f"""INSERT INTO biz_ads_plan_unit
+               (source_account_ref,plan_version_id,node_key,kind,ad_type,currency_code,parent_key)
+               VALUES ('a','{plan_id}','c','campaign','SP','USD',NULL)"""
+            uid = sql(unit + " returning id").scalar_one()
+            sub = unit.replace("'c','campaign'", "'g','group'").replace("NULL", "'c'")
+            reject(sub.replace("'group'", "'item'"))
+            reject(sub.replace("'SP'", "'SB'"))
+            sql(sub)
+            sql(sub.replace("'g','group'", "'i','item'").replace("'c'", "'g'"))
+            bind = f"""INSERT INTO biz_ads_plan_binding
+               (source_account_ref,unit_id,campaign_ref,store_id,item_id,deployment_key,
+                object_kind,platform_object_id,origin,valid_from)
+               VALUES ('a','{uid}','{cid}','s','i','key','campaign','2','manual',now())"""
+            reject(bind.replace("'s'", "'other'"))
+            sql(bind)
             operation = """INSERT INTO biz_ads_operation
               (source_account_ref,scope_key,action,origin,actor_ref,reason,idempotency_key,
-               desired_state) VALUES ('a','item','create','rule','u','wfs','launch:auto','{}')"""
-            sql(operation)
+               desired_state) VALUES ('a','item','create','manual','u','wfs','launch:auto','{}')"""
+            op_id = sql(operation + " returning id").scalar_one()
             reject(operation)
             sql(operation.replace("launch:auto", "launch:manual"))
             reject("UPDATE biz_ads_operation SET status='running'")
+            review = f"""INSERT INTO fact_ads_action_review
+              (source_account_ref,operation_id,term_action_id,baseline_start_la,start_date_la,
+              window_days,as_of,baseline,outcome)
+              VALUES ('a','{op_id}','{aid}',current_date-1,current_date,1,now(),'{{}}','{{}}')"""
+            reject(review)
+            sql(f"UPDATE biz_ads_term_action SET operation_id='{op_id}'")
+            sql(review)
+            approval = uuid4()
+            start = f"""UPDATE biz_ads_operation SET status='running',
+              approval_request_id='{approval}',approval_snapshot_hash=repeat('a',64)
+              WHERE id='{op_id}'"""
+            reject(start)
+            sql(f"""INSERT INTO app_approval_requests VALUES
+              ('{approval}','a','{op_id}','ads_operation','submitted',repeat('a',64),
+               jsonb_build_object('scope_key','item','action',
+                'create','desired_state','{{}}'::jsonb))""")
+            reject(start)
+            sql("UPDATE app_approval_requests SET status='approved'")
+            reject(start.replace("repeat('a',64)", "''"))
+            reject(start.replace("repeat('a',64)", "repeat('b',64)"))
+            reject(start.replace("SET ", "SET desired_state='[1]',"))
+            sql(start)
+            reject("UPDATE biz_ads_operation SET desired_state='[2]'")
+            decision = """INSERT INTO fact_ads_decision
+              (source_account_ref,trigger_key,scope_key,decision_key,origin,evaluated_at,
+              input_snapshot,reason,result,proposal)
+              VALUES ('a','wfs','item','d','rule',now(),'{}','stock','execute',
+              '{"action":"create","desired_state":{}}') RETURNING id"""
+            did = sql(decision).scalar_one()
+            proposal = operation.replace("desired_state)", "decision_id,desired_state)").replace(
+                "launch:auto", f"simulated','{did}"
+            )
+            simulated = sql(proposal + " RETURNING id").scalar_one()
+            sql(f"UPDATE app_approval_requests SET business_ref='{simulated}'")
+            reject(start.replace(str(op_id), str(simulated)))
+            reject("UPDATE fact_ads_decision SET simulation=false")
+            reject(
+                operation.replace(
+                    "desired_state)", "decision_id,approval_required,status,desired_state)"
+                ).replace("launch:auto", f"sim','{did}',false,'running")
+            )
+            reject(
+                operation.replace("launch:auto", "bad")
+                .replace("desired_state)", "attempt_count,desired_state)")
+                .replace("'bad',", "'bad',4,")
+            )
             reject("""INSERT INTO biz_ads_control
               (source_account_ref,scope_key,kind,reason,actor_ref,valid_from,allow_stock_recovery)
               VALUES ('a','item','manual','hold','u',now(),true)""")
@@ -132,8 +293,6 @@ def test_postgresql_ads_migration() -> None:
                 conn.begin_nested(),
             ):
                 migration["downgrade"]()
-            assert sql("SELECT count(*) FROM biz_ads_operation").scalar_one() == 2
-            assert (
-                set(sa.inspect(conn).get_table_names(schema=schema)) == set(ADS_TABLES) | EXTERNAL
-            )
+            assert sql("SELECT count(*) FROM biz_ads_operation").scalar_one() == 3
+            assert set(sa.inspect(conn).get_table_names(schema=schema)) == set(ADS_TABLES) | legacy
         tx.rollback()
