@@ -341,6 +341,47 @@ def parse_settlement(content: bytes) -> ParsedReport:
 # ---------------------------------------------------------------- 仓储费报表
 
 
+# Preserve source specifications at ingestion. No new report download or change
+# to attribution, rounding, deduplication or financial amounts.
+STORAGE_COLUMNS = {
+    "gtin": "GTIN",
+    "sku": "SKU",
+    "item_id": "Item ID",
+    "item_name": "Item Name",
+    "length_in": "Length (in)",
+    "width_in": "Width (in)",
+    "height_in": "Height (in)",
+    "weight_lb": "Weight (lb)",
+    "standard_daily_fee": "Standard: daily storage fee per unit",
+    "peak_daily_fee": "Peak: daily storage fee per unit",
+    "long_term_366_450_daily_fee": "Long-term (366-450 days): daily storage fee per unit",
+    "long_term_450_plus_daily_fee": "Long-term (450+ days): daily storage fee per unit",
+    "standard_avg_units": "Standard: average daily units available",
+    "peak_avg_units": "Peak: average daily units available",
+    "long_term_366_450_avg_units": "Long-term (366-450 days): average daily units available",
+    "long_term_450_plus_avg_units": "Long-term (450+ days): average daily units available",
+    "days_in_period": "Days in report period",
+    "original_amount": "Original Amount",
+    "discount_savings": "Discount Savings",
+    "final_storage_fee": "Final storage fee",
+}
+
+
+def _storage_metadata(row: list[str], columns: dict[str, int]) -> dict[str, str]:
+    result = {}
+    for key, index in columns.items():
+        if index < 0 or index >= len(row):
+            continue
+        value = _clean(row[index])
+        if key not in {"sku", "gtin", "item_name", "item_id"}:
+            value = value.replace("$", "").replace(",", "")
+            if not re.fullmatch(r"[+-]?\d+(?:\.\d{1,100})?", value):
+                continue
+        if value:
+            result[key] = value
+    return result
+
+
 def parse_storage(
     content: bytes, *, period_start: date | None = None, period_end: date | None = None
 ) -> ParsedReport:
@@ -386,6 +427,12 @@ def parse_storage(
             header, r"Long-term \((451\+|450\+)( days)?\): average (daily )?units available"
         ),
     }
+    storage_columns = {k: _header_index(header, v) for k, v in STORAGE_COLUMNS.items()}
+    storage_columns.update(
+        standard_avg_units=idx["avg_std"],
+        long_term_366_450_avg_units=idx["avg_lt1"],
+        long_term_450_plus_avg_units=idx["avg_lt2"],
+    )
     if idx["final"] < 0:
         raise ParseError("仓储费报表缺列：Final storage fee（版式可能已变）")
 
@@ -413,6 +460,7 @@ def parse_storage(
                 original_amount=None if orig is None else -orig,
                 discount_savings=_decimal(cell(row, "disc")),
                 extra={
+                    "storage_fields": _storage_metadata(row, storage_columns),
                     "days": cell(row, "days"),
                     "avg_long_term": str(
                         (_decimal(cell(row, "avg_lt1")) or 0)
@@ -472,6 +520,8 @@ def _merge_storage_duplicates(
         if prior is None:
             merged[key] = line
             continue
+        # Never present the first physical row as the entire merged balance.
+        prior.extra.pop("storage_fields", None)
         prior.amount_usd += line.amount_usd
         if line.quantity is not None:
             prior.quantity = (prior.quantity or Decimal("0")) + line.quantity
