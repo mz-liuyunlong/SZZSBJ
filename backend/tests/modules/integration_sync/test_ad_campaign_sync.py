@@ -320,3 +320,15 @@ def test_held_day_releases_and_replays(factory):
                 data.rollup(db, DAY, apply=True)
             db.rollback()
         assert data.rollup(db, DAY, apply=True)[0] == 1
+
+
+def test_bootstrap_is_in_app_and_requires_explicit_authorization(monkeypatch):
+    import sys
+
+    from app.modules.integration_sync import bootstrap_ads_campaign_sync as bootstrap
+
+    monkeypatch.delenv("WALMART_AD_BOOTSTRAP_AUTHORIZED", raising=False)
+    monkeypatch.setattr(sys, "argv", ["bootstrap"])
+    assert bootstrap.main() == 0
+    monkeypatch.setattr(sys, "argv", ["bootstrap", "--apply"])
+    assert bootstrap.main() == 2

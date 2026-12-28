@@ -1,4 +1,4 @@
-"""Register SP snapshots after 0158 via python -m scripts.bootstrap_ads_campaign_sync."""
+"""Register SP snapshots after 0158. Default to offline preview."""
 
 import argparse
 import os
