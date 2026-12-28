@@ -281,21 +281,29 @@ def require_exclusive_publish_channel():
 def submit_reserved(session, gateways, stores, gateway, item_id, store_id, payload, actor, guard):
     """Commit the sending checkpoint and release the lease before the HTTP call."""
     require_exclusive_publish_channel()
-    guard()
-    begin_submission(session, item_id, store_id, payload)
-    # The gateway renews the task lease via an independent DB session.
-    # Keeping this transaction open during HTTP would lock that session out.
-    session.commit()
+    sending = False
+
+    def checkpoint():
+        nonlocal sending
+        # All local gates, including the gateway heartbeat, have passed.
+        # Release the lease before transport; no HTTP while holding a row lock.
+        guard()
+        begin_submission(session, item_id, store_id, payload)
+        session.commit()
+        sending = True
+
     rejection = None
     try:
-        gateway.create_once(payload)
-    except CreateRejected as exc:
-        rejection = exc.code
+        gateway.create_once(payload, before_send=checkpoint)
     except (PublishLeaseError, SoftTimeLimitExceeded):
         raise
-    except Exception:
-        # A transport failure is not proof that creation failed.
-        pass
+    except Exception as exc:
+        if not sending:
+            # No request started. Keep PREPARED retryable, without charging an attempt.
+            raise
+        if isinstance(exc, CreateRejected):
+            rejection = exc.code
+        # Other transport failures are ambiguous. Reconcile, never replay.
     claim = get_claim(session, item_id, store_id)
     session.commit()
     if rejection is not None:
@@ -317,7 +325,7 @@ def _publish_error_code(exc):
     if isinstance(exc, SoftTimeLimitExceeded):
         return "SYNC_EXECUTION_TIMEOUT"
     sqlstate = getattr(getattr(exc, "orig", exc), "sqlstate", None)
-    if sqlstate in ("55P03", "57014"):
+    if sqlstate in ("55P03", "57014", "40P01"):
         return "WOO_PUBLISH_DB_LOCK_TIMEOUT"
     code = getattr(exc, "code", None)
     if isinstance(code, str) and code.startswith(("WOO_", "SYNC_")):
@@ -345,9 +353,14 @@ def execute_publish(service, run):
 
     def guard():
         # Limit row-lock waits for this task only; leave other sync handlers alone.
-        with session.no_autoflush:
-            session.execute(sa.text("SET LOCAL lock_timeout = '5s'"))
-            service._guard_managed_commit(run_id)
+        try:
+            with session.no_autoflush:
+                session.execute(sa.text("SET LOCAL lock_timeout = '5s'"))
+                service._guard_managed_commit(run_id)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as exc:
+            raise PublishLeaseError(_publish_error_code(exc), 409) from None
 
     try:
         allowed_write_target()
@@ -391,7 +404,11 @@ def execute_publish(service, run):
 
 def _assert_current_rules(service, session, config_id, version):
     current_version, current_policy = load_policy(session)
-    config = service.repository.get_config(config_id, frozenset({ACCOUNT}))
+    # A long-lived worker session may still cache the config from run startup.
+    with session.no_autoflush:
+        config = service.repository.get_config(config_id, frozenset({ACCOUNT}))
+        if config is not None:
+            session.refresh(config, attribute_names=["is_enabled"])
     if (
         current_version != version
         or not current_policy.enabled
@@ -399,6 +416,24 @@ def _assert_current_rules(service, session, config_id, version):
         or not config.is_enabled
     ):
         fail("WOO_PUBLISH_RULE_CHANGED")
+
+
+def _global_failure(exc):
+    """Only local row errors can safely resume after a database rollback."""
+    if isinstance(exc, (PublishLeaseError, SoftTimeLimitExceeded, MemoryError)):
+        return True
+    if isinstance(exc, sa.exc.SQLAlchemyError):
+        state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        return getattr(exc, "connection_invalidated", False) or (
+            state not in {"55P03", "40P01"}
+            and not isinstance(exc, (sa.exc.IntegrityError, sa.exc.DataError))
+        )
+    code = _publish_error_code(exc)
+    return code.startswith("SYNC_") or code in {
+        "WOO_PUBLISH_RULE_CHANGED",
+        "WOO_EXCLUSIVE_CHANNEL_NOT_CONFIRMED",
+        "WOO_ENCRYPTION_KEY_UNAVAILABLE",
+    }
 
 
 def _process(service, run, session, actor, heartbeat, guard):
@@ -465,25 +500,10 @@ def _process(service, run, session, actor, heartbeat, guard):
             if not ok:
                 failed = True
                 report(host, "WOO_PUBLISH_PARTIAL")
-        except (PublishLeaseError, SoftTimeLimitExceeded):
-            raise
-        except (
-            WooCommerceConfigError,
-            ValueError,
-            OSError,
-            TypeError,
-            AttributeError,
-            KeyError,
-            IndexError,
-            sa.exc.IntegrityError,
-            sa.exc.DataError,
-        ) as exc:
-            code = _publish_error_code(exc)
-            if code in {
-                "WOO_PUBLISH_RULE_CHANGED",
-                "WOO_EXCLUSIVE_CHANNEL_NOT_CONFIRMED",
-            } or code.startswith("SYNC_"):
+        except Exception as exc:
+            if _global_failure(exc):
                 raise
+            code = _publish_error_code(exc)
             session.rollback()
             failed = True
             report(host, code)
@@ -517,14 +537,25 @@ def _process_site(
     manual = run.trigger_type in ("manual", "retry")
     store_id, key, secret = stores[host]
 
-    def site_heartbeat():
+    def check_time():
         if monotonic() >= deadline:
             fail("WOO_PUBLISH_BACKLOG_REMAINING")
+
+    def site_heartbeat():
+        check_time()
         heartbeat()
+
+    def check_write():
+        require_exclusive_publish_channel()
+        _assert_current_rules(service, session, config_id, version)
+        assert_store_enabled(session, host, store_id)
+        session.commit()
+        check_time()
 
     gateway = PublishGateway(
         host, key, secret, site_heartbeat, retries=policy.retry_limit if policy.retry_enabled else 0
     )
+    gateway.before_write = check_write
     gateways = {host: gateway}
     failed = False
     # Recover uncertain claims against their own sites, never by sending again.
@@ -565,28 +596,21 @@ def _process_site(
     ready_ids = [plan.item_id for plan in plans if plan.status == "READY"]
     offset = 0
     batch_found: set[str] = set()
-    for plan in plans:
-        if plan.status not in REVIEW_CODES and plan.status != "READY":
-            continue
-        if monotonic() >= deadline:
-            fail("WOO_PUBLISH_BACKLOG_REMAINING")
+
+    def publish_item(plan):
+        nonlocal failed, terms
         if plan.status in REVIEW_CODES:
             guard()
             review(session, plan.item_id, store_id, plan.status, run_id, version)
             session.commit()
-            continue
-        _assert_current_rules(service, session, config_id, version)
-        session.commit()
-        if offset < len(ready_ids) and plan.item_id == ready_ids[offset]:
-            batch_ids = ready_ids[offset : offset + RECHECK_BATCH_SIZE]
-            batch_found = recheck_site_batch(gateway, products, batch_ids, mapping)
-            offset += len(batch_ids)
+            return
         if plan.item_id in batch_found or _exact(gateway, plan.item_id) is not None:
             guard()
             review(session, plan.item_id, store_id, "IDENTITY_REVIEW", run_id, version)
             session.commit()
-            continue
+            return
         if terms is None:
+            check_write()
             terms = gateway.terms()
         payload = product_payload(plan, *terms)
         # The remote checks can take time: repeat the switch/version gate.
@@ -608,13 +632,11 @@ def _process_site(
         guard()
         if not reserve(session, plan, store_id, payload, run_id, version, policy, manual=manual):
             session.rollback()
-            continue
+            return
         session.add(work)
         run.work_items_total += 1
         run.records_seen += 1
         session.commit()
-        _assert_current_rules(service, session, config_id, version)
-        assert_store_enabled(session, host, store_id)
         ok, rejection = submit_reserved(
             session, gateways, stores, gateway, plan.item_id, store_id, payload, actor, guard
         )
@@ -630,6 +652,40 @@ def _process_site(
             failed = True
         guard()
         session.commit()
+
+    for plan in plans:
+        if plan.status not in REVIEW_CODES and plan.status != "READY":
+            continue
+        check_time()
+        if plan.status == "READY":
+            _assert_current_rules(service, session, config_id, version)
+            session.commit()
+            # A failed batch cannot authorize any create in that batch.
+            if offset < len(ready_ids) and plan.item_id == ready_ids[offset]:
+                batch_ids = ready_ids[offset : offset + RECHECK_BATCH_SIZE]
+                batch_found = recheck_site_batch(gateway, products, batch_ids, mapping)
+                offset += len(batch_ids)
+        try:
+            publish_item(plan)
+        except Exception as exc:
+            code = _publish_error_code(exc)
+            if _global_failure(exc) or (
+                isinstance(exc, WooCommerceConfigError)
+                and code not in {"WOO_PUBLISH_IDENTITY_CONFLICT", "WOO_PUBLISH_CLAIM_LOST"}
+            ):
+                raise
+            # A single bad item or locked claim must not starve later items.
+            session.rollback()
+            failed = True
+            guard()
+            service._event(
+                run_id,
+                "running",
+                "running",
+                "WOO_PUBLISH_ITEM_FAILED",
+                {"site": host, "item_id": plan.item_id, "error_code": code},
+            )
+            session.commit()
     return not failed
 
 

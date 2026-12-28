@@ -7,10 +7,12 @@ from uuid import uuid4
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy.exc import OperationalError
 
 from app.modules.woocommerce_config.service import WooCommerceConfigError
 from app.modules.woocommerce_products import auto_publish_repository as repo
 from app.modules.woocommerce_products import auto_publish_task as task
+from app.modules.woocommerce_products.auto_publish_gateway import PublishGateway
 from app.modules.woocommerce_products.auto_publish_policy import (
     SITE_BRANDS,
     Listing,
@@ -187,3 +189,90 @@ def test_disabled_task_stops_before_any_site(job):
     execute()
     task.load_stores.assert_not_called()
     assert not any(g.inventory.called for g in gateways.values())
+
+
+def db_failure(state, disconnected=False):
+    cause = RuntimeError("database detail")
+    cause.sqlstate = state
+    return OperationalError(None, None, cause, connection_invalidated=disconnected)
+
+
+@pytest.mark.parametrize(
+    "fault", [RuntimeError("transport"), db_failure("55P03"), db_failure("40P01")]
+)
+def test_first_site_failure_is_rolled_back_and_other_six_publish(job, fault):
+    service, run, gateways, execute = job
+    if isinstance(fault, OperationalError):
+        task.reserve.side_effect = [fault] + [True] * 6
+    else:
+        gateways[FIRST].inventory.side_effect = fault
+    execute()
+    assert run.records_written == 6
+    service.session.rollback.assert_called()
+    service._fail.assert_called_once_with(run, "WOO_PUBLISH_PARTIAL")
+    assert [c.args[3] for c in task.submit_reserved.call_args_list] == [
+        gateways[h] for h in sorted(SITE_BRANDS) if h != FIRST
+    ]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        db_failure("08006", True),
+        db_failure("42P01"),
+        WooCommerceConfigError("WOO_PUBLISH_RULE_CHANGED"),
+        RuntimeError("SYNC_LOCK_LEASE_LOST"),
+    ],
+)
+def test_global_failures_stop_all_sites(job, fault):
+    _, _, gateways, execute = job
+    gateways[FIRST].inventory.side_effect = fault
+    with pytest.raises(type(fault)):
+        execute()
+    gateways[SECOND].inventory.assert_not_called()
+
+
+def test_disable_during_scan_prevents_terms_and_create(job):
+    _, run, gateways, execute = job
+    task.assert_store_enabled.side_effect = [
+        None,
+        WooCommerceConfigError("WOO_STORE_NOT_VERIFIED"),
+    ] + [None] * 40
+    execute()
+    gateways[FIRST].terms.assert_not_called()
+    assert run.records_written == 6
+    assert all(c.args[1].site != FIRST for c in task.reserve.call_args_list)
+
+
+@pytest.mark.parametrize("kind", ["brands", "categories"])
+def test_disabled_after_term_lookup_never_posts(kind):
+    g = object.__new__(PublishGateway)
+    g.addresses = ["127.0.0.1"]
+    g.host = FIRST
+    g.pages = MagicMock(return_value=[])
+    g.heartbeat = MagicMock()
+    g._request = MagicMock()
+    g.before_write = MagicMock(side_effect=WooCommerceConfigError("WOO_STORE_NOT_VERIFIED"))
+    with pytest.raises(WooCommerceConfigError, match="WOO_STORE_NOT_VERIFIED"):
+        g._term(kind)
+    g._request.assert_not_called()
+    g.pages.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", [RuntimeError("item failure"), db_failure("55P03")])
+def test_single_item_does_not_block_next_item_on_same_site(job, fault):
+    from dataclasses import replace
+
+    service, run, _, execute = job
+    other = "21600573922"
+    rows = task.load_sources.return_value
+    rows.append(replace(rows[0], item_id=other))
+    task.reserve.side_effect = [fault] + [True] * 13
+    execute()
+    assert run.records_written == 13
+    assert task.submit_reserved.call_args_list[0].args[4] == other
+    assert task.submit_reserved.call_args_list[0].args[3] == job[2][FIRST]
+    assert any(
+        c.args[3] == "WOO_PUBLISH_ITEM_FAILED" and c.args[4]["item_id"] == ITEM
+        for c in service._event.call_args_list
+    )
