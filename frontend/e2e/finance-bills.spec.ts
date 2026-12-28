@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("账单筛选、差额与原件下载",async({page})=>{
   await page.addInitScript(()=>localStorage.setItem("szzsbj_auth_token","synthetic-test-token"));
+  let paused=false;
   const item={store:"101",name:"测试店甲",day:"2026-12-15",currency:"USD",key:"A",count:1,
     official:"31.7500",lingxing:"14.9400",difference:"16.8100",accounts:{"Release Reserve":"16.81"},
     complete:true,available:true,fees:{Adjustment:"14.94"}};
@@ -12,15 +13,24 @@ test("账单筛选、差额与原件下载",async({page})=>{
       return route.fulfill({contentType:"application/octet-stream",body:"fixture"});
     }
     const data=path==="/api/auth/me"?{id:1,username:"synthetic",permissions:["*"],is_super_admin:true,role_names:[],role_keys:[]}:
-       path.endsWith("/settlement-bills")?{can_download:true,items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17"}]}:[];
+       path.endsWith("/settlement-bills")?{can_download:true,schedules:{
+          environment:"staging",lingxing:paused?{state:"disabled"}:{state:"enabled",frequency:"每天 07:35",next_at:"2026-12-29T23:35:00Z"},
+          walmart:{state:"overdue",frequency:"每周二 04:30",next_at:"2026-12-28T20:30:00Z"},
+        },items:[item,{...item,key:"B",name:"测试店乙",store:"102",available:false,official:null,difference:null},{...item,key:"C",day:"2026-11-17"}]}:[];
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"test"}});
   });
   await page.goto("/#/finance/settlement-bills");
   await expect(page.getByText("测试店甲").first()).toBeVisible({timeout:15000});
-  const schedule=page.locator(".sb-page .ant-alert").filter({hasText:"生产同步计划（北京时间）"});
-  await expect(schedule).toContainText("领星账单每天 04:00");
-  await expect(schedule).toContainText("沃尔玛账单每周三 04:30");
+  const schedule=page.locator(".sb-page .ant-alert").filter({hasText:"测试环境同步计划（北京时间）"});
+  await expect(schedule).toContainText("每天 07:35");
+  await expect(schedule).toContainText("每周二 04:30");
   await expect(schedule).toContainText("原件归档后可下载");
+  await expect(schedule).toContainText("下次计划 2026/12/30 07:35");
+  await expect(schedule).toContainText("计划已逾期");
+  paused=true;
+  await page.locator(".sb-page button").filter({hasText:/刷\s*新/}).first().click();
+  await expect(schedule).toContainText("未启用");
+  await expect(schedule).not.toContainText("07:35");
   await page.locator(".sb-page .ant-select-multiple .ant-select-selector").click();
   await page.locator(".ant-select-item-option").filter({hasText:"测试店甲"}).first().click();
   await page.keyboard.press("Escape");

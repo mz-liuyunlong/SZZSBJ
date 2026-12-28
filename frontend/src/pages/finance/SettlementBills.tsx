@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Col, Empty, Flex, message, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { backendDownload, backendRequest } from "@/api/backendApi";
+import { BackendRequestError, backendDownload, backendRequest } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import PageShell from "@/components/page/PageShell";
 import "./SettlementBills.css";
@@ -14,7 +14,31 @@ type Bill = {
   official:string|null; lingxing:string|null; difference:string|null; complete:boolean; duplicate:boolean;
   count:number; fees:Record<string,string>; accounts:Record<string,string>; available:boolean;
 };
-type Board = {items:Bill[]; can_download:boolean};
+const states={
+  enabled:"已启用", disabled:"未启用", missing:"未配置", invalid:"排期异常", overdue:"计划已逾期",
+};
+type Plan={state:keyof typeof states; frequency:string|null; next_at:string|null};
+type Schedules={environment:"staging"|"production"|"local";lingxing:Plan;walmart:Plan};
+type Board = {items:Bill[]; can_download:boolean; schedules?:Schedules|null; has_scope?:boolean};
+const clock=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+function ScheduleNotice({schedules}:{schedules:Schedules}){
+  const environment={production:"生产环境",staging:"测试环境",local:"本地环境"}[schedules.environment];
+  return <Alert type="info" showIcon message={
+    <Flex vertical gap={6}>
+      <Flex wrap gap={12} align="center">
+        <strong>{environment}同步计划（北京时间）</strong>
+        <Typography.Text type="secondary">刷新会重新读取计划和账单，不会触发同步。原件归档后可下载。</Typography.Text>
+      </Flex>
+      {([["领星",schedules.lingxing],["沃尔玛",schedules.walmart]] as const).map(([name,plan])=>
+        <Flex wrap gap={12} align="center" key={name}>
+          <strong style={{minWidth:48}}>{name}</strong>
+          <Tag color={plan.state==="enabled"?"green":["invalid","overdue"].includes(plan.state)?"orange":"default"}>{states[plan.state]}</Tag>
+          {plan.frequency&&<span>{plan.frequency}</span>}
+          {plan.next_at&&<span>{plan.state==="overdue"?"按频率推算":"下次计划"} {clock.format(new Date(plan.next_at))}</span>}
+        </Flex>)}
+    </Flex>
+  }/>;
+}
 const filters = ["全部账单","有差异","一致","待核对","缺原件"];
 const format = new Intl.NumberFormat("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2});
 function money(value:string|null, sign=false){
@@ -103,16 +127,11 @@ export default function SettlementBills({page}:{page:NavigationPage}){
             onClick={()=>void download(picked.length?picked:ready)}>{picked.length?"下载已选":"批量下载原件"} ({picked.length||ready.length})</Button>
         </Tooltip>
       </Flex>
-      {/* 生产排期来自领星任务中心与沃尔玛 Beat，调整时同步更新帮助页。 */}
-      <Alert type="info" showIcon message={
-        <Flex wrap gap={12} align="center">
-          <strong>生产同步计划（北京时间）</strong>
-          <span>领星账单每天 04:00</span>
-          <span>沃尔玛账单每周三 04:30</span>
-          <Typography.Text type="secondary">刷新只显示已同步的数据，原件归档后可下载。</Typography.Text>
-        </Flex>
-      }/>
-      {query.isError?<Alert type="error" showIcon message="账单读取失败，请确认权限后刷新"/>:<>
+      {query.data?.schedules&&<ScheduleNotice schedules={query.data.schedules}/>}
+      {query.isError?<Alert type="error" showIcon message={
+        query.error instanceof BackendRequestError && query.error.status===403
+          ?"没有结算账单查看权限，请联系管理员":"账单读取失败，请刷新重试。若仍失败，请联系管理员检查账单接口。"
+      }/>:<>
       {[...new Set(rows.map(r=>r.currency))].map(currency=>{
         const group=rows.filter(r=>r.currency===currency);
         return <Card key={currency??"unknown"} size="small"><Row gutter={[16,12]}>
@@ -129,7 +148,7 @@ export default function SettlementBills({page}:{page:NavigationPage}){
         </Flex>
         <ProTable<Bill> rowKey="key" columns={columns} dataSource={visible} search={false} options={false} toolBarRender={false}
           loading={query.isPending} size="small" scroll={{x:1160}} cardBordered={false} cardProps={false}
-          locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选范围没有账单"/>}}
+          locale={{emptyText:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={query.data?.has_scope===false?"当前账号没有获授权的账单店铺，请联系管理员":all.length?"当前筛选范围没有账单":"授权范围内暂无账单"}/>}}
           expandable={{expandedRowRender:item=><Detail item={item}/>}}
           rowSelection={can?{selectedRowKeys:keys,onChange:setKeys,preserveSelectedRowKeys:true,getCheckboxProps:r=>({disabled:!r.available})}:false}
           tableAlertRender={false} pagination={{defaultPageSize:20,showSizeChanger:true,showTotal:n=>"共 "+n+" 期"}}/>
