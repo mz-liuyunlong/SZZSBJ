@@ -1,6 +1,6 @@
 /**
  * 待创建货件单列表：待创建按装箱行展示（Rocky 2026-11-04 第 12–16 条）。
- * 同一打包单的各箱规可独立勾选；已确认创建的每票一行，建成后每个货件一行。
+ * 同一打包单的各箱规可独立勾选；提交中和失败的每票一行。
  * 勾选：有「创建 WFS 货件」权限、还有可建箱子的待创建行才能勾；同一次只能勾同一家店铺（Rocky 11-04）。
  * C2b / WM-SSH-02：已创建的行按 download / print 权限下载或打印已就绪箱唛（打印记次数）；
  * 重试不在主表提供（操作级入口在创建记录里）；投递状态与引导只按后端权威字段展示。
@@ -95,17 +95,6 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
       const reason = blockedReason(r);
       return <Tooltip title={reason}><Checkbox aria-label={`选择${r.pk}${r.portion?.label ?? ""}`} disabled={!!reason} checked={selected.includes(r.key)} onChange={(e) => toggle(r.key, e.target.checked)} /></Tooltip>;
     } }] : []),
-    { title: "领星发货", width: 240, render: (_, r) => r.shipping ? <div>
-      {r.shipping.message}
-      {r.shipping.last_seen_at && <span className="wfs-create__sub">货件同步 {time(r.shipping.last_seen_at)}</span>}
-      {r.shipping.dispatches.map((d) => <div key={d.code}>
-        <strong>{d.code}</strong> · {d.status ?? "状态未知"}
-        {d.shipped_at && <span className="wfs-create__sub">发货 {time(d.shipped_at)}</span>}
-        {d.provider_id && <span className="wfs-create__sub">物流商编号 {d.provider_id}</span>}
-        {d.numbers.length > 0 && <span className="wfs-create__sub">运单 {d.numbers.join(" / ")}</span>}
-        <span className="wfs-create__sub">发货单同步 {time(d.last_seen_at)}</span>
-      </div>)}
-    </div> : "—" },
     { title: "状态", width: 210, render: (_, r) => {
       const deliveryState = r.ticket && isDeliveryState(r.ticket.delivery_state) ? r.ticket.delivery_state : undefined;
       const guidance = deliveryGuidance(r);
@@ -174,7 +163,7 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
       pagination={false}
     />
     <Pagination size="small" align="end" current={page} pageSize={size} total={total}
-      showSizeChanger pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS}
+      showSizeChanger pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS.filter(n => Number(n) <= 200)}
       showTotal={(n) => `共 ${n} 条记录`}
       onChange={(next, nextSize) => onPageChange(nextSize !== size ? 1 : next, nextSize)} />
   </ReportTableShell>;

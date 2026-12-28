@@ -231,8 +231,13 @@ async function installApi(page: Page, state: ApiState) {
     };
 
     if (path === "/api/auth/me") return json(user);
+    if (path.endsWith("/label-batch")) return route.fulfill({ contentType: "application/octet-stream", body: "%PDF-test" });
     if (path.endsWith("/rebox")) return json({ version: 2 });
     if (path === "/api/pmc/wfs/pending-packing/rows") {
+      if (url.searchParams.get("created_only")) {
+        const items = rows.filter(r => !url.searchParams.has("dispatch_filter") || r.status === url.searchParams.get("dispatch_filter"));
+        return json({ items, total: items.length, counts, created_counts: { all: 3, linked: 1, unlinked: 1, shipped: 1, attention: 1 }, destinations: ["LAX2T", "ONT8T", "DFW1T"] });
+      }
       if (state.rowsGate) await state.rowsGate;
       if (state.rowsError) return json(null, state.rowsError.status, state.rowsError.code);
       return json({ items: rows, total: rows.length, counts }, 200, "FORBIDDEN", state.rowsMeta ?? baseMeta());
@@ -2988,4 +2993,62 @@ test("按箱规分组，11 箱只拆当前行，另 1 箱不能拆", async ({ pa
   await expect(modal.getByRole("button", { name: "确认拆箱" })).toBeDisabled();
   await modal.getByLabel("本次发货箱数").fill("10");
   await expect(modal).toContainText("本次 10 箱 / 170 件 · 剩余 1 箱 / 17 件");
+});
+
+test("已创建货件独立分仓、领星状态、批量箱唛和待创建状态隔离", async ({ page }) => {
+  const ticket = ticketView({ state: "SUCCEEDED", operation_id: OP_DEFAULT });
+  const rows = ["LAX2T", "ONT8T", "DFW1T"].map((fc, index) => shipmentRow(ticket, {
+    status: index === 2 ? "shipped" : "created", shipment_type: "normal", fc, group_count: 3,
+    shipment_id: `${5092343 + index}WFB`, label_state: index === 1 ? "FAILED" : "READY",
+    shipment_boxes: [6, 5, 1][index], shipment_units: [102, 85, 13][index],
+    shipping: index ? { message: "领星已关联", dispatches: [{ code: "SP26122800012" + index,
+      numbers: index === 2 ? ["ZYCE26122804912"] : [], shipped_at: index === 2 ? "2026-12-28T06:36:00Z" : null }] } : null,
+  }));
+  const { requests } = await installApi(page, { rows, permissions: [VIEW, ACT("download"), ACT("print"), ACT("labels")] });
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await expect(page.getByText("分至 3 个仓")).toBeVisible();
+  await expect(page.getByText("合计 12 箱 / 200 件")).toBeVisible();
+  const workbook = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出本页" }).click();
+  const exported = await workbook;
+  expect(exported.suggestedFilename()).toBe("WFS已创建货件.xlsx");
+  const xlsx = await import("xlsx");
+  const book = xlsx.read(await (await import("node:fs/promises")).readFile(await exported.path()), { type: "buffer" });
+  const lines = xlsx.utils.sheet_to_json<{ 货件号: string; 箱数: number }>(book.Sheets["已创建货件"]);
+  expect(lines.map(line => [line.货件号, line.箱数])).toEqual([["5092343WFB", 6], ["5092344WFB", 5], ["5092345WFB", 1]]);
+  await expect(page.getByText("ZYCE26122804912")).toBeVisible();
+  await expect(page.getByText("补取箱唛", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("选择货件5092344WFB")).toBeDisabled();
+  await page.getByLabel("选择货件5092343WFB").check();
+  await page.getByLabel("选择货件5092345WFB").check();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "批量打印箱唛" }).click();
+  await download;
+  expect(requests.find(r => r.path.endsWith("/label-batch"))?.body).toEqual({ action: "print",
+    items: ["5092343WFB", "5092345WFB"].map(shipment_id => ({ operation_id: OP_DEFAULT, shipment_id })) });
+  await page.locator(".wfs-created__cards").getByText("已发货", { exact: true }).click();
+  await expect(page.getByText("当前 1 / 3 条")).toBeVisible();
+  await expect(page.getByText("5092343WFB")).toHaveCount(0);
+  await page.goto("/#/pmc/wfs/pending-packing");
+  await expect(page.getByRole("heading", { name: "待创建货件" })).toBeVisible();
+  await expect.poll(() => requests.filter(r => r.path.endsWith("/rows")).map(r => new URL(r.url).searchParams.getAll("statuses")).at(-1))
+    .toEqual(["pending", "submitting", "failed"]);
+  await expect(page.locator(".wfs-create__cards")).not.toContainText("已发货");
+});
+
+test("已创建货件只读用户不显示箱唛与导出操作", async ({ page }) => {
+  const row = shipmentRow(ticketView({ state: "SUCCEEDED" }), {
+    status: "created", shipment_id: "5123456WFB", label_state: "READY", shipment_type: "its",
+  });
+  const { requests } = await installApi(page, { rows: [row], permissions: [VIEW] });
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await expect(page.getByText("5123456WFB")).toBeVisible();
+  await expect(page.getByText("ITS 中转")).toBeVisible();
+  await expect(page.getByText("待核实", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /下载箱唛|打印|导出|补取箱唛/ })).toHaveCount(0);
+  await expect(page.getByText("共 1 个货件")).toBeInViewport();
+  await page.getByLabel("搜索已创建货件").fill("PK123");
+  await page.getByLabel("搜索已创建货件").press("Enter");
+  await expect.poll(() => requests.some(r => r.url.includes("keyword=PK123"))).toBeTruthy();
+  expect(requests.some(r => r.method === "POST" && r.path.includes("/pending-packing/"))).toBe(false);
 });
