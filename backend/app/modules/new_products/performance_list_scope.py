@@ -14,14 +14,15 @@ from collections import Counter
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text, tuple_
+from sqlalchemy import func, or_, select, text
 
 from app.core.api import ApiError
 from app.modules.data_pages.models import ListingManagementCurrentMart
-from app.modules.data_pages.repository import LISTING_WFS_LA_LOCKED, PRODUCT_INFO_CURRENT
+from app.modules.data_pages.repository import LISTING_WFS_LA_LOCKED
 from app.modules.walmart_monitor.models import WalmartMonitorListingCurrent
 
 from .category_zh import business_category, category_path_detail, translate_category
+from .current_people import load_current_people, sku_people_key
 from .evaluation_policy import evaluation_status
 from .historical_tracking import listing_scope
 
@@ -202,35 +203,7 @@ def scoped_projection(
     sku_keys = sorted(
         {(str(r["source_account_ref"]), str(r["local_sku"])) for r in rows if r["local_sku"]}
     )
-    owners = {}
-    if include_owners and sku_keys:
-        owner_rows = (
-            source.execute(
-                select(
-                    PRODUCT_INFO_CURRENT.c.source_account_ref,
-                    PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                    func.max(PRODUCT_INFO_CURRENT.c.owner_name).label("owner_name"),
-                    func.max(PRODUCT_INFO_CURRENT.c.product_developer_name).label(
-                        "product_developer_name"
-                    ),
-                )
-                .where(
-                    tuple_(
-                        PRODUCT_INFO_CURRENT.c.source_account_ref,
-                        PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                    ).in_(sku_keys)
-                )
-                .group_by(
-                    PRODUCT_INFO_CURRENT.c.source_account_ref,
-                    PRODUCT_INFO_CURRENT.c.lingxing_sku_code,
-                )
-            )
-            .mappings()
-            .all()
-        )
-        owners = {
-            (str(x["source_account_ref"]), str(x["lingxing_sku_code"])): x for x in owner_rows
-        }
+    owners = load_current_people(source, sku_keys) if include_owners else {}
 
     owner_ms = int((time.monotonic() - owner_started) * 1000)
     result = []
@@ -277,9 +250,13 @@ def scoped_projection(
         )
         if correction_config is not None and isinstance(p.get("score_correction"), dict):
             grade = _pending_effective_grade(p, correction_config) or grade
-        owner_row = owners.get((key[0], str(r["local_sku"]))) if r["local_sku"] else None
-        owner_name = owner_row["owner_name"] if owner_row else None
-        developer_name = owner_row["product_developer_name"] if owner_row else None
+        owner_row = owners.get(sku_people_key(key[0], r["local_sku"])) if r["local_sku"] else None
+        owner_name = (owner_row["owner_name"] or owner_row["owner_uid"]) if owner_row else None
+        developer_name = (
+            owner_row["product_developer_name"] or owner_row["product_developer_uid"]
+            if owner_row
+            else None
+        )
         result.append(
             {
                 "identity": key,

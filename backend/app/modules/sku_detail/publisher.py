@@ -90,14 +90,8 @@ DWS_SOURCE_PATHS = {
     "purchase_cost_currency_code": ("$.data.cg_price",),
     "us_first_leg_cost": ("$.data.product_logistics_relation.US_cg_transport_costs",),
     "us_first_leg_currency": ("$.data.product_logistics_relation.US_currency",),
-    "unit_first_leg_cost": (
-        "$.data.product_logistics_relation.US_cg_transport_costs",
-        "$.data.cg_box_pcs",
-    ),
-    "unit_first_leg_currency": (
-        "$.data.product_logistics_relation.US_currency",
-        "$.data.cg_box_pcs",
-    ),
+    "unit_first_leg_cost": ("$.data.product_logistics_relation.US_cg_transport_costs",),
+    "unit_first_leg_currency": ("$.data.product_logistics_relation.US_currency",),
     "has_customs_info": (
         "$.data.bg_customs_export_name",
         "$.data.bg_customs_import_name",
@@ -150,7 +144,7 @@ class SkuDetailPublicationService:
         source_observed_at: datetime,
         parser_version: str,
         parsed: ParsedSkuDetail,
-        calc_version: str = "v1",
+        calc_version: str = "v2",
     ) -> UUID:
         return self.publish_with_result(
             run_id=run_id,
@@ -173,7 +167,7 @@ class SkuDetailPublicationService:
         source_observed_at: datetime,
         parser_version: str,
         parsed: ParsedSkuDetail,
-        calc_version: str = "v1",
+        calc_version: str = "v2",
     ) -> SkuDetailPublicationResult:
         identity = self.sync_repository.get_lingxing_identity(source_account_ref, lingxing_sku_id)
         raw_ref = self.sync_repository.get_raw_request_ref(raw_request_ref_id)
@@ -208,7 +202,19 @@ class SkuDetailPublicationService:
                 )
 
             current = self.repository.get_current(identity.id)
-            if current is not None and current.business_hash == incoming_business_hash:
+            profile = self.repository.get_profile(identity.id)
+            if (
+                current is not None
+                and current.business_hash == incoming_business_hash
+                and (
+                    source_observed_at < current.source_observed_at
+                    or (
+                        profile is not None
+                        and profile.calc_version == calc_version
+                        and profile.source_snapshot_id == current.source_snapshot_id
+                    )
+                )
+            ):
                 self._record_parse(
                     run_id=run_id,
                     raw_request_ref_id=raw_request_ref_id,

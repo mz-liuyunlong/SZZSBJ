@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.data_pages.models import DailySalesItemDayMart, ListingManagementCurrentMart
 from app.modules.products.models import Product, ProductPlatformListing
+from app.modules.sku_detail.alias_resolution import current_people_lookup
 
 from .evaluator import ProductFacts, SalesWindow, evaluate
 from .repository import current_available, la_today
@@ -268,44 +269,48 @@ def _safe_per_unit(total: Decimal | None, quantity: Decimal | None) -> Decimal |
 def _owner_names_for_listings(
     session: Session,
     listings: list[ListingManagementCurrentMart],
-) -> dict[tuple[str, str], str]:
-    """Same owner source/key as Listing Management, page-batched and account scoped.
-
-    It is important not to use Listing.owner_ref alone: Listing Management joins
-    dwd_lingxing_sku_product_info_current by (account, local SKU) to get owner_name.
-    """
+) -> dict[tuple[str, str], str | None]:
+    # Return an explicit None for cleared, ambiguous or missing current owners.
     keys = {
-        (row.source_account_ref, row.local_sku)
-        for row in listings
-        if row.source_account_ref and row.local_sku
+        (r.source_account_ref, r.local_sku)
+        for r in listings
+        if r.source_account_ref and (r.local_sku or "").strip()
     }
     if not keys:
         return {}
-    if (
-        session.scalar(
-            text("SELECT to_regclass(:name)"),
-            {
-                "name": "public.dwd_lingxing_sku_product_info_current",
-            },
-        )
-        is None
+    # Check all relations used by the shared alias lookup before querying them.
+    # A missing relation must not abort the caller's read transaction.
+    sources = (
+        "dwd_lingxing_sku_product_info_current",
+        "dwd_lingxing_sku_identity_index",
+        "products",
+    )
+    if session.get_bind().dialect.name == "sqlite":
+        from sqlalchemy import inspect
+
+        inspector = inspect(session.connection())
+        if not all(inspector.has_table(name) for name in sources):
+            return {}
+    elif not session.scalar(
+        text(
+            "SELECT to_regclass(:people) IS NOT NULL "
+            "AND to_regclass(:identities) IS NOT NULL AND to_regclass(:products) IS NOT NULL"
+        ),
+        dict(zip(("people", "identities", "products"), sources, strict=True)),
     ):
         return {}
+    lookup = current_people_lookup()
+    pairs = {(account, sku.strip().lower()) for account, sku in keys}
     rows = session.execute(
-        text("""
-        SELECT source_account_ref, lingxing_sku_code,
-               MAX(NULLIF(BTRIM(owner_name), '')) AS owner_name
-        FROM dwd_lingxing_sku_product_info_current
-        WHERE source_account_ref = ANY(:accounts)
-          AND lingxing_sku_code = ANY(:skus)
-        GROUP BY source_account_ref, lingxing_sku_code
-    """),
-        {
-            "accounts": sorted({account for account, _ in keys}),
-            "skus": sorted({sku for _, sku in keys}),
-        },
+        select(
+            lookup.c.source_account_ref,
+            lookup.c.lingxing_sku_code,
+            lookup.c.owner_name,
+            lookup.c.owner_uid,
+        ).where(tuple_(lookup.c.source_account_ref, lookup.c.lingxing_sku_code).in_(pairs))
     ).all()
-    return {(account, sku): name for account, sku, name in rows if (account, sku) in keys and name}
+    names = {(a, sku): name or uid for a, sku, name, uid in rows}
+    return {(a, sku): names.get((a, sku.strip().lower())) for a, sku in keys}
 
 
 def _product_data_for_listings(
@@ -644,7 +649,7 @@ def read_business_snapshot(
         "product_name": product.get("product_name"),
         "store_name": listing.store_name,
         "owner_name": owner_name,
-        "owner": owner_name or listing.owner_ref,
+        "owner": owner_name if isinstance(session, Session) else listing.owner_ref,
         "currency_code": listing.sale_price_currency_code,
         "rule_version": rule_version,
         "risk": level,
@@ -870,10 +875,10 @@ def search_unassessed_listings(
             )
         else:
             item = read_business_snapshot(session, listing)
-        owner_name = owner_map.get((listing.source_account_ref, listing.local_sku))
-        if owner_name:
-            item["owner_name"] = owner_name
-            item["owner"] = owner_name
+        owner_key = (listing.source_account_ref, listing.local_sku)
+        if owner_key in owner_map:
+            item["owner_name"] = owner_map[owner_key]
+            item["owner"] = owner_map[owner_key]
         items.append(item)
     return {
         "items": items,

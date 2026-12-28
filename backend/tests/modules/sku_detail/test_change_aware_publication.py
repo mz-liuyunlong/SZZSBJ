@@ -311,6 +311,10 @@ def test_publish_with_result_skips_normalized_writes_when_business_is_unchanged(
         business_hash=product_info_business_hash(parsed),
     )
     service, session, sync_repository, repository, run_id, raw_ref_id = _service(current=current)
+    repository.profile = SimpleNamespace(
+        calc_version="v2",
+        source_snapshot_id=existing_snapshot_id,
+    )
 
     result = service.publish_with_result(
         run_id=run_id,
@@ -330,7 +334,7 @@ def test_publish_with_result_skips_normalized_writes_when_business_is_unchanged(
     assert repository.snapshots == []
     assert repository.images == []
     assert repository.tags == []
-    assert repository.profile is None
+    assert repository.profile.calc_version == "v2"
     assert _FakeMediaRegistration.calls == 0
     assert reset_media_calls == []
     assert session.commits == 1
@@ -421,3 +425,35 @@ def test_legacy_current_without_hash_is_treated_as_changed(
     assert repository.current.business_hash == result.business_hash
     assert _FakeMediaRegistration.calls == 1
     assert len(reset_media_calls) == 1
+
+
+def test_unchanged_source_rebuilds_old_profile_version() -> None:
+    parsed = _detail()
+    old_snapshot_id = uuid4()
+    current = SimpleNamespace(
+        id=uuid4(),
+        source_snapshot_id=old_snapshot_id,
+        source_observed_at=datetime(2026, 9, 15, tzinfo=UTC),
+        business_hash=product_info_business_hash(parsed),
+    )
+    service, _, _, repository, run_id, raw_ref_id = _service(current=current)
+    repository.profile = SimpleNamespace(
+        calc_version="v1",
+        source_snapshot_id=old_snapshot_id,
+        id=uuid4(),
+    )
+
+    result = service.publish_with_result(
+        run_id=run_id,
+        raw_request_ref_id=raw_ref_id,
+        source_account_ref="synthetic-account",
+        lingxing_sku_id="synthetic-id",
+        source_observed_at=datetime(2026, 9, 16, tzinfo=UTC),
+        parser_version="v1",
+        parsed=parsed,
+    )
+
+    assert result.status == "changed"
+    assert repository.profile.calc_version == "v2"
+    assert repository.profile.unit_first_leg_cost == parsed.us_first_leg_cost
+    assert repository.profile.unit_first_leg_currency == parsed.us_first_leg_currency
