@@ -32,7 +32,7 @@ docker run --rm --network none "szzsbj-backend:$NEW" python -c \
 docker run --rm --network none "szzsbj-backend:$NEW" alembic heads
 ```
 
-环境镜像按 Dockerfile、依赖声明、锁文件复用。Python 与 uv 镜像在 Dockerfile.runtime 中固定 OCI 索引 digest。升级时用 docker buildx imagetools inspect 核对新版本及目标平台，再更新 digest、重建环境镜像并复验。代码构建上下文仅包含应用 Python 模块、三份运行数据、两份运行脚本及 Alembic。镜像之外的部署记录、凭据和宿主文件单独管理。前端在干净发布检出执行 `bash frontend/build.sh build`，验收后用 `bash frontend/build.sh publish` 切换静态版本，保留旧静态目录。build 在该 Git worktree 的私有目录记录完整 SHA 和文件清单摘要，开始新构建时使旧记录失效。publish 会校验将要激活的副本。检出、构建记录或 dist 不匹配时，重新构建并验收。
+环境镜像按 Dockerfile、依赖声明、锁文件复用。Python 与 uv 镜像在 Dockerfile.runtime 中固定 OCI 索引 digest。升级时用 docker buildx imagetools inspect 核对新版本及目标平台，再更新 digest、重建环境镜像并复验。代码构建上下文仅包含应用 Python 模块、三份运行数据、两份运行脚本及 Alembic。镜像之外的部署记录、凭据和宿主文件单独管理。使用 current 软链接的测试站点在干净发布检出执行 `bash frontend/build.sh build`，验收后用 `bash frontend/build.sh publish` 切换静态版本，保留旧静态目录。build 在该 Git worktree 的私有目录记录完整 SHA 和文件清单摘要，开始新构建时使旧记录失效。publish 会校验将要激活的副本。检出、构建记录或 dist 不匹配时，重新构建并验收。
 
 ## 247 测试环境
 
@@ -44,7 +44,11 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
 
 2026-12-22 验收的入口为 `/opt/szzsbj/state/staging-1cfa80f037e6/compose.sh`。该入口固定旧版本，适用于该版本的状态检查。下次发布须核对目标代码与测试机上四路财务集成快照的差异；新 release 使用新镜像标签并保留原站点覆盖文件。设 `SYNC_CAPACITY=3`、Beat 关闭，等 active、reserved、scheduled 和待消费队列清空，再更新 API 和三个 Worker。测试模板的普通队列默认包括 integration、media、operation-logs、notifications、ai-keyword。变更消费者前检查新增队列的积压及出站隔离。使用当前 release 的 compose.sh exec -T api python - < infra/deploy/verify_queues.py 验证同一 broker 的所有声明队列有消费者，再按 Celery stats、registered 核对各节点及并发。复查结算利润样本与登录态权限。
 
-## 生产首次切换及后续发版
+## 生产分级入口
+
+按[部署规则](../../docs/DEPLOYMENT_RULES.md)分别传入线上后端、线上前端、目标 main 的完整 SHA，运行 `python3 -B infra/deploy/release_tier.py "$BACKEND" "$FRONTEND" "$NEW"`。纯前端走该文档中的固定目录发布器，完成后结束，不执行下文。固定目录生产站点不使用测试站点的 current 软链接命令。
+
+## 生产首次切换及后端发版
 
 使用 `infra/deploy/compose.production.yml`，项目名固定为 `szzsbj-production`。发布账号在生产 Linux 主机使用本机 Docker daemon。宿主网络使应用可以沿用现网回环地址，API 仅监听回环；业务容器复用原 broker、控制 Redis 和文件暂存 Redis。按服务准备 `api.env`、`celery-worker.env`、`integration-sync.env`、`integration-sync-control.env`、`celery-beat.env`，核对原 unit 的全部有效配置。发布器和独立审批端的身份不得授予业务容器或 Docker 权限。
 
