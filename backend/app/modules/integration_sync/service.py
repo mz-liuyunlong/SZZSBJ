@@ -627,7 +627,12 @@ class IntegrationSyncService:
     def get_run(
         self, run_id: UUID, account_refs: frozenset[str], actor_ref: str | None = None
     ) -> SyncRunRead:
-        return self._read_runs([self._require_run(run_id, account_refs)], actor_ref)[0]
+        run = self._read_runs([self._require_run(run_id, account_refs)], actor_ref)[0]
+        if run.ads_execution:
+            from app.modules.ads_billing.progress import timeline
+
+            run.ads_execution.steps = timeline(self.session, run.id)
+        return run
 
     def list_work_items(
         self,

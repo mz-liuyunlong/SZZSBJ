@@ -25,6 +25,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | SLOW-PERIODS | 订单复核账期统计 | 后端工程师 | in_review | slow-period-release | codex/slow-period-release | 055f2033 | 现有查询优化 | settlement_profit、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | SLOW-CHAIN | WFS 费用订单反查 | 后端工程师 | in_review | slow-chain | codex/slow-chain | 88941368 | 并行迁移串联 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | SLOW-FEES | WFS 费用订单反查 | 后端工程师 | in_review | slow-fees | codex/slow-fees | 4714a464 | 现有查询优化 | walmart_bills 索引及迁移、测试 | — | — | 隔离回归通过 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
+| ads-daily-queue | ADS 八店专机队列与日志 | Backend Engineer | approved | ads-daily-queue | codex/ads-daily-queue | 6d5ff2bb | [PRP](../../PRPs/ads-daily-queue.md) | ADS 调度、专机、任务中心日志、测试、文档 | — | — | 隔离联调 | active | 不启用生产 | 待验收 | 负责人确认 |
 | ads-billing-1223 | CN2501 ADS 账单单店闭环 | Backend Engineer | approved | e6da | codex/ads-billing-cn2501 | cc52262f | [PRP](../../PRPs/ads-billing-cn2501.md) | ADS账单模块、任务中心注册、采集器、迁移、导航、测试、文档 | — | — | 模拟核对和页面通过 | active | 未完成实采、不含生产及 PDF | 待授权续测 | 单店接口 PRP 获批 |
 | WM3-B | PMC 历史错误和网关帮助 | 前端工程师 | review | wm3-ui | codex/wm3-ui | 8295287c | PRPs/WM3-B.md | PMC 历史错误和网关帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |
 | WM2-C-UI | 采集页面和帮助 | 前端工程师 | review | wm2-collect-ui | codex/wm2-collect-ui | 50a6fb0e | 二阶段确认方案 | 采集页面和帮助 | — | — | 见 PR | active | 无生产及云端变更 | 评审 | 247 隔离验收 |

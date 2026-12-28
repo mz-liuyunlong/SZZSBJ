@@ -17,7 +17,7 @@ import {
 } from "antd";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listIntegrationSyncRunLogPage, listRefundMartPendingDays } from "@/pages/data-center/integrationSyncTaskApi";
+import { getAdsExecution, listIntegrationSyncRunLogPage, listRefundMartPendingDays } from "@/pages/data-center/integrationSyncTaskApi";
 import dayjs, { type Dayjs } from "dayjs";
 import {
   useIntegrationSyncRunRawRequestRefsQuery,
@@ -32,6 +32,29 @@ import type {
   SyncTaskWorkItem,
 } from "@/pages/data-center/syncTaskTypes";
 import { formatSyncTaskDateTime } from "@/pages/data-center/syncTaskDisplayFormatters";
+
+export function AdsExecutionPanel({ data, log }: { data: NonNullable<SyncTaskLog["adsExecution"]>; log: SyncTaskLog }) {
+  return (
+    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+      <Alert type={log.status === "成功" ? "success" : log.status === "运行中" ? "info" : "warning"}
+        message={`${data.store} · ${data.progress}`}
+        description={`开始 ${latestRunTime(log)} · 最近记录 ${formatSyncTaskDateTime(data.received_at)} · 耗时 ${formatDurationToReadable(log.duration ?? null)}`} />
+      {data.captured_at && <Typography.Text>采集完成 {formatSyncTaskDateTime(data.captured_at)}</Typography.Text>}
+      {data.inserted != null && <Typography.Text>
+        新增 {data.inserted} 张 · 更新 {data.updated} 张 · 未变化 {data.unchanged} 张 · 明细 {data.lines} 行
+      </Typography.Text>}
+      <Table size="small" pagination={false} scroll={{ y: 360 }} dataSource={data.steps ?? []}
+        rowKey="at" locale={{ emptyText: "暂无专机步骤记录" }}
+        columns={[
+          { title: "接收时间", dataIndex: "at", render: formatSyncTaskDateTime },
+          { title: "采集步骤", dataIndex: "action" },
+          { title: "累计秒数", dataIndex: "elapsed_ms", render: (ms: number) => ms ? (ms / 1000).toFixed(2) : "—" },
+          { title: "数量", dataIndex: "count", render: (n: number) => n || "—" },
+          { title: "HTTP", dataIndex: "http", render: (n: number) => n || "—" },
+        ]} />
+    </Space>
+  );
+}
 
 interface SyncTaskLogDrawerProps {
   open: boolean;
@@ -286,6 +309,7 @@ function SyncTaskLogDrawer({
   const [status, setStatus] = useState<SyncTaskStatus>();
   const [triggerType, setTriggerType] = useState<SyncTaskTriggerType>();
   const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const ads = task?.interfaceKey === "walmartAdsBilling";
   const wfs = task?.interfaceKey === "walmartWfsFeeReports";
   const [selectedLog, setDetailLog] = useState<SyncTaskLog>();
   const [page, setPage] = useState(1);
@@ -299,7 +323,7 @@ function SyncTaskLogDrawer({
       interfaceKey: task?.interfaceKey,
       includeProductDetail: task?.interfaceKey === "productList" && Boolean(task.source),
       status: status ? ({ "成功": "succeeded", "失败": "failed", "运行中": "running", "已停用": "canceled" } as Record<string, string>)[status] : undefined,
-      triggerType: triggerType ? ({ "自动": "schedule", "手动": "manual", "重试": "retry" } as Record<string, string>)[triggerType] : undefined,
+      triggerType: triggerType ? ({ "自动": "schedule", "手动": "manual", "重试": "retry", "导入": "import" } as Record<string, string>)[triggerType] : undefined,
       createdFrom: dateRange?.[0].startOf("day").format("YYYY-MM-DDTHH:mm:ssZ"),
       createdTo: dateRange?.[1].endOf("day").format("YYYY-MM-DDTHH:mm:ssZ"),
     }),
@@ -338,15 +362,21 @@ function SyncTaskLogDrawer({
   const refreshedDetail = logQuery.data?.items.find((item) => item.id === detailRunId)
     ?? logs.find((item) => item.id === detailRunId);
   const detailLog = refreshedDetail ?? selectedLog;
+  const execution = useQuery({
+    queryKey: ["ads-execution", task?.source, detailRunId, detailLog?.status],
+    queryFn: () => getAdsExecution(detailRunId!),
+    enabled: open && ads && Boolean(detailRunId),
+    refetchInterval: ads && detailLog?.status === "运行中" ? 5000 : false,
+  });
   const detailActive = detailLog?.status === "运行中";
   const workItemsQuery = useIntegrationSyncRunWorkItemsQuery(
     detailRunId,
-    open && Boolean(detailLog),
+    open && !ads && Boolean(detailLog),
     detailActive,
   );
   const rawRefsQuery = useIntegrationSyncRunRawRequestRefsQuery(
     detailRunId,
-    open && Boolean(detailLog),
+    open && !ads && Boolean(detailLog),
     detailActive,
   );
   const workItems = workItemsQuery.data ?? [];
@@ -362,7 +392,7 @@ function SyncTaskLogDrawer({
   const workItemError = errorText(workItemsQuery.error);
   const rawRefError = errorText(rawRefsQuery.error);
 
-  const taskLogs = logQuery.data?.items ?? (open ? [] : logs);
+  const taskLogs = useMemo(() => logQuery.data?.items ?? (open ? [] : logs), [logQuery.data, open, logs]);
   const errorMessage = logQuery.error instanceof Error ? logQuery.error.message : null;
 
   const filteredLogs = taskLogs;
@@ -433,10 +463,10 @@ function SyncTaskLogDrawer({
       render: (value: string | null) => formatDurationToReadable(value),
     },
     {
-      title: "失败阶段",
+      title: ads ? "采集进度" : "失败阶段",
       key: "stage",
-      width: 92,
-      render: (_, log) => log.status === "已调度" ? "-" : failureStage(log.errorSummary),
+      width: ads ? 180 : 92,
+      render: (_, log) => ads ? log.adsExecution?.progress ?? "—" : log.status === "已调度" ? "-" : failureStage(log.errorSummary),
     },
     {
       title: "错误码",
@@ -672,7 +702,7 @@ function SyncTaskLogDrawer({
             className="sync-task__log-filter"
             placeholder="全部触发方式"
             value={triggerType}
-            options={triggerTypes.map((value) => ({ label: value, value }))}
+            options={(ads ? [...triggerTypes, "导入"] : triggerTypes).map((value) => ({ label: value, value }))}
             onChange={(value) => { setTriggerType(value); setPage(1); }}
           />
           <DatePicker.RangePicker className="sync-task__log-range" value={dateRange} onChange={(values) => { setDateRange(values && values[0] && values[1] ? [values[0], values[1]] : null); setPage(1); }} />
@@ -706,7 +736,7 @@ function SyncTaskLogDrawer({
         onCancel={closeDetailLog}
         footer={
           <Space>
-            {detailLog && (
+            {detailLog && !ads && (
               <Button
                 onClick={() =>
                   copyText(
@@ -723,7 +753,11 @@ function SyncTaskLogDrawer({
           </Space>
         }
       >
-        {detailLog && (
+        {detailLog && ads ? (
+          execution.isError ? <Alert type="error" message="无法读取采集日志，请检查权限或稍后重试" />
+            : execution.data ? <AdsExecutionPanel data={execution.data} log={detailLog} />
+            : <Empty description={execution.isPending ? "正在读取采集日志" : "暂无采集日志"} />
+        ) : detailLog && (
           <Tabs
             items={[
               {

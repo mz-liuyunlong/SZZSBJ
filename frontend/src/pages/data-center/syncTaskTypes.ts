@@ -6,7 +6,7 @@ export type SyncTaskStatus =
 
 export type SyncTaskCycle = "日任务" | "周任务" | "手动任务";
 
-export type SyncTaskTriggerType = "自动" | "手动" | "重试";
+export type SyncTaskTriggerType = "自动" | "手动" | "重试" | "导入";
 
 export type SyncScheduleTab = "day" | "week" | "weeklyOnly";
 
@@ -80,6 +80,17 @@ export interface SyncTaskRow {
 }
 
 export interface SyncTaskLog {
+  adsExecution?: {
+    store: string;
+    progress: string;
+    received_at: string;
+    captured_at?: string | null;
+    inserted: number | null;
+    updated: number | null;
+    unchanged: number | null;
+    lines: number | null;
+    steps?: { at: string; action: string; elapsed_ms: number; count: number; http: number }[] | null;
+  };
   wfsReports?: WfsReportProgress[];
   id: string;
   taskId: string;
