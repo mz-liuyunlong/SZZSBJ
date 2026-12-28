@@ -23,6 +23,7 @@ DATA_PAGES_EXECUTABLE_INTERFACE_KEYS = frozenset(
         "walmartAdItemSpList",
         "walmartAdItemSbList",
         "walmartAdItemSvList",
+        "walmartSpSearchTermList",
     }
 )
 

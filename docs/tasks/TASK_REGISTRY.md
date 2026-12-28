@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| SP-TERMS | 领星 SP 搜索词工作台 | 工程 | draft | ads | feat/sp-search-terms-isolated-20261228 | 312af2a | [范围](SP-TERMS.md) | SP-TERMS | pending | — | isolated | active | 生产操作 | 验收 | 仅开发 |
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
 | SLOW-PMC | 装箱审批候选查询 | 后端工程师 | in_review | slow-pmc | codex/slow-pmc | 4714a464 | 现有查询优化 | pmc_domestic、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |

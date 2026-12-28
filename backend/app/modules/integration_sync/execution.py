@@ -217,6 +217,30 @@ class SyncRunExecutionService:
             and run.interface_key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS
             and interface.method == "POST"
         )
+        if is_data_pages and run.interface_key == "walmartSpSearchTermList":
+            from app.modules.integration_sync.data_pages_catalog import (
+                DATA_PAGES_SYNC_INTERFACE_SPECS_BY_KEY as specs,
+            )
+
+            for parser in (
+                "walmart_sp_search_term_list",
+                "walmart_sp_campaign_list",
+                "walmart_sp_keyword_list",
+            ):
+                contract = specs[parser]
+                registered = self.repository.get_interface_by_key(
+                    "lingxing", contract.interface_key
+                )
+                if (
+                    not registered
+                    or not registered.outbound_enabled
+                    or registered.method != "POST"
+                    or registered.handler_key != contract.handler_key
+                    or registered.endpoint_path != contract.endpoint_path
+                    or (parser == "walmart_sp_search_term_list" and registered.id != interface.id)
+                ):
+                    self._fail(run, "SEARCH_TERMS_INTERFACE_DISABLED_OR_MISMATCHED")
+                    return
         if is_data_pages and run.interface_key in AD_INTERFACES:
             from app.modules.integration_sync.ad_daily import REPORTS
             from app.modules.integration_sync.data_pages_catalog import (
@@ -427,7 +451,9 @@ class SyncRunExecutionService:
             if config is None:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
-            if run.interface_key in AD_INTERFACES and config.interface_id != interface.id:
+            if (
+                run.interface_key in AD_INTERFACES or run.interface_key == "walmartSpSearchTermList"
+            ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
                 return
             if not config.is_enabled:
@@ -786,11 +812,12 @@ class SyncRunExecutionService:
     def _execute_data_pages_run(self, run: IntegrationSyncRun) -> None:
         """Execute configured DATA-PAGES business tasks.
 
-        Six frontend-configurable Data Pages tasks are executable:
+        Seven frontend-configurable Data Pages tasks are executable:
         - walmartListingList: store + listing + Listing MART.
         - saleStatPageList: sales + orders + Daily Sales/Profit MARTs.
         - walmartReturnOrderList: refunds + Daily Sales/Profit MARTs.
         - walmartAdItemSpList/SbList/SvList: independent ad reports + Daily Sales/Profit MARTs.
+        - walmartSpSearchTermList: campaign and keyword verification, no sales/profit writes.
         Raw child interfaces remain visible for governance but are not standalone
         production schedules.
         """
@@ -820,7 +847,10 @@ class SyncRunExecutionService:
         # Freeze the original refund-event dates before execution. A retry must
         # repeat the failed historical dates, not drift to the current last 7 days.
         if (
-            (run.interface_key == "walmartReturnOrderList" or run.interface_key in AD_INTERFACES)
+            (
+                run.interface_key in {"walmartReturnOrderList", "walmartSpSearchTermList"}
+                or run.interface_key in AD_INTERFACES
+            )
             and run.window_start is None
             and run.window_end is None
             and len(days) == (days[-1] - days[0]).days + 1
@@ -949,7 +979,14 @@ class SyncRunExecutionService:
                     self.session.commit()
                     continue
 
-                if run.interface_key in AD_INTERFACES:
+                if run.interface_key == "walmartSpSearchTermList":
+                    records_written += summary.search_term_rows + summary.manual_keyword_rows
+                    records_seen += (
+                        summary.sp_campaign_rows
+                        + summary.search_term_rows
+                        + summary.manual_keyword_rows
+                    )
+                elif run.interface_key in AD_INTERFACES:
                     records_seen += summary.report_rows
                     records_written += summary.report_written
                 else:
@@ -1022,6 +1059,16 @@ class SyncRunExecutionService:
         def heartbeat() -> None:
             if runner.heartbeat is not None:
                 runner.heartbeat()
+
+        if interface_key == "walmartSpSearchTermList":
+            try:
+                result = runner.sync_search_terms()
+                heartbeat()
+                self.session.commit()
+                return result
+            except Exception:
+                self.session.rollback()
+                raise
 
         if interface_key in {"saleStatPageList", "walmartReturnOrderList"}:
             stores = runner._fetch_offset_all(

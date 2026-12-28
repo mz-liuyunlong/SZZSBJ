@@ -175,6 +175,8 @@ const hiddenStandaloneInterfaceKeys = new Set([
   "getSellerList",
   "orderV2List",
   "walmartAdvertiserList",
+  "walmartSpCampaignList",
+  "walmartSpKeywordList",
 ]);
 
 const shouldDisplayTaskRow = (task: SyncTaskRow) => (
@@ -267,6 +269,7 @@ const chineseTaskNames: Record<string, string> = {
   walmartReturnOrderList: "退款退货同步",
   walmartAdvertiserList: "广告账户同步",
   walmartAdItemSpList: "SP 商品广告同步",
+  walmartSpSearchTermList: "SP 搜索词同步",
   walmartAdItemSbList: "SB 品牌广告同步",
   walmartAdItemSvList: "SV 视频广告同步",
   productList: "产品管理同步",
@@ -293,6 +296,7 @@ const chineseInterfaceNames: Record<string, string> = {
   walmartReturnOrderList: "沃尔玛退款退货接口",
   walmartAdvertiserList: "沃尔玛广告账户接口",
   walmartAdItemSpList: "沃尔玛 SP 商品广告报表",
+  walmartSpSearchTermList: "领星 SP 搜索词报表",
   walmartAdItemSbList: "沃尔玛 SB 品牌广告报表",
   walmartAdItemSvList: "沃尔玛 SV 视频广告报表",
   productList: "领星产品列表接口",
@@ -333,6 +337,9 @@ const descriptionForInterface = (item: InterfaceDto) => {
     return "前端可配置的退款退货同步：同步退款退货数据，可按美国业务日期回刷最近几天。";
   }
 
+  if (item.interface_key === "walmartSpSearchTermList") {
+    return "按洛杉矶业务日同步搜索词和手动关键词，核对活动归属。独立运行，不更新商品广告费和利润。";
+  }
   if (adReportTasks.has(item.interface_key)) {
     return "按洛杉矶业务日独立拉取此类广告。三类报表齐全后才更新当日汇总。";
   }

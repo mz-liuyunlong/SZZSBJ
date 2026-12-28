@@ -394,7 +394,8 @@ class IntegrationCatalogService:
                     continue
                 interface, interface_status = self._bootstrap_data_pages_interface(
                     spec,
-                    preserve_outbound=ads_only or spec.interface_key.startswith("walmartAdItem"),
+                    preserve_outbound=ads_only
+                    or spec.interface_key.startswith(("walmartAdItem", "walmartSp")),
                 )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
@@ -1221,6 +1222,7 @@ class IntegrationCatalogService:
             "batch_size": None,
             "max_pages": 3
             if spec.interface_key.startswith("walmartAdItem")
+            or spec.interface_key == "walmartSpSearchTermList"
             else spec.default_max_pages,
             "max_attempts": 1,
             "retention_policy_id": policy.id,

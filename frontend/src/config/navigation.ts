@@ -247,7 +247,7 @@ export const navigation: NavigationGroup[] = [
       page('ads', 'keyword_library', '词库', '/ads/keyword-library'),
       page('ads', 'keyword_rank', '关键词排名', '/ads/keyword-rank'),
       page('ads', 'negative_keywords', '否定关键词', '/ads/negative-keywords'),
-      page('ads', 'search_terms', '搜索词', '/ads/search-terms'),
+      page('ads', 'search_terms', '搜索词', '/ads/search-terms', { status: 'testing', migrationMode: 'native', viewPermissionKey: 'page:ads:search-terms:view' }),
       page('ads', 'ai_optimization_log', 'AI优化记录', '/ads/ai-optimization-log'),
       page('ads', 'bid_adjustment_log', '调价记录', '/ads/bid-adjustment-log'),
       page('ads', 'operation_log', '操作日志', '/ads/operation-log'),

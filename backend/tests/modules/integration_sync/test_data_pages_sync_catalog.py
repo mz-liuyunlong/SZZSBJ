@@ -15,6 +15,9 @@ EXPECTED_PARSER_KEYS = {
     "walmart_ad_item_sp_list",
     "walmart_ad_item_sb_list",
     "walmart_ad_item_sv_list",
+    "walmart_sp_campaign_list",
+    "walmart_sp_search_term_list",
+    "walmart_sp_keyword_list",
 }
 
 

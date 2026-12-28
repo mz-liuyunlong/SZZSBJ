@@ -5,6 +5,7 @@ export const adReportTasks = new Set([
   "walmartAdItemSpList",
   "walmartAdItemSbList",
   "walmartAdItemSvList",
+  "walmartSpSearchTermList",
 ]);
 
 const la = "America/Los_Angeles";

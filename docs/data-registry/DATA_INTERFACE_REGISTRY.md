@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## SP-TERMS · 领星 SP 搜索词工作台
+
+[数据来源、读写边界和接口](../tasks/SP-TERMS.md)
+
 ## WM3-A · Walmart 业务传输退役
 
 PMC 建单、采集及 WFS 费用均沿用已登记的网关接口、操作权限及原数据源。删除废弃传输与令牌转交工具，保留归档、历史诊断和审计。见[交接与回滚](../tasks/WM3-A.md)。

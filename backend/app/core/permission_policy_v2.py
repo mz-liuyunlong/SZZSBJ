@@ -17,6 +17,23 @@ class RequestPermissionRule:
 
 
 _RULES: tuple[RequestPermissionRule, ...] = (
+    RequestPermissionRule("GET", "/api/ads/search-terms", "page:ads:search-terms:view", True),
+    RequestPermissionRule(
+        "POST",
+        "/api/ads/search-terms/actions",
+        "action:ads:search-terms:manage-actions",
+        True,
+    ),
+    RequestPermissionRule(
+        "PATCH",
+        "/api/ads/search-terms/actions/",
+        "action:ads:search-terms:manage-actions",
+    ),
+    RequestPermissionRule(
+        None,
+        "/api/ads/search-terms/",
+        "page:ads:search-terms:view",
+    ),
     RequestPermissionRule(
         "GET",
         "/api/products/skus",
