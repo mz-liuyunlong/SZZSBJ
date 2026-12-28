@@ -108,7 +108,6 @@ def active(t: sa.Table, *keys: str) -> None:
         t.c[SRC],
         *(t.c[k] for k in keys),
         unique=True,
-        postgresql_nulls_not_distinct=True,
         postgresql_where=t.c.valid_until.is_(None),
     )
 

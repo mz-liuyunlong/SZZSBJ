@@ -125,6 +125,9 @@ def test_postgresql_ads_migration() -> None:
                 '{cid}','{gid}','s','i','ad','matched',now())"""
             reject(listing.replace("'s'", "'other'"))
             sql(listing)
+            unresolved = listing.replace(f"'{gid}'", "NULL")
+            sql(unresolved)
+            reject(unresolved)
             gid2 = sql(group.replace("'3'", "'4'") + " RETURNING id").scalar_one()
             sql(listing.replace(str(gid), str(gid2)))
             tid = sql("select id from biz_ads_target where valid_until is null").scalar_one()
