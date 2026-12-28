@@ -33,7 +33,13 @@ interface ConfigDto {
   next_run_at: string | null;
   updated_at: string;
 }
+export async function getAdsExecution(id: string) {
+  const response = await backendRequest<RunDto>(`/api/integrations/sync-runs/${id}`);
+  return response.data.ads_execution ?? null;
+}
+
 interface RunDto {
+  ads_execution?: SyncTaskLog["adsExecution"] | null;
   ads_billing_progress?: string | null;
   wfs_reports?: SyncTaskRow["wfsReports"] | null;
   id: string;
@@ -310,7 +316,7 @@ const descriptionForInterface = (item: InterfaceDto) => {
   }
 
   if (item.interface_key === "walmartAdsBilling") {
-    return "Windows 采集机领取 CN2501 账单任务，回传后核对并发布账单及活动明细。";
+    return "Windows 采集机按店领取账单任务，回传后核对并发布账单及活动明细。";
   }
 
   if (item.interface_key === "walmartListingList") {
@@ -469,7 +475,9 @@ function row(
     source: config?.source_account_ref ?? run?.source_account_ref ?? null,
     taskType: item.request_kind,
     status: (config?.is_enabled ?? item.outbound_enabled) ? "enabled" : "disabled",
-    taskName: taskNameForInterface(item),
+    taskName: item.interface_key === "walmartAdsBilling"
+      ? [taskNameForInterface(item), run?.ads_execution?.store ?? config?.source_account_ref].filter(Boolean).join(" · ")
+      : taskNameForInterface(item),
     module: moduleForInterface(item),
     autoSync: config?.schedule_enabled ?? false,
     frequency: config?.schedule_cron ?? "手动任务",
@@ -575,7 +583,8 @@ export async function listIntegrationSyncTasks() {
     id: run.id,
     taskId: run.config_id ?? run.id,
     runAt: run.started_at ?? run.queued_at,
-    triggerType: trigger(run.trigger_type),
+    triggerType: run.ads_execution && run.trigger_type === "import" ? "导入" : trigger(run.trigger_type),
+    adsExecution: run.ads_execution ?? undefined,
     status: integrationRunDisplayStatus(run),
     wfsReports: run.wfs_reports ?? undefined,
     duration: run.finished_at && run.started_at
@@ -631,7 +640,8 @@ export async function listIntegrationSyncRunLogPage(params: {
       id: run.id,
       taskId: run.config_id ?? run.id,
       runAt: run.started_at ?? run.queued_at,
-      triggerType: trigger(run.trigger_type),
+      triggerType: run.ads_execution && run.trigger_type === "import" ? "导入" : trigger(run.trigger_type),
+      adsExecution: run.ads_execution ?? undefined,
       status: integrationRunDisplayStatus(run),
       wfsReports: run.wfs_reports ?? undefined,
       duration: run.finished_at && run.started_at

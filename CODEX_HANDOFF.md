@@ -717,3 +717,12 @@ PR #260 原有预览同时修复：批处理固定使用同一规则版本、UUI
 - 沿用 ADS-RECON-1223 的数据源和权限。按已选页的日期与来源 ID 读取观察数据，保留冲突和多页校验。新增 0139 来源页并发索引，基线 0138。隔离 PostgreSQL 14 升降级通过，多页八店查询 11 月和 12 月中位数分别为 2.825 秒和 2.061 秒。生产未建索引。应用回退可保留索引，迁移回退及中断处置见 PRPs/ads-billing-reconciliation.md 末节。
 - 同店同报表同日且平台交易周期一致的原扣款和广告返还，须双源唯一，再与账单抵扣及含税应付核对。原金额、正向返还与净额分列。仅作只读候选，不自动审核、核销或更改利润。
 - 隔离库后端 139 项、广告前端 22 项、Playwright 2 项通过。上线前核对原扣款净额计算，冲突时检查未关联流水。既有日报任务的定向补数独立验收，不随此 PR 部署。
+
+## ADS 八店每日派发 P0 · 2026-12-28
+
+分支 codex/ads-daily-queue 从 6d5ff2bb 独立开发。已获准本机隔离联调，未获准提交发布或启用。见 [PRP](PRPs/ads-daily-queue.md)、[数据源决策](docs/data-sources/decisions/ads-daily-queue.md)、[启用与回退](docs/runbooks/ads-daily-queue.md) 和 [接口](docs/api/ads-billing-cn2501.md)。
+
+- 使用现有任务中心按店创建运行。设备通道默认关闭，启用后定时由任务中心掌握。后端 daily.py 处理回传与幂等发布，progress.py 仅装配授权来源记录。Windows listener.py 复用现有现场适配器，采集成功仍须等待数据库回执。无新增迁移或公网设备接口。
+- 隔离 PostgreSQL 和 Redis 以合成数据验收。backend 下 ADS_LOCAL_LAB=1 配合测试专用数据库 ads_daily_test、本机回环 Redis 56592 和队列开关，运行 pytest --noconftest -q tests/test_ads_daily.py tests/test_ads_billing.py，20 通过。包含模拟调度和设备、消息重放、无变化、超时、跨店拒绝、乱序补片和错误隔离。Windows unittest 7 通过。DPAPI 和 Redis 领取已实测，安装程序仅在模拟目录 -WhatIf。未安装常驻监听，未运行紫鸟。
+- 前端数据中心 Vitest 106 通过，Playwright ads-daily.spec.ts 1 通过。tsc、定向 ESLint、Ruff 和五文件 mypy 通过。额外检查 celery_app.py 与 integration_sync/service.py 有 6 条既有类型错误，基线对照一致。
+- 未做真实跨机 TLS、设备 ACL、Windows 登录后重启、生产用户、真实采集与次日 06:00 验收。需独立审批提交 PR、生产配置和部署启用，先单店再八店。无本机数据库常驻要求。

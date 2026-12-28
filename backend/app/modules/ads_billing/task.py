@@ -70,7 +70,7 @@ def event(session: Session, run: IntegrationSyncRun, code: str, status: str) -> 
             from_status=run.status,
             to_status=status,
             message_code=code,
-            actor_ref="ads-billing-pilot",
+            actor_ref="ads-billing-pilot" if run.source_account_ref == REF else "ads-device",
         )
     )
     run.status = status
@@ -81,6 +81,11 @@ def prepare(session: Session, run: IntegrationSyncRun, interface: IntegrationInt
     if session.scalar(
         text("SELECT 1 FROM gov_ads_billing_attempts WHERE run_id=:id"), {"id": run.id}
     ):
+        return
+    if run.source_account_ref.startswith("ads:"):
+        from .daily import prepare_daily
+
+        prepare_daily(session, run, interface)
         return
     cfg = IntegrationSyncRepository(session).get_config_by_scope(interface.id, REF)
     if not (
@@ -117,6 +122,9 @@ def prepare(session: Session, run: IntegrationSyncRun, interface: IntegrationInt
 
 def attach_billing_progress(session: Session, runs: list[SyncRunRead]) -> None:
     """Annotate only runs already filtered by the task center's data permissions."""
+    from .progress import attach_daily
+
+    attach_daily(session, runs)
     visible = {r.id: r for r in runs if r.interface_key == KEY and r.source_account_ref == REF}
     if not visible or not local():
         return
