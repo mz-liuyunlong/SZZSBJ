@@ -7,6 +7,7 @@ The cloud owner must independently control the shared state and audit retention.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -21,6 +22,7 @@ _KEYS = (
     "{walmart-cloud-safety}:last-admission",
     "{walmart-cloud-safety}:audit",
 )
+_RATE_PREFIX = "{walmart-cloud-safety}:rates:v1:"
 _CONSUMED = "{walmart-cloud-safety}:consumed-approvals"
 
 
@@ -61,17 +63,15 @@ end
 """
 
 
-# One global, conservative admission interval across all workers. The control
-# hash is read-only to the runtime identity. No key may be created by admission.
-# A consumed interval is not refunded if audit persistence fails.
+# Shared V3: an owner-provisioned hash per store, one field per reviewed
+# provider group. Select all buckets before charging any or consuming approval.
+# Legacy admission retains its original global interval and keys.
 _ADMIT = (
     _POLICY_LOOKUP
     + """
-local control = redis.call('HMGET', KEYS[1], 'enabled', 'min_interval_ms')
-if control[1] == '0' then return 0 end
-local interval = tonumber(control[2])
-if control[1] ~= '1' or not interval or interval % 1 ~= 0
-   or interval < 1 or interval > 86400000 then return -1 end
+local enabled = redis.call('HGET', KEYS[1], 'enabled')
+if enabled == '0' then return 0 end
+if enabled ~= '1' then return -1 end
 for i = 1, #KEYS do
     if redis.call('PTTL', KEYS[i]) ~= -1 then return -1 end
 end
@@ -85,11 +85,8 @@ if contract_scope ~= '' then
     policy_sha = policy.manifest_sha256
     policy_revision = tostring(policy.revision)
 end
-local last = tonumber(redis.call('GET', KEYS[2]))
-if not last or last < 0 or last % 1 ~= 0 then return -1 end
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-if now < last then return -1 end
 local kind = 'read_admission'
 local approval = ''
 if #KEYS == 4 then
@@ -102,11 +99,49 @@ if #KEYS == 4 then
        ~= policy_sha then return 4 end
     kind = 'write_admission'
 end
-if now - last < interval then return 2 end
+local changes = {}
+if contract_scope ~= '' then
+    local store = string.sub(contract_scope, 10, 15)
+    if redis.call('HGET', KEYS[2], 'store') ~= store then return -1 end
+    local rules = cjson.decode(ARGV[5])
+    if #rules < 1 or #rules > 32 then return -1 end
+    for _, rule in ipairs(rules) do
+        local field = 'group:' .. rule[1]
+        local cap, window = rule[2], rule[3]
+        local tokens = cap
+        local raw = redis.call('HGET', KEYS[2], field)
+        if raw then
+            local old = cjson.decode(raw)
+            local balance, last, previous, period = unpack(old)
+            if #old ~= 4 or previous < 1 or previous > 1000000 or period < 1000
+                or period > 86400000 or last < 0 or last > now or balance < 0
+                or balance > previous or last%1 ~= 0 or previous%1 ~= 0
+                or period%1 ~= 0 then return -1 end
+            -- Match the main limiter during a rolling policy change.
+            -- Only an idle bucket can pick up a looser limit.
+            if now-last < 2*period then
+                cap = math.min(cap,previous)
+                window = math.max(window,period)
+                tokens = math.min(cap, balance + (now-last)*cap/window)
+            end
+        end
+        if tokens < 1 then return 2 end
+        changes[#changes+1] = field
+        changes[#changes+1] = cjson.encode({tokens-1,now,cap,window})
+    end
+else
+    local interval = tonumber(redis.call('HGET', KEYS[1], 'min_interval_ms'))
+    local last = tonumber(redis.call('GET', KEYS[2]))
+    if not interval or interval % 1 ~= 0 or interval < 1 or interval > 86400000
+        or not last or last < 0 or last % 1 ~= 0 or now < last then return -1 end
+    if now - last < interval then return 2 end
+end
 if #KEYS == 4 then
     if redis.call('HSETNX', KEYS[4], approval, now) ~= 1 then return 4 end
 end
-if not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
+if #changes > 0 then
+    redis.call('HSET', KEYS[2], unpack(changes))
+elseif not redis.call('SET', KEYS[2], now, 'XX') then return -1 end
 if not redis.call('XADD', KEYS[3], 'NOMKSTREAM', '*',
                   'event', kind, 'request_sha256', ARGV[1],
                   'key_id_sha256', ARGV[2], 'approval_sha256', approval,
@@ -163,6 +198,7 @@ class CloudSafetyGate:
         key_id: str,
         approval_digest: str | None = None,
         contract_scope: str | None = None,
+        rate_rules: list[dict[str, Any]] | None = None,
     ) -> None:
         # Called only after signature verification and the existing operation policy.
         try:
@@ -177,6 +213,8 @@ class CloudSafetyGate:
                 or not re.fullmatch(r"contract:(?:HK|CN)[0-9]{4}:[0-9a-f]{64}", contract_scope)
             ):
                 raise ValueError
+            if (contract_scope is None) != (rate_rules is None):
+                raise ValueError
             keys = _KEYS
             args = [digest, key_digest]
             if approval_digest is not None:
@@ -187,7 +225,25 @@ class CloudSafetyGate:
             if contract_scope is not None:
                 if approval_digest is None:
                     args.append("")
-                args.append(contract_scope)
+                if not rate_rules or len(rate_rules) > 32:
+                    raise ValueError
+                groups = set()
+                charges = []
+                for rule in rate_rules:
+                    group, limit, window = rule["group"], rule["limit"], rule["window_ms"]
+                    if (
+                        not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}", group)
+                        or group in groups
+                        or type(limit) is not int
+                        or not 1 <= limit <= 1_000_000
+                        or type(window) is not int
+                        or not 1_000 <= window <= 86_400_000
+                    ):
+                        raise ValueError
+                    groups.add(group)
+                    charges.append((group, limit, window))
+                keys = (keys[0], _RATE_PREFIX + contract_scope.split(":")[1], *keys[2:])
+                args.extend([contract_scope, json.dumps(charges, separators=(",", ":"))])
             result = self._redis.eval(_ADMIT, len(keys), *keys, *args)
         except Exception:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None

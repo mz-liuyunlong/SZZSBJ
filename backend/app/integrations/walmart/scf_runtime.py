@@ -433,11 +433,23 @@ def _shared_contract_policy(
             or (needs_approval and (not isinstance(approval, str) or not approval))
         ):
             raise ContractError("WALMART_OWNER_POLICY_DENIED")
+        # Use the verified contract, even when execution re-pins a packaged
+        # non-GET to the SCF built-in implementation. No caller-selected group.
+        contract = event["contract"]
+        try:
+            rates = (
+                public_wire.selected_rules(contract["wire"], request.query)
+                if "wire" in contract
+                else public_wire.selected_rate_rules(contract.get("rate_rules"), request.query)
+            )
+        except public_wire.WireRejected as error:
+            raise ContractError("WALMART_CLOUD_CONTRACT_DENIED") from error
         gate.admit(
             event["auth"]["request_id"],
             key_id=event["auth"]["kid"],
             approval_digest=sha256_hex(event) if needs_approval else None,
-            contract_scope=shared_contract_scope(store, event["contract"]),
+            contract_scope=shared_contract_scope(store, contract),
+            rate_rules=rates,
         )
 
     return authorize
