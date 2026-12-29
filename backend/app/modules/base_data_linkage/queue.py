@@ -26,6 +26,7 @@ TargetKind = Literal["operating_day", "listing_current", "product_current"]
 SOURCE_KINDS = frozenset(
     {
         "sku_detail",
+        "sku_profile",
         "sku_identity",
         "fx",
         "storage",
@@ -368,11 +369,25 @@ def require_released(kind):
         raise RuntimeError("BASE_LINKAGE_SOURCE_PAUSED")
 
 
-def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -> Claim | None:
+def claim_next(
+    session: Session, *, queue: QueueKind, source_account_ref: str, wfs_only: bool = False
+) -> Claim | None:
     """One account, one row. Expired leases consume the same bounded retry budget."""
     table = _table(queue)
     account = _key(source_account_ref, 128)
     c = table.c
+    priority = sa.true()
+    if wfs_only:
+        priority = (
+            c.source_kind == "wfs_rate"
+            if queue == "intent"
+            else c.last_intent_id.in_(
+                sa.select(change_intents.c.id).where(
+                    change_intents.c.source_account_ref == account,
+                    change_intents.c.source_kind == "wfs_rate",
+                )
+            )
+        )
     for _ in range(32):
         now = _now(session)
         row = (
@@ -381,6 +396,7 @@ def claim_next(session: Session, *, queue: QueueKind, source_account_ref: str) -
                 .where(
                     c.source_account_ref == account,
                     released_row(table, account),
+                    priority,
                     sa.or_(
                         sa.and_(c.status == "queued", c.not_before <= now),
                         sa.and_(c.status == "running", c.lease_until <= now),
@@ -534,9 +550,20 @@ def read_claim(session: Session, claim: Claim) -> dict[str, object]:
     This is not a publication fence: call finish in the result transaction.
     """
     table = _table(claim.queue)
+    stmt = sa.select(table)
+    if table is recalc_work:
+        t = change_intents
+        stmt = stmt.add_columns(
+            sa.select(t.c.source_kind)
+            .where(
+                t.c.id == table.c.last_intent_id, t.c.source_account_ref == claim.source_account_ref
+            )
+            .scalar_subquery()
+            .label("source_kind")
+        )
     row = (
         session.execute(
-            sa.select(table).where(
+            stmt.where(
                 table.c.id == claim.row_id,
                 table.c.source_account_ref == claim.source_account_ref,
                 table.c.status == "running",
