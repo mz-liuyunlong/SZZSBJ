@@ -1,6 +1,6 @@
 """仅在列表请求内拼装核对明细，不改 ORM 对象、重算输入或持久化快照。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -9,9 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
+from app.modules.walmart_bills.models import WalmartBillLine
 
 from ..models import SettlementReconcileStorePeriod
-from ..order_review.calc import load_bill_rows, month_is_closed
+from ..order_review.calc import month_is_closed
 from ..order_review.rules import BillRow
 from . import sources
 from .calc import _wfs_in
@@ -51,7 +52,6 @@ def settlement_lines(
 
 
 def dates_for(session: Session, store: str, keys: list[str]) -> dict[date, set[str]]:
-    from sqlalchemy import select
 
     from app.modules.walmart_bills.models import WalmartBillPeriod as Period
 
@@ -76,6 +76,27 @@ def dates_for(session: Session, store: str, keys: list[str]) -> dict[date, set[s
         set(keys),
         platform=official,
     )
+
+
+def _display_bills(session: Session, store: str, keys: list[str]) -> dict[str, list[BillRow]]:
+    """与订单核对的 load_bill_rows 使用相同范围和行序，只取 BillRow 需要的列。"""
+    line = WalmartBillLine
+    query = (
+        select(*(getattr(line, f.name) for f in fields(BillRow)))
+        .where(
+            line.source_account_ref == sources.SOURCE_REF,
+            line.store_id == store,
+            line.report_key.in_(keys),
+            line.delete_flag == 0,
+            line.missing_since.is_(None),
+        )
+        .order_by(line.report_key, line.posted_at, line.lx_line_id)
+    )
+    bills: dict[str, list[BillRow]] = {k: [] for k in keys}
+    for values in session.execute(query):
+        row = BillRow(*values)
+        bills[row.report_key].append(row)
+    return bills
 
 
 def build(
@@ -125,12 +146,7 @@ def build(
         DisplayLine(key, period, item, msku, sku, dict(zip(ORDER_COLUMNS, amounts, strict=True)))
         for key, period, item, msku, sku, *amounts in session.execute(statement)
     ]
-    bills = {
-        k: load_bill_rows(
-            session, source_account_ref=sources.SOURCE_REF, store_id=store, period_key=k
-        )
-        for k in keys
-    }
+    bills = _display_bills(session, store, keys)
     if any(
         not rows or len(rows) != (records[k].detail.get("store_profit") or {}).get("line_count")
         for k, rows in bills.items()

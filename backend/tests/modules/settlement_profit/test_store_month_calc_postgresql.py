@@ -1425,3 +1425,17 @@ def test_display_only_profit_identity(session, monkeypatch, missing_details):
                     assert new.other_platform_fees_usd == "-50.0000"
                     assert new.fx_status == "mixed"
             assert not session.dirty and not session.new and not session.deleted
+
+
+def test_display_bills_matches_original_across_periods(session):
+    from app.modules.settlement_profit.order_review.calc import load_bill_rows
+    from app.modules.settlement_profit.store_month.display_sources import _display_bills
+
+    seed_month(session)
+    keys = [P2, P1, "no-such-period"]
+    expected = {
+        key: load_bill_rows(session, source_account_ref=ACCOUNT, store_id=STORE, period_key=key)
+        for key in keys
+    }
+    assert expected[P1] and expected[P2]
+    assert _display_bills(session, STORE, keys) == expected
