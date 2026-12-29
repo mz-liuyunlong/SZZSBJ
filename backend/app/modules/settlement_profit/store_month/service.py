@@ -52,7 +52,7 @@ ERR_MONTH: Final = "STORE_MONTH_BAD_MONTH"
 ERR_IDEMPOTENCY: Final = "IDEMPOTENCY_KEY_CONFLICT"
 STORE_ID: Final = re.compile(r"^[0-9]{1,32}$")  # 和重算请求的店铺编号格式一致
 RECALC_TIMEOUT_MS: Final = 60_000
-MAX_PAGE_SIZE: Final = 500
+MAX_PAGE_SIZE: Final = 2000
 STORE_COLUMN_KINDS: Final = (
     "discount_back",
     "mcf",
