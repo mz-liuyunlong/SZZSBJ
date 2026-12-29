@@ -169,10 +169,16 @@ test("财务 WFS 在确认后只提交预览的店铺与账期", async ({ page }
   await dialog.getByText("结算报表", { exact: true }).click();
   await expect(dialog.getByRole("button", { name: "确认补拉" })).toHaveCount(0);
   const days = dialog.locator(".ant-picker-range input");
+  await days.nth(0).click();
   await days.nth(0).fill(dates.start);
   await days.nth(0).press("Enter");
+  // RangePicker 异步切换当前编辑端，提前填写会把结束日期写回起始框。
+  await expect(days.nth(1)).toBeFocused();
   await days.nth(1).fill(dates.end);
   await days.nth(1).press("Enter");
+  await expect(days.nth(0)).toHaveValue(dates.start);
+  await expect(days.nth(1)).toHaveValue(dates.end);
+  await expect(dialog.getByRole("button", { name: "预览范围" })).toBeEnabled();
   await dialog.getByRole("button", { name: "预览范围" }).click();
   await expect(dialog.getByRole("listitem")).toHaveText([
     /CN2501-掌上便捷 · 结算 · 2026-11-01 ～ 2026-11-14/,
