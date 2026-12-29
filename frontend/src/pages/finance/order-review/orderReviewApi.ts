@@ -184,10 +184,15 @@ export const exportLines = (filters: LineFilters, columns?: string[]) =>
     method: "POST", body: JSON.stringify(exportBody(filters, columns)), headers: { "Content-Type": "application/json" },
   });
 
+// 仅读取请求可随筛选切换取消。审核、录成本和导出不共用这个超时。
+function readSignal(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+}
+
 export function usePeriods() {
   return useQuery({
     queryKey: [...ROOT_KEY, "periods"],
-    queryFn: async () => (await backendRequest<{ items: ApiPeriod[] }>(`${BASE}/periods`)).data.items,
+    queryFn: async ({ signal }) => (await backendRequest<{ items: ApiPeriod[] }>(`${BASE}/periods`, { signal: readSignal(signal) })).data.items,
     retry: false,
   });
 }
@@ -196,8 +201,9 @@ export function useLines(filters: LineFilters) {
   const body = lineBody(filters);
   return useQuery({
     queryKey: [...ROOT_KEY, "lines", body],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const envelope = await backendRequest<{ items: ApiLine[] }, ApiLineMeta>(`${BASE}/lines/query`, {
+        signal: readSignal(signal),
         method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" },
       });
       return { items: envelope.data.items, total: envelope.meta?.total ?? envelope.data.items.length };
@@ -210,7 +216,7 @@ export function useLines(filters: LineFilters) {
 export function useTransactionTypes() {
   return useQuery({
     queryKey: [...ROOT_KEY, "transaction-types"],
-    queryFn: async () => (await backendRequest<{ items: ApiTransactionType[] }>(`${BASE}/transaction-types`)).data.items,
+    queryFn: async ({ signal }) => (await backendRequest<{ items: ApiTransactionType[] }>(`${BASE}/transaction-types`, { signal: readSignal(signal) })).data.items,
     retry: false,
     staleTime: 5 * 60 * 1000,
   });
@@ -328,6 +334,7 @@ const CODE_TEXT: Record<string, string> = {
 
 export function errorText(error: unknown): string {
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
+  if (error.kind === "timeout") return "读取超时，请检查网络后重试";
   const code = error.code && CODE_TEXT[error.code];
   const tail = error.requestId ? `（request_id ${error.requestId}）` : "";
   if (code) return `${code}${tail}`;

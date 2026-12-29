@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
@@ -86,6 +87,7 @@ def build(
     income_view: bool,
     platform_view: bool,
 ) -> dict[str, dict[str, Any]]:
+    from ..models import SettlementOrderLine
     from . import fee_parts, income, platform_fees
 
     if not records or any(r is None or r.frozen_at is not None for r in records.values()):
@@ -100,16 +102,28 @@ def build(
         return {}
     keys = sorted(records)
     approved = {k for k, r in records.items() if r.detail.get("wfs_snapshot")}
-    lines = [
-        DisplayLine(
-            r.line_key,
-            r.period_key,
-            r.item_id,
-            r.msku,
-            r.sku,
-            {c: getattr(r, c) for c in ORDER_COLUMNS},
+    # 展示只用标识和金额，不加载每行的成本来源、审核原因等 JSON。
+    line = SettlementOrderLine
+    statement = (
+        select(
+            line.line_key,
+            line.period_key,
+            line.item_id,
+            line.msku,
+            line.sku,
+            *(getattr(line, c) for c in ORDER_COLUMNS),
         )
-        for r in sources.order_lines(session, store_id=store, period_keys=keys)
+        .where(
+            line.source_account_ref == sources.SOURCE_REF,
+            line.store_id == store,
+            line.period_key.in_(keys),
+            line.is_current.is_(True),
+        )
+        .order_by(line.period_key, line.line_key)
+    )
+    lines = [
+        DisplayLine(key, period, item, msku, sku, dict(zip(ORDER_COLUMNS, amounts, strict=True)))
+        for key, period, item, msku, sku, *amounts in session.execute(statement)
     ]
     bills = {
         k: load_bill_rows(
