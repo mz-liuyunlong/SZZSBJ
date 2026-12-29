@@ -19,6 +19,9 @@ import { convert } from "./profitCurrency";
 import { PlatformFees, PlatformWarnings } from "./PlatformFees";
 import { CostDetails, FeeDetails, OffsiteSpend, ProfitDetails } from "./ProfitBreakdown";
 import { headerHints } from "./ProfitHints";
+import { ProfitReason } from "./ProfitReason";
+import { sortProducts, type ProfitSort } from "./profitSort";
+import profitTotals from "./ProfitTotals";
 import ProfitCheckNote from "./ProfitCheckNote";
 import "./settlement-profit.css";
 
@@ -26,9 +29,10 @@ const PAGE_SIZE = 100;
 const RECALC_PERMISSION = "action:finance:settlement-profit:recalc";
 const num = (value: string | null | undefined) => (value == null || value === "" ? null : Number(value));
 function Money({ row, column, cur = "USD" }: { row: ApiProfitRow; column: keyof ApiProfitRow; cur?: "USD" | "CNY" }) {
-  if (isGap(row, column as string)) return <Typography.Text type="secondary">待核实</Typography.Text>;
+  if (isGap(row, column as string)) return <ProfitReason kind="gap" />;
+  if (row[column] == null) return <ProfitReason kind={column === "sales_revenue_usd" || column === "other_income_usd" ? "income" : column === "platform_subsidy_usd" ? "subsidy" : "missing"} />;
   const amount = convert(num(row[column] as string | null), row, cur);
-  if (amount == null) return <Typography.Text type="secondary">待核实</Typography.Text>;
+  if (amount == null) return <ProfitReason kind={row.income_status === "legacy" ? "legacy" : "fx"} />;
   const money = <FinMoney value={amount} cur={cur} />;
   const title = column === "tax_withheld_usd" ? "代扣税构成" : column === "sales_revenue_usd" ? "销售收益构成" : column === "other_income_usd" ? "其他收入构成" : "费用明细";
   const parts = row.fee_parts?.[column];
@@ -56,7 +60,10 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const canRead = me.isSuccess && hasPermission(me.data?.permissions, getPagePermissionKey(page));
   const canRecalc = hasPermission(me.data?.permissions, RECALC_PERMISSION);
   const storeParam = stores.length ? stores.join(",") : undefined;
-  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined, page: current, page_size: pageSize }, canRead);
+  const [sort, setSort] = useState<ProfitSort>(null);
+  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined }, canRead);
+  const sorted = useMemo(() => sortProducts(summary.data?.items ?? [], sort, cur), [summary.data, sort, cur]);
+  const visiblePage = Math.min(current, Math.max(1, Math.ceil(sorted.length / pageSize)));
   const recalcStores = useStores(month, canRead);
   const modalStores = useStores(recalcMonth, canRead && canRecalc && recalcOpen);
   const recalcOptions = (modalStores.data ?? []).map(o => ({ value: o.store_id, label: storeOptionLabel(o) }));
@@ -127,12 +134,11 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "quantity", title: "件数", width: 70, align: "right", render: (_, r) => Number(r.quantity).toLocaleString() },
     { key: "sales", title: "销售额", width: 110, align: "right", render: (_, r) => <Money cur={cur} row={r} column="sales_usd" /> },
     { key: "revenue", title: "销售收益", width: 115, align: "right", render: (_, r) => <Money cur={cur} row={r} column="sales_revenue_usd" /> },
-    { key: "shipping", title: "买家运费", width: 105, align: "right", render: (_, r) => <Money cur={cur} row={r} column="shipping_usd" /> },
     { key: "income", title: "其他收入", width: 110, align: "right", render: (_, r) => <Money cur={cur} row={r} column="other_income_usd" /> },
     { key: "refund", title: "退款", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="refund_usd" /> },
     { key: "promotion", title: "促销折扣", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="promotion_usd" /> },
     { key: "subsidy", title: "平台补贴", width: 110, align: "right", render: (_, r) => r.fee_parts == null
-      ? <Tooltip title="缺少可核对的分类快照，促销、退款、佣金和 WFS 费用仍按原口径显示"><Tag color="gold">待核实</Tag></Tooltip>
+      ? <ProfitReason kind="subsidy" />
       : <Money cur={cur} row={r} column="platform_subsidy_usd" /> },
     { key: "commission", title: "佣金", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="commission_usd" /> },
     { key: "wfs_fee", title: "WFS 配送费", width: 110, align: "right", render: (_, r) => <Money cur={cur} row={r} column="wfs_fulfillment_fee_usd" /> },
@@ -149,18 +155,18 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "platform", title: "其他平台费用", width: 145, align: "right", render: (_, r) => <PlatformFees row={r} cur={cur} /> },
     { key: "cost_usd", title: "货本", width: 120, align: "right", render: (_, r) => (
       <span className={r.cost_incomplete_lines ? "fin-sp__incomplete" : undefined}>
-        <CostDetails row={r} cur={cur}>{(cur === "CNY" ? r.cost_total_cny : r.cost_total_usd) == null ? "待核实" : <FinMoney value={num(cur === "CNY" ? r.cost_total_cny : r.cost_total_usd)} cur={cur} />}</CostDetails>
+        <CostDetails row={r} cur={cur}>{(cur === "CNY" ? r.cost_total_cny : r.cost_total_usd) == null ? <ProfitReason kind="cost" /> : <FinMoney value={num(cur === "CNY" ? r.cost_total_cny : r.cost_total_usd)} cur={cur} />}</CostDetails>
         {r.cost_incomplete_lines ? <><br /><Typography.Text type="warning" className="fin-sp__sub">货本不全 {r.cost_incomplete_lines} 行</Typography.Text></> : null}
       </span>
     ) },
     { key: "company", title: "公司分摊费用", width: 124, align: "right", render: (_, r) => <FinMoney value={num(cur === "CNY" ? r.company_cost_cny : r.company_cost_usd)} cur={cur} /> },
     { key: "net", title: "纯利", width: 110, align: "right", render: (_, r) => <ProfitDetails row={r} cur={cur} net /> },
-    { key: "net_margin", title: "纯利率", width: 98, align: "right", render: (_, r) => r.sales_revenue_usd == null ? "待核实" : percent(r.net_profit_margin) },
+    { key: "net_margin", title: "纯利率", width: 98, align: "right", render: (_, r) => r.sales_revenue_usd == null ? <ProfitReason kind="margin" /> : percent(r.net_profit_margin) },
     { key: "profit_usd", fixed: "right", onCell: (r) => profitCell(r.settlement_profit_usd), title: "结算利润", width: 130, align: "right", render: (_, r) => (
       <span><ProfitDetails row={r} cur={cur} />
         {!!r.cost_incomplete_lines && <Tag color="gold" bordered={false} className="fin-sp__tag">货本不全</Tag>}</span>
     ) },
-    { key: "margin", fixed: "right", onCell: (r) => profitCell(r.profit_margin), title: "结算利润率", width: 110, align: "right", render: (_, r) => r.sales_revenue_usd == null ? "待核实" : percent(r.profit_margin) },
+    { key: "margin", fixed: "right", onCell: (r) => profitCell(r.profit_margin), title: "结算利润率", width: 110, align: "right", render: (_, r) => r.sales_revenue_usd == null ? <ProfitReason kind="margin" /> : percent(r.profit_margin) },
   ];
 
   const fx = summary.isPlaceholderData ? undefined : summary.data;
@@ -169,7 +175,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     <>
       <Space>账单月<Select aria-label="账单月" style={{ width: 120 }} value={month} options={monthOptions} onChange={(value) => { setMonth(value); setPeriod(""); setCurrent(1); }} /></Space>
       <Space>
-        <Segmented<"USD" | "CNY"> options={[{ label: "美元", value: "USD" }, { label: "人民币", value: "CNY" }]} value={cur} onChange={setCur} />
+        <Segmented<"USD" | "CNY"> options={[{ label: "美元", value: "USD" }, { label: "人民币", value: "CNY" }]} value={cur} onChange={v => { setCur(v); if (sort) setCurrent(1); }} />
         {fx?.bill_fx_rate && <span>1 USD = {Number(fx.bill_fx_rate)} CNY</span>}
         {fx?.bill_fx_status === "mixed" && <Typography.Text type="warning">各店月汇率不一致，请核对</Typography.Text>}
       </Space>
@@ -180,7 +186,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         onChange={(value) => { setStores(value); setPeriod(""); setCurrent(1); }} /></Space>
       <Input.Search allowClear value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="ItemID / SKU / MSKU" style={{ width: 220 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
       <Checkbox checked={hideZero} onChange={e => { setHideZero(e.target.checked); setCurrent(1); }}>隐藏全零行</Checkbox>
-      <Button onClick={() => { setCur("USD"); setHideZero(true); setPeriod(""); setStores([]); setQ(""); setKeyword(""); setCurrent(1); }}>重置</Button>
+      <Button onClick={() => { setSort(null); setCur("USD"); setHideZero(true); setPeriod(""); setStores([]); setQ(""); setKeyword(""); setCurrent(1); }}>重置</Button>
       <Space className="finance-board__toolbar-actions" size={8}>
         {canRecalc && <Button type="primary" onClick={openRecalc}>重算</Button>}
       </Space>
@@ -195,14 +201,14 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         summary={!summary.error && !recalcStores.error && recalcStores.data &&
           <>
           {fx?.bill_fx_status === "missing" && <Alert type="warning" showIcon message={<>
-            {month.slice(0, 7)} 缺资金汇率，无法换算的金额显示「待核实」。请财务到
+            {month.slice(0, 7)} 缺资金汇率，无法换算的金额显示「缺汇率」。请财务到
             {hasPermission(me.data?.permissions, "page:finance:fx-rates:view") ? <a href="#/finance/fund-settings/fx-rates">{fxPath}</a> : fxPath} 补齐后刷新。
           </>} />}
           <div className="sp-visibility">
             <PlatformWarnings issues={fx?.platform_fee_issues} />
-            <span>结算利润沿用原核算结果，新增收入和费用仅供核对。运费补贴待核实。</span>
+            <span>结算利润沿用原核算结果，新增收入和费用仅供核对。</span>
             {!!fx?.income_pending_rows && <span>{fx.income_pending_rows} 笔收入未分配，暂未计入商品</span>}
-            {!!fx?.income_legacy_rows && <span>{fx.income_legacy_rows} 行收入明细待核实，保留原结算利润</span>}
+            {!!fx?.income_legacy_rows && <span>{fx.income_legacy_rows} 行缺可用收入明细，无法拆分销售收益和其他收入</span>}
           </div>
           <ProfitCheckNote month={month} stores={stores} period={period} options={recalcStores.data}
             permissions={me.data?.permissions} userId={me.data?.id} />
@@ -210,12 +216,17 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
             <div className="sp-visibility">
               {!!data.hidden_zero_rows && <span>已隐藏 {data.hidden_zero_rows} 行已取金额全零的商品{data.hidden_gap_rows ? "，其中 " + data.hidden_gap_rows + " 行有待补数据" : ""}
                 <Button type="link" size="small" onClick={() => { setHideZero(false); setCurrent(1); }}>显示全部</Button></span>}
-              {!!data.unsplit_rows && <span>{data.unsplit_rows} 行拆分待核实，沿用原费用口径</span>}
+              {!!data.unsplit_rows && <span>{data.unsplit_rows} 行缺可用费用明细，平台补贴未拆出</span>}
             </div>}
           </>}>
         {summary.error || recalcStores.error ? <Alert type="error" showIcon message={spErrorText(summary.error ?? recalcStores.error)} /> : (
-          <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`} rows={summary.isPlaceholderData ? [] : data?.items ?? []} columns={columns} headerHints={headerHints} resizeKey="finance-settlement-profit" pageSize={pageSize}
-            serverPage={{ current, pageSize, total: data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
+          <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`}
+            rows={summary.isPlaceholderData ? [] : sorted.slice((visiblePage - 1) * pageSize, visiblePage * pageSize)}
+            columns={columns.map(c => ({ ...c, sorter: true, sortOrder: sort && sort.key === c.key ? sort.order : null }))}
+            onSort={(key, order) => { setSort(order ? { key, order } : null); setCurrent(1); }}
+            headerHints={headerHints} resizeKey="finance-settlement-profit" pageSize={pageSize}
+            totals={fx && profitTotals(fx, cur)}
+            serverPage={{ current: visiblePage, pageSize, total: data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
             emptyTitle={pending.length ? "该账期缺少商品明细" : "当前筛选下没有商品利润明细"}
             emptyText={pending.length ? `${pending.join("、")} 请核对月结状态，未结账时可重算整月。` : "请调整账期、店铺或商品筛选条件。"} />
         )}

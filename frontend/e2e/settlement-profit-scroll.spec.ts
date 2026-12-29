@@ -13,11 +13,13 @@ for (const height of [600, 900]) {
         data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] };
       } else if (path.endsWith("/summary")) {
         data = {
-          items: Array.from({ length: 100 }, (_, i) => ({
+          page: Number(new URL(route.request().url()).searchParams.get("page")),
+          items: Array.from({ length: 501 }, (_, i) => ({
             ...store, item_id: String(i + 1), sku: "TEST-" + i, flags: [], data_gaps: ["ad_sp"],
-          })),
+            quantity: String(i + 1), settlement_profit_usd: i === 500 ? "123.45" : "0", settlement_profit_cny: i === 500 ? "850.67" : "0",
+          })).slice(...(new URL(route.request().url()).searchParams.get("page") === "1" ? [0, 500] : [500])),
           store_profit: { profit_usd: "100.00", profit_cny: "700.00", ads_charged_usd: "13.00", ads_difference_usd: "4.00", pending_bill_usd: "-3.00", period_count: 2 },
-          total: 148, store_columns: [], months: [], totals: { settlement_profit_usd: "123.45" },
+          bill_fx_rate: "7", bill_fx_status: "final", total: 501, store_columns: [], months: [], totals: { quantity: "125751", sales_usd: "120", sales_revenue_usd: "100", settlement_profit_usd: "123.45", settlement_profit_cny: "850.67", profit_margin: "1.2345" },
         };
       } else if (path.endsWith("/stores")) {
         data = { items: [{ ...store, has_periods: true }] };
@@ -26,6 +28,29 @@ for (const height of [600, 900]) {
     });
 
     await page.goto("/#/finance/settlement-profit");
+    const totals = page.locator("tfoot.ant-table-summary");
+    await expect(totals).toContainText("合计（共 501 行）");
+    await expect(totals).toContainText("125,751");
+    await expect(totals).toBeInViewport();
+    await expect(totals).toContainText("123.45%");
+    await expect(totals).toContainText("$123.45");
+    const first = page.locator(".ant-table-tbody .ant-table-row").first();
+    const quantity = page.getByRole("columnheader", { name: /^件数/ }).first();
+    await quantity.click();
+    await expect(first).toContainText("TEST-0");
+    await quantity.click();
+    await expect(first).toContainText("TEST-500");
+    await expect(totals).toContainText("125,751");
+    await quantity.click();
+    await expect(first).toContainText("TEST-0");
+    await expect(first.getByText("缺明细", { exact: true })).toHaveCount(3);
+    await expect(first.getByText("缺收益", { exact: true })).toHaveCount(2);
+    await first.getByText("缺明细", { exact: true }).first().hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: "已有收入计算规则" })).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: "隐藏全零行" })).toBeChecked();
+    await page.getByText("人民币", { exact: true }).click();
+    await expect(totals).toContainText("¥840.00");
+    await expect(totals).toContainText("¥850.67");
     const period = page.getByRole("combobox", { name: "账期" });
     await expect(period).toBeAttached();
     await expect(page.getByText(/店铺级费用：审核与待指定|对平（每店每期）|店铺合计单列/)).toHaveCount(0);
@@ -38,6 +63,7 @@ for (const height of [600, 900]) {
     await expect.poll(() => body.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
     await page.mouse.wheel(0, 6000);
     await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").last()).toBeInViewport();
+    await expect(totals.getByText("¥850.67")).toBeInViewport();
     await expect(page.getByText("全部账期").first()).toBeInViewport();
     for (const name of ["SKU", "结算利润率"]) {
       await expect(page.getByRole("columnheader", { name: new RegExp("^" + name) }).first()).toBeInViewport();

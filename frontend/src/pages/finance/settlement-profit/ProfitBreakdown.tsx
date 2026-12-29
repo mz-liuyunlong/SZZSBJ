@@ -1,4 +1,5 @@
-import { Tooltip, Typography } from "antd";
+import { Typography } from "antd";
+import { ProfitTip } from "./ProfitTip";
 import type { ReactNode } from "react";
 import { FinMoney } from "../FinanceBoardFrame";
 import { isGap, type ApiProfitRow } from "./settlementProfitApi";
@@ -10,14 +11,11 @@ function Breakdown({ entries, title, cur, children, incomplete }: {
   entries: Part[]; title: string; cur: "USD" | "CNY"; children: ReactNode; incomplete: boolean;
 }) {
   const total = entries.reduce((sum, [, amount]) => sum + Math.abs(amount ?? 0), 0);
-  return <Tooltip color="white" title={<div className="fin-sp__cost-detail">
-    <strong>{title}</strong>
-    {entries.map(([label, amount]) => <div key={label}>
-      <span>{label}</span>{amount == null ? "待核实" : <FinMoney value={amount} cur={cur} />}
+  return <ProfitTip title={title} note={incomplete ? "数据不全，暂不计算占比" : undefined} detail={
+    entries.map(([label, amount]) => <div key={label}>
+      <span>{label}</span><span>{amount == null ? "暂无金额" : <FinMoney value={amount} cur={cur} />}</span>
       <span>{!incomplete && total && amount != null ? (100 * Math.abs(amount) / total).toFixed(2) + "%" : "—"}</span>
-    </div>)}
-    {incomplete && "数据不全，暂不计算占比"}
-  </div>}><span>{children}</span></Tooltip>;
+    </div>)}><span>{children}</span></ProfitTip>;
 }
 
 const value = (amount?: string | null) => amount == null || !amount.trim() || !Number.isFinite(Number(amount)) ? null : Number(amount);
@@ -27,7 +25,7 @@ export function CostDetails({ row, cur, children }: { cur: Currency; row: ApiPro
   const converted = entries.map<Part>(([name, amount]) => [name, convert(amount, row, cur, "CNY")]);
   if (row.cost_total_usd != null && cur === "USD" && converted.every(([, n]) => n != null)
       && Math.abs(converted.reduce((sum, [, n]) => sum + (n ?? 0), 0) - Number(row.cost_total_usd)) >= 0.005) {
-    return <Tooltip title="原美元货本与账单月换算金额不一致，分项待核实"><span>{children}</span></Tooltip>;
+    return <ProfitTip title="货本有差异" note="原美元货本与账单月换算金额不一致，请核对汇率。"><span>{children}</span></ProfitTip>;
   }
   return <Breakdown title="货本构成" entries={converted} cur={cur}
     incomplete={!!row.cost_incomplete_lines || converted.some(([, amount]) => amount == null)}>{children}</Breakdown>;
@@ -41,8 +39,8 @@ export function OffsiteSpend({ row, cur }: { cur: Currency; row: ApiProfitRow })
   const converted = entries.map<Part>(([name, amount]) => [name, convert(amount, row, cur)]);
   const sum = known.reduce((cents, amount) => cents + Math.round(amount * 10000), 0) / 10000;
   return <Breakdown title="站外广告" entries={converted} cur={cur} incomplete={incomplete || converted.some(([, n]) => n == null)}>
-    {!!known.length && (convert(sum, row, cur) == null ? "待核实" : <FinMoney value={convert(sum, row, cur)} cur={cur} />)}
-    {incomplete && <Typography.Text type="secondary">{known.length ? "（部分待核实）" : "待核实"}</Typography.Text>}
+    {!!known.length && (convert(sum, row, cur) == null ? (row.income_status === "legacy" ? "未换算" : "缺汇率") : <FinMoney value={convert(sum, row, cur)} cur={cur} />)}
+    {incomplete && <Typography.Text type="secondary">{known.length ? "（部分缺数）" : "缺数据"}</Typography.Text>}
   </Breakdown>;
 }
 
@@ -59,10 +57,10 @@ export function ProfitDetails({ row, cur, net = false }: { row: ApiProfitRow; cu
   const cny = cur === "CNY";
   const profit = value(cny ? row.settlement_profit_cny : row.settlement_profit_usd);
   const amount = net ? value(cny ? row.net_profit_cny : row.net_profit_usd) : profit;
-  if (amount == null) return <Typography.Text type="secondary">待核实</Typography.Text>;
+  if (amount == null) return <Typography.Text type="secondary">缺金额</Typography.Text>;
   const money = <FinMoney value={amount} cur={cur} />;
   const parts = row.fee_parts?.[cny ? "settlement_profit_cny" : "settlement_profit_usd"];
-  if (!net && !parts) return <Tooltip title="原结算利润构成待核实"><span>{money}</span></Tooltip>;
+  if (!net && !parts) return <ProfitTip title="结算利润" note="缺少可核对的利润分项，显示原结算利润。"><span>{money}</span></ProfitTip>;
   const company = value(cny ? row.company_cost_cny : row.company_cost_usd);
   const entries: Part[] = net
     ? [["结算利润", profit], ["公司分摊费用", company == null ? null : -company]]

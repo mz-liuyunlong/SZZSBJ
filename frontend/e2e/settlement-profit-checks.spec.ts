@@ -28,7 +28,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
         platform_fee_issues: searchParams.get("q") === "missing" ? [] : ["disposal"],
         hidden_zero_rows: searchParams.get("hide_zero") === "true" ? 2 : 0,
         hidden_gap_rows: 1, items: [{ ...store, item_id: "1", sku: "TEST", flags: [], data_gaps: [],
-        income_status: "current", display_fx_rate: searchParams.get("q") === "missing" ? null : "7.1", sales_revenue_usd: "50", sales_usd: "55", promotion_usd: "-5",
+        income_status: "current", display_fx_rate: searchParams.get("q") === "missing" ? null : "7.1", sales_revenue_usd: "50", sales_usd: "55", promotion_usd: "-10", shipping_usd: "2.60",
         net_profit_margin: "0.2", profit_margin: "0.2", cost_total_cny: "10",
         tax_withheld_usd: "-1.23", settlement_profit_usd: "10", settlement_profit_cny: "73",
         net_profit_usd: "10", net_profit_cny: "73", company_cost_usd: "0", company_cost_cny: "0",
@@ -38,7 +38,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
           tax_withheld_usd: { 买家支付税费: "1.23", 平台扣税: "-2.46" },
           settlement_profit_usd: { sales_usd: "50", refund_usd: "-40" },
           settlement_profit_cny: { sales_usd: "357", refund_usd: "-284" },
-          other_platform_fees_usd: { customPromotionFee: "-9", packingFee: "-3" }, sales_revenue_usd: { 销售额: "55", 促销折扣: "-5" }, other_wfs_service_usd: { FoundInventory: "-12", LostInventory: "3" } },
+          other_platform_fees_usd: { customPromotionFee: "-9", packingFee: "-3" }, sales_revenue_usd: { 销售额: "55", 促销折扣: "-10", 买家运费: "2.60", 平台补贴: "2.40" }, other_wfs_service_usd: { FoundInventory: "-12", LostInventory: "3" } },
         quantity: "1", ad_sp_usd: "6", ad_sb_usd: "-3", ad_sv_usd: "1", purchase_cny: "8", head_cny: "1", last_leg_cny: "1",
         cost_total_usd: "1.41", cost_incomplete_lines: 0 }], total: 1 }
       : { items: [], total: 0 };
@@ -52,6 +52,10 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await expect(help.getByText(/退货中心弃置费/)).toBeVisible();
   await expect(help.getByText(/去订单审核把成本补上/)).toBeVisible();
   await help.close();
+  await page.getByRole("columnheader", { name: /^销售收益/ }).first().hover();
+  const hint = page.getByRole("tooltip").filter({ hasText: "sales_revenue_usd" });
+  await expect(hint.locator(".sp-hint__main")).toContainText("买家运费");
+  await expect(hint.locator("strong")).toHaveText("销售收益");
   await page.getByRole("columnheader", { name: /^促销折扣/ }).first().hover();
   await expect(page.getByRole("tooltip")).toContainText("Promo Code");
   const handle = page.getByRole("separator", { name: "调整列宽：促销折扣" }).first();
@@ -78,7 +82,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await first.getByText(/12\.00/).first().hover();
   const platform = page.getByRole("tooltip").filter({ hasText: "其他平台费用（仅展示，不扣费）" });
   await expect(platform).toContainText("75.00%");
-  await expect(platform).toContainText("待核实");
+  await expect(platform).toContainText("规则未定");
   await expect(page.getByText(/所选账期有库存弃置/)).toBeVisible();
   await expect(platform).toContainText("账期待核");
   await expect(platform).toContainText("已扣且未冲回的货本不再扣");
@@ -88,18 +92,22 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await expect(tax).toContainText("-2.46");
   await first.getByText(/10\.00/).last().hover();
   await expect(page.getByRole("tooltip").filter({ hasText: "结算利润构成" })).toContainText("55.56%");
-  await first.getByText(/10\.00/).first().hover();
+  await first.getByText(/10\.00/).nth(1).hover();
   await expect(page.getByRole("tooltip").filter({ hasText: "纯利构成" })).toContainText("公司分摊费用");
-  await expect(first.getByText(/50\.00/).first()).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: /^买家运费/ })).toHaveCount(0);
+  await first.getByText(/50\.00/).first().hover();
+  const income = page.getByRole("tooltip").filter({ hasText: "销售收益构成" });
+  await expect(income).toContainText("买家运费");
+  await expect(income).toContainText("2.60");
   await page.getByText("人民币", { exact: true }).click();
   await first.getByText(/73\.00/).last().hover();
   await expect(page.getByRole("tooltip").filter({ hasText: "结算利润构成" })).toContainText("-284.00");
   await first.getByText(/85\.20/).first().hover();
   await expect(platform).toContainText("63.90");
   await first.getByText(/355\.00/).first().hover();
-  const income = page.getByRole("tooltip").filter({ hasText: "销售收益构成" });
   await expect(income).toContainText("390.50");
-  await expect(income).toContainText("91.67%");
+  await expect(income).toContainText("18.46");
+  await expect(income).toContainText("78.57%");
   await expect(first.getByText("20.00%").first()).toBeVisible();
   await page.getByText("美元", { exact: true }).click();
   const search = page.getByPlaceholder("ItemID / SKU / MSKU");
@@ -108,13 +116,13 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await expect(page.getByText(/缺资金汇率/)).toBeVisible();
   await expect(page.getByText(/所选账期有库存弃置/)).toHaveCount(0);
   await first.getByText(/12\.00/).first().hover();
-  await expect(platform).toContainText("待核实");
+  await expect(platform).toContainText("规则未定");
   await expect(platform).not.toContainText("账期待核");
   await expect(page.getByRole("link", { name: /资金汇率/ })).toHaveCount(0);
   await page.getByText("人民币", { exact: true }).click();
   await expect(first.getByText(/355\.00/)).toHaveCount(0);
   await expect(first.getByText(/73\.00/).last()).toBeVisible();
-  await expect(first.getByText("待核实", { exact: true }).first()).toBeVisible();
+  await expect(first.getByText("缺汇率", { exact: true }).first()).toBeVisible();
   await expect(first.getByText(/10\.00/).first()).toBeVisible();
   const note = page.getByRole("region", { name: "数据核对情况" });
   await expect(note).toContainText("未初审 3行");

@@ -57,8 +57,27 @@ const qs = (params: object) => {
   return search.toString() ? `?${search.toString()}` : "";
 };
 
-export function useSummary(filter: SummaryFilter, enabled = true) {
-  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(filter)}`)).data, enabled, retry: false, placeholderData: (previous) => previous });
+class SummaryChanged extends Error {}
+
+// 接口按默认顺序分页。全部读完再排序，不能把某一页当成整个月。
+export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_size">, signal: AbortSignal) {
+  const pageSize = 500;
+  const read = async (page: number) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs({ ...filter, page, page_size: pageSize })}`, { signal })).data;
+  const first = await read(1);
+  const items = [...first.items];
+  for (let page = 2; items.length < first.total; page++) {
+    if (items.length !== (page - 1) * pageSize) throw new SummaryChanged();
+    const next = await read(page);
+    if (next.page !== page || next.total !== first.total || JSON.stringify(next.totals) !== JSON.stringify(first.totals)
+      || next.bill_fx_status !== first.bill_fx_status || next.bill_fx_rate !== first.bill_fx_rate) throw new SummaryChanged();
+    items.push(...next.items);
+  }
+  if (items.length !== first.total) throw new SummaryChanged();
+  return { ...first, items };
+}
+
+export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter], queryFn: ({ signal }) => readSummary(filter, signal), enabled, retry: false, placeholderData: (previous) => previous });
 }
 export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true, userId?: number) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter, userId], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });
@@ -134,6 +153,7 @@ const CODE_TEXT: Record<string, string> = {
   VALIDATION_ERROR: "填写不完整（原因必填）",
 };
 export function spErrorText(error: unknown): string {
+  if (error instanceof SummaryChanged) return "读取期间商品或合计发生变化，请刷新后重试。";
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
   if (error.code && CODE_TEXT[error.code]) return CODE_TEXT[error.code];
   if (error.status === 401) return "登录已过期，请重新登录";
