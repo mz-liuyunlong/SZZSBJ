@@ -29,6 +29,7 @@ from app.modules.walmart_bills import payout_match as rules
 from app.modules.walmart_bills.models import WalmartBillPeriod, WalmartReconReportPage
 from app.modules.walmart_bills.payout_models import WalmartPayoutMatch, WalmartPayoutReviewEvent
 from app.modules.walmart_bills.periods import period_status
+from app.modules.walmart_bills.recon_evidence import DetailEvidence
 from app.modules.walmart_bills.recon_payout import (
     ALLOWED_PATHS,
     RECON_DATES_PATH,
@@ -186,12 +187,57 @@ def _period_is_in_review(session: Session, row: WalmartBillPeriod) -> bool:
 PERIOD_END_TOLERANCE_DAYS = 3
 
 
+def _verify_sparse_period(
+    session: Session,
+    row: WalmartBillPeriod,
+    summary: PaymentSummary,
+    evidence: DetailEvidence | None,
+) -> None:
+    from app.modules.settlement_profit.order_review.calc import month_is_closed
+    from app.modules.settlement_profit.store_month.calc import try_lock
+
+    if not (
+        evidence
+        and not summary.has_more
+        and row.report_date == summary.report_date
+        and row.currency_code == summary.currency_code
+        and row.period_start_date == summary.period_start_date
+        and summary.period_start_date
+        and summary.period_end_date
+        and row.period_end_date
+        and summary.posted_date == summary.period_end_date
+        and evidence.first
+        and evidence.last
+        and summary.period_start_date <= evidence.first <= evidence.last <= summary.period_end_date
+        and summary.period_start_date
+        <= row.period_end_date
+        < summary.period_end_date
+        <= row.report_date
+        and row.walmart_total_payable is None
+        and lingxing_payable(row) == row.amount_sum
+        and evidence.matches(row, summary.total_payable)
+    ):
+        raise ReconPayoutError("WALMART_RECON_PERIOD_MISMATCH")
+    month = row.report_date.replace(day=1)
+    if not try_lock(session, row.store_id, month) or month_is_closed(
+        session, store_id=row.store_id, bill_month=month
+    ):
+        raise ReconPayoutError("WALMART_RECON_MONTH_LOCKED")
+    if row.payable_amount != summary.total_payable and _period_is_in_review(session, row):
+        raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
+
+
 def apply_summary(
-    session: Session, row: WalmartBillPeriod, summary: PaymentSummary, *, now: datetime
+    session: Session,
+    row: WalmartBillPeriod,
+    summary: PaymentSummary,
+    *,
+    now: datetime,
+    evidence: DetailEvidence | None = None,
 ) -> bool:
     """写到这一期：应付 = 沃尔玛打款额，差额 = 沃尔玛 − 领星，状态按沃尔玛金额重算。
 
-    结束日期（差 > 3 天）或币种和领星对不上就拒绝（ReconPayoutError）。起始日期不比：
+    结束日期差 > 3 天且无明细佐证，或币种和领星对不上就拒绝（ReconPayoutError）。起始日期不比：
     领星按账单里最早一笔交易定起始日，对账单带了计费区间更早的广告服务费时会比沃尔玛早，
     同一张对账单不该因此被拒（Rocky 2026-11-27）；两边起始日都存着，页面备注里写明。
     返回是否追加了 reset 事件。
@@ -203,7 +249,7 @@ def apply_summary(
         and summary.period_end_date
         and abs((row.period_end_date - summary.period_end_date).days) > PERIOD_END_TOLERANCE_DAYS
     ):
-        raise ReconPayoutError("WALMART_RECON_PERIOD_MISMATCH")
+        _verify_sparse_period(session, row, summary, evidence)
     before = row.payable_amount
     lingxing = lingxing_payable(row)
     row.walmart_total_payable = summary.total_payable
@@ -254,6 +300,8 @@ def _read_report(
     report_date: date,
     now: datetime,
     resume: bool,
+    cache_only: bool = False,
+    evidence: DetailEvidence | None = None,
 ) -> PaymentSummary:
     # 同店同期仅一个写者。网络请求期间不锁业务行。
     if not session.scalar(
@@ -270,9 +318,10 @@ def _read_report(
     count = 0
     for _ in range(MAX_PAGES_PER_REPORT):
         cached = session.get(WalmartReconReportPage, (*key, offset))
+        if cache_only and not offset and cached:
+            generation = cached.received_at
         if (
-            offset
-            and generation is not None
+            generation is not None
             and cached
             and cached.received_at == generation
             and cached.store_code == store_code
@@ -281,6 +330,8 @@ def _read_report(
             payload = cached.payload
             raw = cached
         else:
+            if cache_only:
+                raise ReconPayoutError("WALMART_RECON_CACHE_INCOMPLETE")
             result = _get(
                 call,
                 store_code,
@@ -331,16 +382,21 @@ def _read_report(
         ):
             raise ReconPayoutError("WALMART_RECON_REPEATED_PAGE")
         seen.add(fingerprint)
+        if evidence is not None:
+            assert summary is not None
+            evidence.collect(rows, summary.currency_code)
         lines.extend(account_lines(rows))
         count += len(rows)
         cursor = payload.get("nextOffset")
         if type(cursor) is int and cursor == -1 and rows:
-            raw.received_at = now
+            if not cache_only:
+                raw.received_at = now
             assert summary is not None
             return replace(summary, account_rows=lines, page_rows=count, has_more=False)
         if not rows or type(cursor) is not int or not offset < cursor <= 2147483647:
             raise ReconPayoutError("WALMART_RECON_CURSOR_INVALID")
-        raw.received_at = now
+        if not cache_only:
+            raw.received_at = now
         offset = cursor
     raise ReconPayoutError("WALMART_RECON_PAGE_LIMIT")
 
@@ -422,6 +478,9 @@ def _sync_store(
             continue
         repair = periods[report_date].walmart_total_payable is not None and not refresh_existing
         try:
+            snapshot = periods[report_date]
+            expected_key = snapshot.report_key
+            evidence = DetailEvidence()
             summary = _read_report(
                 session,
                 call=call,
@@ -431,6 +490,7 @@ def _sync_store(
                 report_date=report_date,
                 now=now,
                 resume=not refresh_existing,
+                evidence=evidence,
             )
             with session.begin_nested():
                 current = session.scalars(
@@ -443,7 +503,7 @@ def _sync_store(
                     .execution_options(populate_existing=True)
                     .with_for_update()
                 ).one()
-                if current.report_key != periods[report_date].report_key:
+                if current.report_key != expected_key:
                     raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
                 reset = False
                 if current.walmart_total_payable is not None and not refresh_existing:
@@ -453,7 +513,7 @@ def _sync_store(
                 elif repair_date is not None or repair:
                     raise ReconPayoutError("WALMART_RECON_HISTORY_CHANGED")
                 else:
-                    reset = apply_summary(session, current, summary, now=now)
+                    reset = apply_summary(session, current, summary, now=now, evidence=evidence)
             outcome.periods.append(PeriodOutcome(report_date, "reset" if reset else "written"))
         except Exception as exc:
             code = _error_code(exc)

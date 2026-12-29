@@ -1,0 +1,4 @@
+# 结算账单与原件下载
+依据已确认的设计及 docs/data-sources/decisions/finance-settlement-bills-decision.md（READY_FOR_PRP）。复用财务菜单、PageShell、ProTable 和帮助。按店铺多选、月份、差异和文件状态筛选，展开费用。仅限 primary 账号与 finance_store 授权。GET /api/finance/settlement-bills 读取受控汇总，POST /download 接收选中店期，校验页面、动作、敏感字段与店铺权限，按店铺/日期打包官方文件并审计。不改账或审核，不下载不存在的原件。合成测试文件完整性、权限、筛选及批量下载，247 保留外部隔离，验收后交接。回退原镜像与前端链接，保留审计。
+2026-12-28 负责人确认动态同步计划和测试发布。READY_FOR_PRP。扩展现有 GET，领星只读 primary 的 gov_integration_interfaces 和 gov_integration_sync_configs，沃尔玛读取当前应用注册的 Celery Beat 任务。仅返回授权用户的来源、频率、计划时间、启停状态与环境。测试不跨库、不启动外呼。 刷新重读，过期计划单独提示。修复旧版权限对象兼容，验收受限店铺、停用、跨日和测试真实读取。
+2026-12-28 原件归档与 10 月以前历史补齐，负责人已确认，READY_FOR_PRP。以 Walmart availableReconFiles v1 和下载响应为准，原件保存原字节，校验日期、行数、汇总与交易合计。暂不支持原件的通道使用 reconFileJson 逐页验证后的去敏明细，禁止伪造原件。只读关联历史账期，新增官方独有期独立展示，不重算历史财务。授权本批原件存放 247 私有卷，保留外呼隔离与下载审计。 依照上述数据源决策。沿用账单权限和审计，定时任务自动归档，测试只消费本地已授权投递。核验批量 ZIP、重跑和历史账期保护。

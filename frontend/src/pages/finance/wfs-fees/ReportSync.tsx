@@ -13,6 +13,11 @@ import {
 } from "./wfsFeesApi";
 
 const cancelled = (j: ApiReportJob) => j.status === "failed" && j.error_code === "WFS_REPORT_CANCELLED_BY_USER";
+const NOT_ENROLLED_CODE = "WFS_REVIEW_SELLER_NOT_ENROLLED";
+const NOT_ENROLLED_TEXT = "该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。";
+/** 仅逐店采集记录三项同时命中时按「未开通」展示；PullAlerts 的 last_run 是整次运行摘要，不按单个码推断。 */
+const reviewNotEnrolled = (j: ApiReportJob) =>
+  j.report_type === "REVIEW_ACCELERATOR" && j.status === "empty" && j.error_code === NOT_ENROLLED_CODE;
 const JOB_COLOR: Record<JobStatus, string> = { queued: "default", submitted: "processing", imported: "green", empty: "default", failed: "red", pii_blocked: "red" };
 const ORIGIN_TEXT: Record<string, string> = { schedule: "定时", manual: "手动" };
 const time = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—");
@@ -117,10 +122,10 @@ export function PullRecordsDrawer({ open, initialStatus, stores = [], onClose }:
             { title: "店铺", dataIndex: "store_code", width: 80 },
             { title: "报表", width: 100, render: (_, j) => REPORT_TYPE_TEXT[j.report_type] ?? j.report_type },
             { title: "日期范围", width: 190, render: (_, j) => `${j.period_start} ~ ${j.period_end}` },
-            { title: "状态", width: 120, render: (_, j) => cancelled(j) ? <Tag bordered={false}>已取消</Tag> : <Tag color={JOB_COLOR[j.status] ?? "default"} bordered={false}>{JOB_STATUS_TEXT[j.status] ?? j.status}</Tag> },
+            { title: "状态", width: 120, render: (_, j) => cancelled(j) ? <Tag bordered={false}>已取消</Tag> : reviewNotEnrolled(j) ? <Tag color="warning" bordered={false}>未开通</Tag> : <Tag color={JOB_COLOR[j.status] ?? "default"} bordered={false}>{JOB_STATUS_TEXT[j.status] ?? j.status}</Tag> },
             { title: "说明", width: 280, render: (_, j) => {
-              const text = [cancelled(j) ? "已手动取消，可在任务中心按原范围重新预览" : jobErrorText(j.error_code), ...j.warnings].filter(Boolean).join("；");
-              return text ? <Tooltip title={j.error_code ?? undefined}><Typography.Text type={!cancelled(j) && (j.status === "failed" || j.status === "pii_blocked") ? "danger" : "secondary"}>{text}</Typography.Text></Tooltip> : "—";
+              const text = [cancelled(j) ? "已手动取消，可在任务中心按原范围重新预览" : reviewNotEnrolled(j) ? NOT_ENROLLED_TEXT : jobErrorText(j.error_code), ...j.warnings].filter(Boolean).join("；");
+              return text ? <Tooltip title={reviewNotEnrolled(j) ? undefined : (j.error_code ?? undefined)}><Typography.Text type={!cancelled(j) && (j.status === "failed" || j.status === "pii_blocked") ? "danger" : "secondary"}>{text}</Typography.Text></Tooltip> : "—";
             } },
             { title: "发起", width: 120, render: (_, j) => (j.origin === "manual"
               ? <Tooltip title={`用户编号 ${j.requested_by}`}>{j.requested_by_name ? `手动 · ${j.requested_by_name}` : "手动"}</Tooltip>

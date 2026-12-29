@@ -1,8 +1,8 @@
 /** 本组表格：公共表格外框 + ProTable（带边框、小尺寸、表头固定）；有 resizeKey 就能拖表头调列宽，宽度记在本机（同日记账）。 */
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import type { TableRowSelection } from "antd/es/table/interface";
-import { Pagination, Table } from "antd";
-import { useState, type ReactNode } from "react";
+import { Pagination, Table, Tooltip } from "antd";
+import { useState, type ReactNode, type KeyboardEvent } from "react";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
@@ -16,7 +16,7 @@ const MIN_WIDTH = 64;
 const headerCell = () => ({ className: "report-table-resizable-header-cell" });
 const scrollX = <T,>(columns: ProColumns<T>[]) => columns.reduce((total, column) => total + Number(column.width ?? 120), 0);
 
-function useColumnWidths<T>(resizeKey: string | undefined, columns: ProColumns<T>[]): ProColumns<T>[] {
+function useColumnWidths<T>(resizeKey: string | undefined, columns: ProColumns<T>[], hints?: Record<string, ReactNode>): ProColumns<T>[] {
   const prefKey = `${resizeKey}:widths`;
   const [widths, setWidths] = useState<Record<string, number>>(() => (resizeKey ? readUserPreference<Record<string, number>>("anonymous", prefKey, WIDTH_PREF_VERSION) ?? {} : {}));
   if (!resizeKey) return columns;
@@ -29,15 +29,24 @@ function useColumnWidths<T>(resizeKey: string | undefined, columns: ProColumns<T
     const key = String(column.key ?? "");
     if (!key || typeof column.title !== "string" || typeof column.width !== "number") return column;
     const width = widths[key] ?? column.width;
-    return { ...column, width, onHeaderCell: headerCell, title: <ResizableColumnTitle label={column.title} minWidth={MIN_WIDTH} width={width} onWidthChange={(next) => change(key, next)} /> };
+    const title = <ResizableColumnTitle label={column.title} minWidth={MIN_WIDTH} width={width} onWidthChange={(next) => change(key, next)} />;
+    const hint = hints?.[key];
+    return { ...column, width, onHeaderCell: column.onHeaderCell ?? headerCell, title: hint ? (
+      <Tooltip color="white" placement="top" mouseEnterDelay={0.25} mouseLeaveDelay={0}
+        styles={{ root: { maxWidth: "min(380px, 94vw)", pointerEvents: "none" }, body: { padding: 0, borderRadius: 10, boxShadow: "0 6px 24px #15355920, 0 0 0 1px #dde6f0" } }}
+        title={<div style={{ color: "#213956", padding: "14px 16px" }}><strong>{column.title}</strong>{hint}</div>}>
+        <span>{title}</span>
+      </Tooltip>
+    ) : title };
   });
 }
 
-function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage, onSort }: {
+function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHints, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage, onSort }: {
   label: string;
   rowKey: string | ((row: T) => string);
   rows: T[];
   columns: ProColumns<T>[];
+  headerHints?: Record<string, ReactNode>;
   pageSize?: number;
   emptyTitle: string;
   emptyText: string;
@@ -57,7 +66,20 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, pageSize =
 }) {
   // 和 ProTable 渲染时同一个顺序：固定在左的在前、固定在右的在后（列配置里存的顺序可能把右固定列排在前面），
   // 合计行按这个顺序出格子，才不会错位
-  const sized = useColumnWidths(resizeKey, columns);
+  // 带说明卡的可拖动列使用稳定业务键，不把 React 标题交给 ProTable 推断排序字段。
+  const sized = useColumnWidths(resizeKey, columns, headerHints).map(column => {
+    if (!headerHints || !onSort || !column.sorter) return column;
+    const { sortOrder, ...rest } = column;
+    const next = () => onSort(String(column.key), sortOrder === "ascend" ? "descend" : sortOrder === "descend" ? null : "ascend");
+    return { ...rest, sorter: false, onHeaderCell: () => ({
+      className: "report-table-resizable-header-cell sp-sort", tabIndex: 0,
+      "aria-sort": sortOrder === "ascend" ? "ascending" as const : sortOrder === "descend" ? "descending" as const : "none" as const,
+      onClick: next,
+      onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); next(); }
+      },
+    }) };
+  });
   const shown = [
     ...sized.filter((c) => c.fixed === "left" || c.fixed === true),
     ...sized.filter((c) => !c.fixed),

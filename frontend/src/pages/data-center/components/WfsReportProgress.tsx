@@ -1,17 +1,18 @@
 import { Table, Tag, Tooltip } from "antd";
 import type { WfsReportProgress } from "../syncTaskTypes";
-import { names, reportState, stamp } from "./wfsReportDetails";
+import { names, NOT_ENROLLED_TEXT, reportState, reviewNotEnrolled, stamp } from "./wfsReportDetails";
 
 export function WfsProgress({ reports, compact = false }: {
   reports: WfsReportProgress[]; compact?: boolean;
 }) {
   const rows = reports.map((r) => {
     const state = reportState(r);
+    const notEnrolled = reviewNotEnrolled(r);
     const checkAt = r.next_action_at && r.status === "submitted" && !r.download_ready && !r.error_code
       ? new Date(r.next_action_at) : null;
     return <div key={[r.store_code, r.report_type, r.period_start, r.period_end].join("/")}>
       {r.store_code} · {names[r.report_type] ?? r.report_type} · {r.period_start} ～ {r.period_end}{" "}
-      <Tag color={state.color}>{state.label}</Tag>{r.error_code}
+      <Tag color={state.color}>{state.label}</Tag>{notEnrolled ? NOT_ENROLLED_TEXT : r.error_code}
       {checkAt && Number.isFinite(checkAt.getTime()) && (
         <span> 计划复查 {checkAt.toLocaleString("zh-CN", {
           timeZone: "Asia/Taipei", month: "2-digit", day: "2-digit",
@@ -44,7 +45,7 @@ export function WfsBatch({ rows }: { rows: WfsReportProgress[] }) {
           {r.period_start} ～ {r.period_end}</> },
       { title: "当前进度", width: 150, render: (_, r) => <>
         <Tag color={reportState(r).color}>{reportState(r).label}</Tag>
-        {r.error_code && <div style={{ overflowWrap: "anywhere" }}>{r.error_code}</div>}
+        {r.error_code && <div style={{ overflowWrap: "anywhere" }}>{reviewNotEnrolled(r) ? NOT_ENROLLED_TEXT : r.error_code}</div>}
       </> },
       { title: "提交时间", width: 110, render: (_, r) => stamp(r.submitted_at) },
       { title: "完成 / 下次计划", width: 128, render: (_, r) => r.finished_at
