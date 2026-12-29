@@ -61,6 +61,9 @@ def inspect_plan(target):
         command(sys.executable, "-B", HERE / "frontend_release.py", "status")
     )
     scope = plan(live["backend"], live["frontend"], target)
+    from scoped_release import add_scope
+
+    add_scope(scope)
     scope["live_digest"] = live["digest"]
     scope["tree"] = git("rev-parse", target + "^{tree}")
     scope["rollback"] = (
@@ -117,12 +120,13 @@ def prepare(host, scope):
             == scope["migration_review"],
             "migration scope mismatch",
         )
-        for svc in SERVICES:
+        for svc in scope.get("affected", SERVICES):
             require(
                 host.flags(svc, True) == result["baseline"]["flags"][svc],
                 "candidate switches differ: " + svc,
             )
-        result["preview"] = host.policy("preview", scope["backend"])
+        if "affected" not in scope:
+            result["preview"] = host.policy("preview", scope["backend"])
         result["backup"] = scope["extra_db_backup"]
     result["build_seconds"] = round(time.monotonic() - started, 2)
     save(
@@ -141,7 +145,12 @@ def prepare(host, scope):
         with tempfile.TemporaryDirectory(dir=host.folder) as temp:
             staged = Path(temp) / "site"
             shutil.copytree(host.dist, staged)
-            retain_assets(host.root / scope["backend"] / "source/frontend/dist", staged)
+            retain_assets(
+                host.root
+                / scope.get("service_state", {}).get("x-static", scope["backend"])
+                / "source/frontend/dist",
+                staged,
+            )
             result["site_digest"] = digest(staged)
             if not dest.exists():
                 shutil.copytree(staged, dest)
@@ -180,6 +189,8 @@ def validate(host, manifest):
         digest(host.release / "source/frontend/dist") == manifest["site_digest"],
         "site drift",
     )
+    if "affected" in scope:
+        return
     require(
         host.policy("preview", scope["backend"]) == manifest["preview"],
         "preview changed",

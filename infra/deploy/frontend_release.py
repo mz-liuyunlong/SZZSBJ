@@ -181,6 +181,30 @@ def activate(live, history, current, target, source, expected, verify, guard):
 
 
 def backend_version():
+    from scoped_release import SPLIT, read_state
+
+    state = read_state()
+    if state:
+        for svc in SPLIT:
+            tag = subprocess.check_output(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.State.Running}} {{.Config.Image}} {{.Image}}",
+                    "szzsbj-production-" + svc + "-1",
+                ],
+                text=True,
+            ).strip()
+            require(
+                tag
+                == "true "
+                + state["services"][svc]["image"]
+                + " "
+                + state["x-images"][svc],
+                "service drift: " + svc,
+            )
+        return state["x-release"]
     tags = set()
     for service in (
         "api",
@@ -233,11 +257,15 @@ def main():
     with ExitStack() as stack:
         release_locks(stack, LOCK_ROOT)
         backend = backend_version()
-        release = RELEASE_ROOT / backend
+        from scoped_release import read_state
+
+        active_services = read_state()
+        anchor = active_services["x-static"] if active_services else backend
+        release = RELEASE_ROOT / anchor
         live = release / "source/frontend/dist"
         history = release / "frontend-history"
         state = history / "current.json"
-        record = json.loads(state.read_text()) if state.exists() else {"sha": backend}
+        record = json.loads(state.read_text()) if state.exists() else {"sha": anchor}
         current = record["sha"]
         actual = digest(live)
         require(actual == record.get("digest", actual), "live directory drift")

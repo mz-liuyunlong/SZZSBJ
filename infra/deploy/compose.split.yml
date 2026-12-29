@@ -1,0 +1,20 @@
+# Apply only after preparing the per-worker runtime files.
+services:
+  integration-sync:
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "integration-sync@%h", "-Q", "integration-sync", "-c", "1", "--prefetch-multiplier=1", "-l", "INFO"]
+  sync-lingxing:
+    extends:
+      file: compose.production.yml
+      service: integration-sync
+    healthcheck:
+      test: ["CMD", "python", "-I", "app/worker_health.py", "sync-lingxing"]
+    env_file: !override [ "${RUNTIME_ENV_DIR}/sync-lingxing.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "sync-lingxing@%h", "-Q", "sync-lingxing", "-c", "1", "--prefetch-multiplier=1", "-l", "INFO"]
+  sync-walmart:
+    extends:
+      file: compose.production.yml
+      service: integration-sync
+    healthcheck:
+      test: ["CMD", "python", "-I", "app/worker_health.py", "sync-walmart"]
+    env_file: !override [ "${RUNTIME_ENV_DIR}/sync-walmart.env" ]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "-n", "sync-walmart@%h", "-Q", "sync-walmart", "-c", "1", "--prefetch-multiplier=1", "-l", "INFO"]

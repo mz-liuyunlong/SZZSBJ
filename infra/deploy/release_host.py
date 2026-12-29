@@ -134,7 +134,10 @@ class Host:
         env.pop("IMAGE_TAG", None)
         if tag:
             env["IMAGE_TAG"] = tag
-        return command(*self.compose_base, *args, env=env, **options)
+        from scoped_release import STATE
+
+        files = ["-f", trusted(STATE)] if STATE.exists() and not tag else []
+        return command(*self.compose_base, *files, *args, env=env, **options)
 
     def containers(self, sha, services=SERVICES):
         result = {}
@@ -219,7 +222,7 @@ class Host:
             files, self.config.get("patches", {}), changed, self.target, time.time()
         )
         for name, blob in files.items():
-            for svc in SERVICES:
+            for svc in plan.get("service_state", {}).get("services", SERVICES):
                 require(
                     self.compose(
                         "exec", "-T", svc, "sha256sum", name.removeprefix("backend/")
@@ -230,9 +233,17 @@ class Host:
         return files
 
     def baseline(self, plan):
+        from scoped_release import snapshot, verify_state
+
+        state = plan.get("service_state")
+        images = None
+        if state:
+            rows = snapshot(self.compose)
+            verify_state(rows, state)
+            images = state["x-images"]
         details = json.loads(self.site("baseline", plan["backend"]))
         require(
-            details["policy"] == plan["backend"]
+            details["policy"] == (state["x-policy"] if state else plan["backend"])
             and re.fullmatch("[a-zA-Z0-9_]+", details["schema"])
             and re.fullmatch("[a-f0-9]{64}", details["config_digest"])
             and details["rollback_ready"] is True,
@@ -242,8 +253,8 @@ class Host:
             "policy": details["policy"],
             "schema": details["schema"],
             "config_digest": details["config_digest"],
-            "images": self.containers(plan["backend"]),
-            "flags": {s: self.flags(s) for s in SERVICES},
+            "images": images or self.containers(plan["backend"]),
+            "flags": {s: self.flags(s) for s in (images or SERVICES)},
             "patches": {n: checksum(b) for n, b in self.patches(plan).items()},
         }
 
