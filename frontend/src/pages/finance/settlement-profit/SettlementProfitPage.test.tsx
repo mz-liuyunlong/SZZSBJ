@@ -71,7 +71,7 @@ const answer = (url: string) => {
 };
 
 describe("结算利润只读页", () => {
-  it("待数据的格子显示「待数据」，不是 0", () => {
+  it("待核实的格子显示「待核实」，不是 0", () => {
     expect(isGap(row(), "ad_sp_usd")).toBe(true);
     expect(isGap(row(), "sem_usd")).toBe(false);
     expect(isGap(row({ data_gaps: ["ad_sb_no_source"] }), "ad_sb_usd")).toBe(true);
@@ -84,7 +84,7 @@ describe("结算利润只读页", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
     expect(await screen.findByText(/未匹配 ItemID · SYN-X/)).toBeTruthy();
-    expect(screen.getAllByText("待数据").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("（部分待核实）").length).toBeGreaterThan(0);
     expect(screen.getAllByText("货本不全").length).toBeGreaterThan(0);
     expect(screen.queryByText("WFS 费用返还")).toBeNull();
     expect(screen.queryByText("待指定未清")).toBeNull();
@@ -125,7 +125,7 @@ describe("结算利润只读页", () => {
     expect(vi.mocked(backendRequest).mock.calls.every(([url]) => /\/(summary|stores)\?/.test(String(url)))).toBe(true);
   });
 
-  it("广告缺数时保留 SB 和已确认零，SEM 等待数据", async () => {
+  it("广告缺数时保留 SB 和已确认零，SEM 等待核实", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (!url.includes("/summary")) return answer(url);
@@ -133,11 +133,10 @@ describe("结算利润只读页", () => {
       return { data: { ...answer(url).data, items: [item] } };
     }) as never);
     show();
-    await screen.findByTestId("ad_sb");
-    expect(screen.getByTestId("ad_sb").textContent).toContain("32.45");
-    expect(screen.getByTestId("sem").textContent).toBe("待数据");
-    expect(screen.getByTestId("ad_sv").textContent).toBe("待数据");
-    expect(screen.getByTestId("ad_sp").textContent).toContain("0.00");
+    await screen.findByTestId("offsite");
+    expect(screen.getByTestId("offsite").textContent).toContain("32.45");
+    expect(screen.getByTestId("sem").textContent).toBe("待核实");
+    expect(screen.getByTestId("offsite").textContent).toContain("部分待核实");
   });
 
   it("缺少查看权限时不请求财务数据", async () => {
@@ -187,10 +186,9 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
-    fireEvent.click(await screen.findByRole("button", { name: /帮助/ }));
-    expect(await screen.findByText("按账期查看")).toBeTruthy();
-    expect(screen.getByText(/去订单审核把成本补上/)).toBeTruthy();
-    expect(screen.getByText(/退货中心弃置费/)).toBeTruthy();
+    const help = await screen.findByRole("link", { name: /帮助/ });
+    expect(help.getAttribute("target")).toBe("_blank");
+    expect(help.getAttribute("href")).toBe("/help/settlement-profit.html");
   });
 
   it("重算的店铺选项来自店铺接口：本月没算过的店也能选，没有账单期提示不用算", async () => {

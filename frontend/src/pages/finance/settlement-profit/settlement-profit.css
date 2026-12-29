@@ -13,3 +13,28 @@
   gap: 16px 12px;
   margin: 24px 0 16px;
 }
+
+.sp-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 12px;
+  background: #f1f7ff;
+  border-inline-start: 3px solid #1677ff;
+  font-size: 13px;
+  color: #455773;
+}
+.sp-checks .ant-btn { font-size: inherit; white-space: normal; height: auto; padding: 4px; }
+.sp-checks .ant-btn-link { margin-inline-start: auto; }
+.sp-check-list { max-height: 55vh; overflow: auto; }
+.sp-check-list table { width: 100%; text-align: left; border-collapse: collapse; }
+.sp-check-list th { position: sticky; top: 0; background: #f5f7fa; }
+.sp-check-list :is(th, td) { padding: 10px 8px; border-bottom: 1px solid #eef1f5; }
+.fin-sp__disposal-note { margin: 8px 0 0; border-top: 1px solid #e2e8f0; padding-top: 6px; color: #475569; font-size: 12px; }
+.fin-sp__cost-detail { color: #334155; min-width: 206px; font-variant-numeric: tabular-nums; }
+.fin-sp__cost-detail > div { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.fin-sp__cost-detail > div > :last-child { min-width: 64px; text-align: right; }
+.sp-visibility { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 4px 12px; font-size: 12px; color: #775111; background: #fff9ec; }
+.fin-sp__cost-detail > div > :first-child { overflow-wrap: anywhere; }
+.fin-sp__cost-detail > div > :nth-child(2) { white-space: nowrap; }

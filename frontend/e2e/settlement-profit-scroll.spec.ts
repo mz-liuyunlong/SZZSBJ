@@ -39,7 +39,7 @@ for (const height of [600, 900]) {
     await page.mouse.wheel(0, 6000);
     await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").last()).toBeInViewport();
     await expect(page.getByText("全部账期").first()).toBeInViewport();
-    for (const name of ["SKU", "利润率"]) {
+    for (const name of ["SKU", "结算利润率"]) {
       await expect(page.getByRole("columnheader", { name: new RegExp("^" + name) }).first()).toBeInViewport();
     }
   });
