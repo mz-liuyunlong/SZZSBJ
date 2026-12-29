@@ -555,3 +555,23 @@ def test_parallel_delayed_message_and_product_child_use_reservations(
         ).one()
         assert child.status == "queued" and child.config_id == config.id
         assert repo.dispatch_candidates(datetime.now(UTC)) == [child.id]
+
+
+def test_split_slots(lifecycle_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "1")
+    monkeypatch.setenv("INTEGRATION_SYNC_DISPATCH_CAPACITY", "3")
+    monkeypatch.setenv("INTEGRATION_SYNC_SPLIT_ENABLED", "1")
+    with Session(lifecycle_engine) as session:
+        a = _seed_run(session)
+        _seed_run(session, key="lingxingFxRate")
+        b = _seed_run(session, provider="walmart", key="walmartAdsBilling")
+        c = _seed_run(session, provider="internal", key="baseDataOperatingLinkage")
+        _seed_run(session, provider="shopify", key="shopifyProducts")
+        repo = IntegrationSyncRepository(session)
+        now = datetime.now(UTC)
+        assert set(repo.dispatch_candidates(now)) == {a, b, c}
+        assert repo.reserve_dispatch(b, now) is not None
+        session.commit()
+        assert {r.id for r in repo.reserve_scheduled_batch(now)} == {a, c}
+        session.commit()
+        assert not repo.dispatch_candidates(now)

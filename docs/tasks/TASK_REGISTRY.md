@@ -172,3 +172,7 @@ Registry Status: `draft; approved only after owner review and merge`
 ### SYNC-PATROL-1229 · 同步异常只读巡检
 
 testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-1229，origin/main@2c5235b6。[PRP](../../PRPs/sync-patrol.md)。白名单为 PRPs/sync-patrol*.md、docs/data-sources/decisions/sync-patrol-decision.md、docs/api/sync-patrol.md、本文登记。已批准本地实现，含 integration_sync 读接口、测试、API文档页、计划、接口登记与交接。含已批准的测试站 SSH 白名单命令与测试。已发布测试站。Explicitly not implemented：生产发布、业务写操作及外发。
+
+### OPS-SPLIT-1229-A · feat(sync): 隔离领星、沃尔玛与综合同步队列
+
+范围为同步路由、容量分配、相关测试、需求及任务登记，拆分默认关闭。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，feat/sync-isolation-1229，工作树后缀 merge-sync-1229，基线 1401924b。仅合并，不发布生产。
