@@ -31,7 +31,7 @@ from app.modules.wfs_fees.models import WalmartWfsFeeFile, WalmartWfsFeeLine
 from app.modules.wfs_fees.report_models import REVIEW_ACCELERATOR, WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync import steps
 from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE
-from app.modules.wfs_fees.report_sync.schedule import schedule
+from app.modules.wfs_fees.report_sync.schedule import preview, schedule
 from app.modules.wfs_fees.service import SOURCE_REF, WfsFeeService
 
 T0 = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)  # 上海 10:00
@@ -67,6 +67,7 @@ class _Result:
     status_code: int
     data: Any = None
     zip_bytes: bytes | None = None
+    provider_error: Any = None
 
 
 class Killed(BaseException):  # noqa: N818 - 模拟进程被硬杀（不是 Exception，步骤里拦不住）
@@ -972,3 +973,110 @@ def test_storage_retry_exhausted(session, settings):
     assert _tick(session, _ctx(settings, walmart, clock), clock) == ["failed"]
     assert job.error_code == "WFS_REPORT_NOT_GENERATED"
     assert walmart.count("report_request_create") == 0
+
+
+def _not_enrolled():
+    return _Result(
+        400,
+        provider_error={
+            "errors": [
+                {
+                    "severity": "ERROR",
+                    "category": "Authorization",
+                    "description": "Seller is not enrolled in this program. Please enroll.",
+                }
+            ]
+        },
+    )
+
+
+def test_review_weekly_recheck_from_real_response_until_recovery(session, settings):
+    clock, walmart = Clock(T0), FakeWalmart()
+    ctx = _ctx(settings, walmart, clock)
+    job = _job(
+        session,
+        REVIEW_ACCELERATOR,
+        created_at=T0 - timedelta(days=70),
+        remote_failures=2,
+        error_code="WFS_REPORT_HTTP_400",
+    )
+
+    def respond(*args):
+        clock.now += timedelta(seconds=37)
+        return _not_enrolled()
+
+    walmart.review = respond
+    for attempt in (1, 2):
+        assert _tick(session, ctx, clock, job_ids=[job.id]) == ["empty"]
+        assert job.status == "empty"
+        assert job.error_code == "WFS_REVIEW_SELLER_NOT_ENROLLED"
+        assert job.finished_at == clock() and job.dispatch_token is None
+        assert not job.warnings and job.remote_failures == (2 if attempt == 1 else 0)
+        assert not session.scalars(select(ReviewAcceleratorSnapshot)).all()
+        due = clock() + timedelta(hours=168)
+
+        def planned(fn, at):
+            return [
+                j
+                for j in fn(session, at, {A: CODES[A]}, review_accelerator_enabled=True)
+                if j.report_type == REVIEW_ACCELERATOR
+            ]
+
+        for early in (due - timedelta(minutes=5), due - timedelta(microseconds=1)):
+            assert not planned(preview, early)
+            assert not planned(schedule, early)
+            assert not _tick(session, ctx, Clock(early), job_ids=[job.id])
+        assert len(walmart.calls) == attempt
+        clock.now = due
+        expected = planned(preview, due)
+        assert len(expected) == 1 and planned(schedule, due) == expected
+        assert not planned(schedule, due)
+        job = session.scalars(
+            select(WalmartWfsReportJob).where(
+                WalmartWfsReportJob.report_type == REVIEW_ACCELERATOR,
+                WalmartWfsReportJob.status == "queued",
+            )
+        ).one()
+    walmart.review = lambda *args: _Result(
+        200, {"items": [{"itemId": "sample", "reviewsCollected": 8}]}
+    )
+    assert _tick(session, ctx, clock, job_ids=[job.id]) == ["imported"]
+    assert session.scalars(select(ReviewAcceleratorSnapshot)).one().reviews_collected == 8
+    assert job.error_code is None and len(walmart.calls) == 3
+
+
+@pytest.mark.parametrize("scenario", ["empty", "page", "status", "plain", "limit", "timeout"])
+def test_review_preserves_other_paths(session, settings, scenario):
+    clock, walmart = Clock(T0), FakeWalmart()
+    job = _job(session, REVIEW_ACCELERATOR, error_code="WFS_REPORT_HTTP_400")
+    ctx = _ctx(settings, walmart, clock, review_statuses=("ENROLLED", "COMPLETE"))
+
+    def respond(status, scroll, body):
+        if scenario == "timeout":
+            raise SoftTimeout()
+        if scenario == "limit":
+            return _Result(429)
+        if scenario == "plain":
+            return _Result(400)
+        if scenario == "empty":
+            return _Result(200, {"items": []})
+        if scroll != "*" or status == "COMPLETE":
+            return _not_enrolled()
+        return _Result(
+            200,
+            {"items": [{"itemId": "partial"}], "nextScrollId": "n" if scenario == "page" else None},
+        )
+
+    walmart.review = respond
+    outcome = _tick(session, ctx, clock)
+    assert not session.scalars(select(ReviewAcceleratorSnapshot)).all()
+    if scenario == "empty":
+        assert outcome == ["empty"] and job.error_code is None
+    elif scenario == "limit":
+        assert outcome == ["rate_limited"] and job.next_action_at == T0 + steps.RATE_WAIT
+    else:
+        assert outcome == ["remote_failure"] and job.status == "queued"
+        assert job.remote_failures == 1
+        assert job.error_code == (
+            "WFS_REPORT_STEP_TIMEOUT" if scenario == "timeout" else "WFS_REPORT_HTTP_400"
+        )

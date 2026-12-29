@@ -66,6 +66,35 @@ class RemoteFailure(RuntimeError):  # noqa: N818 - 业务信号：远端没跑�
     """网关拒绝、非 2xx、脚本拒绝等。"""
 
 
+class SellerNotEnrolled(RemoteFailure):  # noqa: N818
+    """仅由整次采集的第一请求处理，其余请求保留普通 400 路径。"""
+
+
+_NOT_ENROLLED = re.compile(
+    r"(?:the )?seller (?:(?:is|has) )?(?:currently )?not (?:currently )?enrolled in "
+    r"(?:the |this )?(?:(?:reviews? accelerator|rap) )?program"
+    r"(?:[.,!]?\s+please (?:enroll|join)\b[^.!?]*)?[.!]?",
+    re.IGNORECASE,
+)
+
+
+def _seller_not_enrolled(error: Any) -> bool:
+    # 未确认稳定的平台码。要求唯一明确的卖家级错误，不按关键词组合猜测。
+    errors = error.get("errors") if isinstance(error, Mapping) else None
+    if not isinstance(errors, list) or len(errors) != 1:
+        return False
+    entry = errors[0]
+    if not isinstance(entry, Mapping):
+        return False
+    description = entry.get("description")
+    return (
+        entry.get("category") == "Authorization"
+        and entry.get("severity") == "ERROR"
+        and isinstance(description, str)
+        and _NOT_ENROLLED.fullmatch(" ".join(description.split())) is not None
+    )
+
+
 class TooLarge(RemoteFailure):  # noqa: N818 - 业务信号：报表超过体积上限，重试没用
     """执行端报 ``WFS_EXEC_DOWNLOAD_TOO_LARGE``（ZIP 上限 3.5MB）。
 
@@ -147,6 +176,13 @@ def call(
             raise OutcomeUnknown(report_code(code)) from None
         raise RemoteFailure(report_code(code)) from None
     status = getattr(result, "status_code", None)
+    if (
+        status == 400
+        and operation_key == "review_accelerator_items"
+        and params == {"scrollId": "*"}
+        and _seller_not_enrolled(getattr(result, "provider_error", None))
+    ):
+        raise SellerNotEnrolled("WFS_REPORT_HTTP_400")
     if status == 429:
         raise RateLimited("WFS_REPORT_RATE_LIMITED")
     if not isinstance(status, int) or not 200 <= status < 300:
