@@ -21,7 +21,7 @@ from .client import Client, Rejected, check
 from .contracts import PREFIX
 from .operations import PRICE
 from .router import writing
-from .schema_0160 import catalog, stores
+from .schema_0161 import catalog, stores
 
 router = APIRouter(prefix="/api/shopify/products", tags=["Shopify"])
 Number = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,19}$")]

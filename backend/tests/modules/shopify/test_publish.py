@@ -14,7 +14,7 @@ from app.modules.integration_sync.models import IntegrationSyncConfig
 from app.modules.shopify import client, contracts, router, worker
 from app.modules.shopify import operations as op
 from app.modules.shopify.publish import candidates, identity, images, publish
-from app.modules.shopify.schema_0160 import claims, stores
+from app.modules.shopify.schema_0161 import claims, stores
 from app.modules.woocommerce_products import auto_publish_policy as policy
 
 row = policy.Listing(

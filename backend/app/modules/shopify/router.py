@@ -19,7 +19,7 @@ from app.modules.woocommerce_products.task_center import allowed_write_target
 
 from .client import HOST_PATTERN, Client, Fault, check
 from .contracts import PREFIX, register
-from .schema_0160 import catalog, claims, stores
+from .schema_0161 import catalog, claims, stores
 
 router = APIRouter(prefix="/api/system-config/shopify/stores", tags=["Shopify"])
 Admin = Annotated[Principal, Depends(require_super_admin)]

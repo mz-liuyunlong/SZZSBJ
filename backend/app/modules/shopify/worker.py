@@ -16,7 +16,7 @@ from app.modules.woocommerce_products.task_center import allowed_write_target
 from .client import Client, Fault, check
 from .contracts import PREFIX, PUBLISH, matches
 from .publish import aliases, candidates, identity, publish
-from .schema_0160 import catalog, claims, stores
+from .schema_0161 import catalog, claims, stores
 
 
 class Stop(Fault):

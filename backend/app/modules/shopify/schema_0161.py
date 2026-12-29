@@ -1,4 +1,4 @@
-"""Immutable definitions shared by migration 0160 and the Shopify repository."""
+"""Immutable definitions shared by migration 0161 and the Shopify repository."""
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB

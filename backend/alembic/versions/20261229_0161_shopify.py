@@ -3,9 +3,9 @@
 import sqlalchemy as sa
 
 from alembic import op
-from app.modules.shopify.schema_0160 import TABLES
+from app.modules.shopify.schema_0161 import TABLES
 
-revision = "20261229_0160_shopify"
+revision = "20261229_0161_shopify"
 down_revision = "20261229_0159_ads_withdraw"
 branch_labels = depends_on = None
 

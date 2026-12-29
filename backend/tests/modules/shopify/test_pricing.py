@@ -11,7 +11,7 @@ from app.core.api import ApiError
 from app.core.auth import Principal
 from app.core.config import get_settings, get_test_database_url
 from app.modules.shopify import pricing, router, worker
-from app.modules.shopify.schema_0160 import stores
+from app.modules.shopify.schema_0161 import stores
 from app.modules.woocommerce_products.price_edit import PriceEditRequest
 
 
