@@ -157,7 +157,7 @@ def scope(db, p):
                 if not items or not ms:
                     raise ValueError(ERR)
                 terms.append("trim(k.msku)=" + bind(ms))
-        elif kind in ("sku_identity", "sku_detail"):
+        elif kind in ("sku_identity", "sku_detail", "sku_profile"):
             ids.update(s["identity_ids"])
             if s["identity_ids"]:
                 aliases.update(
@@ -225,6 +225,28 @@ def process(db, claim, p):
                     )
                 )
                 q._upsert_work_scopes(db, account, "product_current", keys, claim.row_id, now)
+        if kind == "sku_profile":
+            # Resolve the current owner only for a unique, still-bound identity.
+            # Tags and product projection above remain independent of financial replay.
+            db.execute(
+                text(
+                    SKU_ALIAS_CTE
+                    + """
+                UPDATE mart_daily_sales_item_day d
+                SET owner_ref=coalesce(nullif(trim(c.owner_name),''),nullif(trim(c.owner_uid),''))
+                FROM sku_candidates a JOIN dwd_lingxing_sku_product_info_current c
+                  ON c.source_account_ref=a.source_account_ref
+                 AND c.identity_id::text=a.identity_ref
+                 AND c.source_snapshot_id::text=a.snapshot_ref
+                WHERE a.candidates=1 AND a.identity_ref=ANY(:ids)
+                  AND d.source_account_ref=:account AND a.sku=lower(trim(d.local_sku))
+                  AND d.owner_ref IS DISTINCT FROM
+                    coalesce(nullif(trim(c.owner_name),''),nullif(trim(c.owner_uid),''))
+            """
+                ),
+                dict(account=account, ids=sorted(ids)),
+            )
+            return True
         if kind == "wfs_rate":
             args["eps"] = EPSILON
             from app.modules.warehouse_wfs.rate_replay import DAY_FILTER
@@ -398,7 +420,7 @@ def replay(db, p, day):
                 "round(cast(:wfs_expected_unit as numeric),4))"
             )
         update += (
-            " AND source_account_ref=:account AND business_date_la=:day AND\n"
+            " AND source_account_ref=:account AND business_date_la=:day AND (\n"
             "          (source_lineage_json->'wfs_order_surcharge_v1',local_sku,owner_ref,"
             "commission_rate,commission_rule_version_id,commission_fee_amount,\n"
             "           purchase_cost_unit_cny,first_leg_cost_unit_cny,"
@@ -419,8 +441,18 @@ def replay(db, p, day):
             "numeric),4),:wfs_low_price_surcharge,\n"
             "           round(cast(:purchase_total as numeric),4),"
             "round(cast(:first_leg_total as numeric),4),\n"
-            "           round(cast(:storage_total as numeric),4)) RETURNING id"
+            "           round(cast(:storage_total as numeric),4))"
         )
+        if kind == "sku_detail":
+            # Amounts can match while status, price evidence or profit is stale.
+            update += """
+                OR (cost_status,missing_cost_codes_json,calculation_warnings_json,
+                    gross_profit_amount,gross_margin,roi,fx_date,fx_source)
+                IS DISTINCT FROM (:cost_status,cast(:missing_codes as jsonb),
+                    cast(:warnings as jsonb),round(cast(:gross_profit as numeric),4),
+                    round(cast(:gross_margin as numeric),6),round(cast(:roi as numeric),6),
+                    :fx_date,:fx_source)"""
+        update += ") RETURNING id"
         if db.scalar(text(update), values):
             keys.update(x["local_sku"] or x["item_id"] for x in (r, old))
     bind = dict(
@@ -439,6 +471,36 @@ def replay(db, p, day):
     )
     assert_protected_daily(original, after)
     check_wfs(original, after, rates)
+    if kind == "sku_detail":
+        # Recheck the SKU totals even when a previous replay already wrote the
+        # same numbers. Restrict repairs to these exact SKU/day keys.
+        unchanged = {r["local_sku"] or r["item_id"] for r in rows} - keys
+        if unchanged:
+            keys.update(
+                db.scalars(
+                    text("""
+                WITH totals AS (
+                    SELECT coalesce(nullif(local_sku,''),item_id) sku,
+                        CASE WHEN bool_and(gross_profit_amount IS NOT NULL)
+                            THEN sum(gross_profit_amount) END profit,
+                        CASE WHEN bool_and(cost_status='complete') THEN 'complete'
+                             WHEN bool_or(cost_status<>'missing') THEN 'partial'
+                             ELSE 'missing' END state
+                    FROM mart_daily_sales_item_day
+                    WHERE source_account_ref=:account AND business_date_la=:day
+                      AND coalesce(nullif(local_sku,''),item_id)=ANY(:unchanged)
+                    GROUP BY 1
+                )
+                SELECT t.sku FROM totals t LEFT JOIN mart_order_profit_sku_day p
+                  ON p.source_account_ref=:account AND p.business_date_la=:day
+                 AND p.local_sku=t.sku
+                WHERE (p.gross_profit_amount,p.cost_status)
+                    IS DISTINCT FROM (t.profit,t.state)
+            """),
+                    dict(bind, unchanged=sorted(unchanged)),
+                )
+            )
+            bind["keys"] = sorted(keys)
     if keys:
         db.execute(text(f"DELETE FROM {PROFIT} WHERE {cond} AND local_sku=ANY(:keys)"), bind)
         db.execute(text(ROLL), bind)

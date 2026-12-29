@@ -288,3 +288,467 @@ def test_listing_change_preserves_unresolved_sales(request, monkeypatch):
     db.execute(text("insert into dim_walmart_listings values ('a','s','i','m','double')"))
     scoped.replay(db, p, DAY)
     assert read() == original
+
+
+@pytest.fixture
+def sku_db(monkeypatch):
+    import os
+
+    from sqlalchemy.orm import Session
+
+    from app.modules.base_data_linkage import queue as q
+    from app.modules.integration_sync.data_pages_mart_invariants import DAILY_TABLE, ORDER_TABLE
+
+    from ._private_pg import private_engine
+
+    if not os.getenv("WFS_TEST_CLUSTER"):
+        pytest.skip("disposable PostgreSQL cluster required")
+    monkeypatch.setattr(policy, "OPERATING_LINKAGE_RELEASED", True)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", False)
+    engine = private_engine()
+    try:
+        with engine.connect() as cx, cx.begin() as outer:
+            for table in (q.change_intents, q.recalc_work):
+                table.create(cx)
+            for table in (DAILY_TABLE, ORDER_TABLE):
+                fields = ", ".join(
+                    f"{c.name} {c.type.compile(dialect=cx.dialect)}" for c in table.columns
+                )
+                cx.exec_driver_sql(f"CREATE TEMP TABLE {table.name} ({fields}, PRIMARY KEY(id))")
+            with Session(cx, join_transaction_mode="create_savepoint") as db:
+                yield db
+            outer.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_sku_capture_technical_profile_and_all_history(sku_db):
+    from pathlib import Path
+    from runpy import run_path
+    from time import perf_counter
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from app.modules.base_data_linkage import dispatch, scoped
+    from app.modules.base_data_linkage.task_center import batch_terminal
+
+    db = sku_db
+    sql = db.connection().exec_driver_sql
+    root = Path(__file__).resolve().parents[3] / "alembic/versions"
+    old = run_path(str(root / "20261226_0157_base_data_capture.py"))
+    new = run_path(str(root / "20261229_0160_sku_capture.py"))
+    for key in ("SCOPE_SQL", "EMIT_SQL", "ROW_SCOPE_SQL", "CAPTURE_SQL"):
+        sql(old[key])
+    sql("""CREATE TABLE products(id uuid,sku text,deleted_at timestamptz);
+        CREATE TABLE dwd_lingxing_sku_identity_index(id uuid,source_account_ref text,
+            lingxing_sku_code text,product_id uuid,mapping_status text,is_active boolean);
+        CREATE TABLE dwd_lingxing_sku_product_info_current(identity_id uuid,source_account_ref text,
+            lingxing_sku_code text,source_snapshot_id uuid,business_hash text,
+            owner_uid text,owner_name text,product_developer_name text,
+            purchase_cost_cny numeric,us_first_leg_cost numeric);
+        CREATE TABLE dwd_lingxing_sku_global_tags(source_snapshot_id uuid,ordinal int,id uuid,
+            global_tag_id text,tag_name text,color text);
+        CREATE TABLE mart_listing_management_current(id uuid,local_sku text,source_account_ref text,
+            product_tags_json jsonb,product_tags_match_status text);
+        INSERT INTO dwd_lingxing_sku_identity_index
+            SELECT gen_random_uuid(),'a','sku'||i,NULL,NULL,true FROM generate_series(1,2262) i;
+        INSERT INTO dwd_lingxing_sku_product_info_current
+            SELECT id,'a',lingxing_sku_code,gen_random_uuid(),'h',NULL,'old','dev',28.57,11
+            FROM dwd_lingxing_sku_identity_index;
+        CREATE TRIGGER trg_base_data_capture AFTER UPDATE ON dwd_lingxing_sku_product_info_current
+            FOR EACH ROW EXECUTE FUNCTION public.base_linkage_capture_row();
+        ALTER TABLE dwd_lingxing_sku_product_info_current DISABLE TRIGGER trg_base_data_capture;
+        INSERT INTO mart_listing_management_current VALUES(gen_random_uuid(),'SKU1','a',NULL,NULL);
+        INSERT INTO mart_daily_sales_item_day(id,source_account_ref,business_date_la,
+            local_sku,gross_profit_amount,owner_ref)
+            SELECT gen_random_uuid(),ac,date '2020-01-01'+i,'SKU1',10,'old'
+            FROM generate_series(0,129) i CROSS JOIN (values('a'),('b')) s(ac)""")
+    with Operations.context(MigrationContext.configure(db.connection())):
+        new["upgrade"]()
+    assert (
+        sql("SELECT tgenabled FROM pg_trigger WHERE tgname='trg_base_data_capture'").scalar_one()
+        == "D"
+    )
+    sql("ALTER TABLE dwd_lingxing_sku_product_info_current ENABLE TRIGGER trg_base_data_capture")
+    start = perf_counter()
+    assert (
+        sql(
+            "UPDATE dwd_lingxing_sku_product_info_current SET source_snapshot_id=gen_random_uuid()"
+        ).rowcount
+        == 2262
+    )
+    assert sql("SELECT count(*) FROM gov_base_data_change_intents").scalar_one() == 0
+    print("BENCH publication 2262 unchanged", round(perf_counter() - start, 3), "s")
+    sql("""INSERT INTO dwd_lingxing_sku_global_tags SELECT source_snapshot_id,1,gen_random_uuid(),
+        'tag1','New','red' FROM dwd_lingxing_sku_product_info_current
+        WHERE lingxing_sku_code='sku1'""")
+
+    def change(field):
+        db.execute(
+            text(
+                f"UPDATE dwd_lingxing_sku_product_info_current SET {field} "
+                "WHERE lingxing_sku_code='sku1'"
+            )
+        )
+
+    def run():
+        result = dispatch.drain_batch(
+            db,
+            account="a",
+            process=scoped.process,
+            progress=lambda *a: None,
+            fence=lambda: None,
+            limit=1,
+        )
+        assert result.succeeded == 1 and batch_terminal(result) == ("succeeded", None, None)
+
+    change("owner_name='new',business_hash='h2'")
+    assert sql("SELECT source_kind FROM gov_base_data_change_intents").scalar_one() == "sku_profile"
+    run()
+    assert (
+        db.scalar(
+            text(
+                "SELECT count(*) FROM mart_daily_sales_item_day "
+                "WHERE owner_ref=CASE WHEN source_account_ref='a' THEN 'new' ELSE 'old' END "
+                "AND gross_profit_amount=10"
+            )
+        )
+        == 260
+    )
+    assert (
+        db.scalar(
+            text("SELECT product_tags_json->0->>'label' FROM mart_listing_management_current")
+        )
+        == "New"
+    )
+    assert (
+        db.execute(text("SELECT target_kind FROM gov_base_data_recalc_work")).scalar_one()
+        == "product_current"
+    )
+    for field in ("us_first_leg_cost=48.48", "purchase_cost_cny=30"):
+        change(field)
+        for _ in range(3):
+            run()
+    assert db.execute(
+        text("""SELECT count(*),count(distinct left(scope_key,10)),min(left(scope_key,10))
+        FROM gov_base_data_recalc_work WHERE target_kind='operating_day'""")
+    ).one() == (260, 130, "2020-01-01")
+    with Operations.context(MigrationContext.configure(db.connection())):
+        new["downgrade"]()
+    change("source_snapshot_id=gen_random_uuid()")
+    assert (
+        db.scalar(text("SELECT count(*) FROM gov_base_data_change_intents WHERE status='queued'"))
+        == 1
+    )
+
+
+def seed_cost_work(db, monkeypatch, count):
+    from datetime import date
+
+    from app.modules.base_data_linkage import queue as q
+    from app.modules.base_data_linkage import scoped
+    from app.modules.product_management.models import ProductPricingRuleVersion
+
+    day = date(2020, 1, 1)
+    calls = []
+
+    cx = db.connection()
+    rule = ProductPricingRuleVersion.__table__
+    columns = ", ".join(f"{c.name} {c.type.compile(dialect=cx.dialect)}" for c in rule.columns)
+    cx.exec_driver_sql(f"CREATE TEMP TABLE {rule.name} ({columns})")
+    cx.exec_driver_sql("""
+        CREATE TEMP TABLE fact_lingxing_fx_rate(rate_month text,currency_code text,my_rate numeric);
+        INSERT INTO fact_lingxing_fx_rate VALUES('2020-01','USD',6.6);
+        CREATE TEMP TABLE products(id uuid,sku text,deleted_at timestamp);
+        CREATE TEMP TABLE dwd_lingxing_sku_product_images(source_snapshot_id uuid);
+        CREATE TEMP TABLE dwd_lingxing_sku_identity_index(
+            id uuid, product_id uuid, source_account_ref text, lingxing_sku_code text,
+            mapping_status text, updated_at timestamp, is_active bool);
+        CREATE TEMP TABLE dwd_lingxing_sku_product_info_current(
+            identity_id uuid, source_account_ref text, lingxing_sku_code text, owner_name text,
+            owner_uid text, purchase_cost_currency_code text, purchase_cost_cny numeric,
+            us_first_leg_cost numeric, us_first_leg_currency text, product_gross_weight_g numeric,
+            package_length_cm numeric, package_width_cm numeric, package_height_cm numeric,
+            source_observed_at timestamp, source_snapshot_id uuid);
+    """)
+    db.execute(
+        text("""INSERT INTO dwd_lingxing_sku_identity_index
+        SELECT gen_random_uuid(),NULL,'a','sku'||i,'confirmed',now(),true
+        FROM generate_series(1,:n) i"""),
+        dict(n=count),
+    )
+    db.execute(
+        text("""INSERT INTO dwd_lingxing_sku_product_info_current
+        SELECT id,'a',lingxing_sku_code,'owner',NULL,'CNY',28.57,48.48,'CNY',800,16,13,13,
+        now(),gen_random_uuid() FROM dwd_lingxing_sku_identity_index""")
+    )
+    load = scoped.v.load_daily_sales_costs
+
+    def costs(session, *, source_account_ref, business_date, sku_keys):
+        assert source_account_ref == "a" and business_date == day
+        calls.append(len(sku_keys))
+        return load(
+            session,
+            source_account_ref=source_account_ref,
+            business_date=business_date,
+            sku_keys=sku_keys,
+        )
+
+    monkeypatch.setattr(scoped.v, "load_daily_sales_costs", costs)
+    db.execute(
+        text("""INSERT INTO mart_daily_sales_item_day(id,source_account_ref,business_date_la,
+        platform_code,store_id,item_id,msku,local_sku,gross_sales_qty,gross_sales_amount,gross_order_count,
+        sales_qty,sales_amount,order_count,sample_qty,sample_amount,return_qty,refund_amount,
+        commission_rate,commission_fee_amount,purchase_cost_total_usd,first_leg_cost_total_usd,
+        storage_fee_total_amount,cost_quantity,wfs_fee_source,wfs_fee_total_amount,wfs_fee_unit_amount,
+        wfs_fee_expected_unit_amount,wfs_low_price_surcharge_amount,calculation_warnings_json,
+        source_lineage_json,missing_cost_codes_json,cost_status,gross_profit_amount,ad_spend_amount,
+        sem_ad_spend_amount,refund_currency_code)
+        SELECT gen_random_uuid(),ac,:day,'10008','s','i'||i,'m'||i,'sku'||i,2,40,2,
+            2,40,2,0,0,0,0,.10,4,1,1,0,2,'product_management',6,3,3,0,
+            '[]','{}','[]','complete',28,0,0,'USD'
+        FROM generate_series(1,:n) i CROSS JOIN (values('a'),('b')) s(ac)"""),
+        dict(day=day, n=count),
+    )
+    for identity, key in db.execute(
+        text("SELECT id,lingxing_sku_code FROM dwd_lingxing_sku_identity_index")
+    ).all():
+        uid = q.record_intent(
+            db,
+            source_account_ref="a",
+            source_kind="sku_detail",
+            source_event_key=key,
+            old_scope=None,
+            new_scope=q.ImpactScope(sku_aliases=(key,), identity_ids=(str(identity),)),
+        )
+        q._upsert_work_scopes(db, "a", "operating_day", [f"{day}:{uid}"], uid, q._now(db))
+    db.execute(q.change_intents.update().values(status="done"))
+    db.commit()
+    return calls
+
+
+def drain_sku(db, progress, limit=1):
+    from app.modules.base_data_linkage import dispatch, scoped
+
+    return dispatch.drain_batch(
+        db,
+        account="a",
+        process=scoped.process,
+        progress=lambda *p: progress.append(p),
+        fence=lambda: None,
+        limit=limit,
+    )
+
+
+def test_sku_replay_batch_performance_and_idempotence(sku_db, monkeypatch):
+    from time import perf_counter
+
+    from sqlalchemy import event
+
+    from app.modules.base_data_linkage import sku_batch, task_center
+
+    db = sku_db
+    count = 100
+    calls = seed_cost_work(db, monkeypatch, count)
+
+    def snapshot():
+        return db.execute(
+            text("""SELECT d.local_sku,d.purchase_cost_total_usd,d.first_leg_cost_total_usd,
+            d.gross_profit_amount,p.gross_profit_amount,d.cost_status,p.cost_status,
+            d.purchase_cost_actual_total_usd,d.first_leg_cost_unit_cny
+            FROM mart_daily_sales_item_day d JOIN mart_order_profit_sku_day p USING
+            (source_account_ref,business_date_la,local_sku) ORDER BY 1""")
+        ).all()
+
+    def measure(size):
+        monkeypatch.setattr(sku_batch, "MAX_GROUP", size)
+        statements = []
+
+        def observe(*a):
+            statements.append(1)
+
+        progress = []
+        calls.clear()
+        event.listen(db.get_bind(), "before_cursor_execute", observe)
+        start = perf_counter()
+        try:
+            while len(progress) < count:
+                result = drain_sku(db, progress, limit=4)
+                assert result.succeeded and not result.errors and not result.failed
+                assert task_center.batch_terminal(result)[0] == "succeeded"
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", observe)
+        assert len({p[0].row_id for p in progress if p[1] and p[2] == "done"}) == count
+        assert result.queued == result.running == 0
+        print(
+            "BENCH cost work",
+            count,
+            "batch",
+            size,
+            "SQL",
+            len(statements),
+            "loads",
+            len(calls),
+            "seconds",
+            round(perf_counter() - start, 3),
+        )
+        return len(statements)
+
+    cx = db.get_bind()
+    db.commit()
+    trial = cx.begin_nested()
+    single = measure(1)
+    expected = snapshot()
+    assert len(expected) == count and calls == [1] * count
+    assert all(
+        r[3] == r[4] and r[5] == r[6] and r[7] is None and r[8] == D("48.48") for r in expected
+    )
+    db.commit()
+    trial.rollback()
+    batched = measure(20)
+    assert calls == [20] * 5 and batched < single / 2
+    assert snapshot() == expected
+    assert (
+        db.scalar(
+            text(
+                "SELECT count(*) FROM mart_daily_sales_item_day "
+                "WHERE source_account_ref='b' AND gross_profit_amount=28"
+            )
+        )
+        == count
+    )
+    db.execute(text("CREATE TEMP TABLE writes(id uuid)"))
+    db.execute(
+        text("""CREATE FUNCTION pg_temp.observe_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN INSERT INTO writes VALUES(NEW.id); RETURN NEW; END $$""")
+    )
+    db.execute(
+        text("""CREATE TRIGGER detect_write AFTER UPDATE ON mart_daily_sales_item_day
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.observe_write()""")
+    )
+    db.execute(
+        text("UPDATE gov_base_data_recalc_work SET attempts=0,status='queued',finished_at=NULL")
+    )
+    measure(20)
+    assert db.scalar(text("SELECT count(*) FROM writes")) == 0
+    assert snapshot() == expected
+
+
+def test_sku_batch_bad_peer_and_sync_contention(sku_db, monkeypatch):
+    from app.modules.base_data_linkage import sku_batch, task_center
+
+    db = sku_db
+    seed_cost_work(db, monkeypatch, 3)
+    progress = []
+    with db.get_bind().engine.connect() as other:
+        other.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended('data-pages-sem-mart:a',0))")
+        )
+        sku_batch.acquire(db, "b")
+        result = drain_sku(db, progress)
+        assert result.queued == 3 and result.attempted == result.errors == 0 and not progress
+        assert db.scalar(text("SELECT sum(attempts) FROM gov_base_data_recalc_work")) == 0
+    db.execute(text("UPDATE gov_base_data_recalc_work SET not_before=now()"))
+    db.execute(
+        text("""UPDATE mart_daily_sales_item_day SET purchase_cost_actual_total_usd=123
+        WHERE source_account_ref='a' AND local_sku='sku2'""")
+    )
+    result = drain_sku(db, progress, limit=3)
+    assert result.succeeded == 2 and result.errors == 1 and result.queued == 1
+    assert task_center.batch_terminal(result)[1] == "BASE_LINKAGE_QUEUE_ERRORS"
+    assert db.scalar(text("SELECT count(*) FROM mart_order_profit_sku_day")) == 2
+    assert (
+        db.scalar(
+            text(
+                "SELECT gross_profit_amount FROM mart_daily_sales_item_day "
+                "WHERE source_account_ref='a' AND local_sku='sku2'"
+            )
+        )
+        == 28
+    )
+
+
+def test_sku_batch_wfs_priority_and_paused_gate(sku_db, monkeypatch):
+    from datetime import date
+
+    from app.modules.base_data_linkage import queue as q
+    from app.modules.base_data_linkage import scoped
+
+    db = sku_db
+    calls = seed_cost_work(db, monkeypatch, 2)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", True)
+    original = scoped.replay
+    seen = []
+
+    def observe(db, intent, day):
+        if intent["source_kind"] == "wfs_rate":
+            seen.append(day)
+            return
+        original(db, intent, day)
+
+    monkeypatch.setattr(scoped, "replay", observe)
+    progress = []
+    for active in (True, False):
+        monkeypatch.setattr(policy, "OPERATING_LINKAGE_RELEASED", active)
+        uid = q.record_intent(
+            db,
+            source_account_ref="a",
+            source_kind="wfs_rate",
+            source_event_key=f"wfs-{active}",
+            old_scope=None,
+            new_scope=q.ImpactScope(date_from=date(2020, 1, 1)),
+        )
+        q._upsert_work_scopes(db, "a", "operating_day", [f"2020-01-01:{uid}"], uid, q._now(db))
+        db.execute(
+            q.change_intents.update().where(q.change_intents.c.id == uid).values(status="done")
+        )
+        result = drain_sku(db, progress)
+        assert result.succeeded == 1 and result.queued == (2 if active else 0)
+        assert not calls
+    assert seen == [date(2020, 1, 1)] * 2
+    assert drain_sku(db, progress).attempted == 0
+    assert (
+        db.scalar(text("SELECT count(*) FROM gov_base_data_recalc_work WHERE status='queued'")) == 2
+    )
+
+
+def test_sku_batch_retains_wfs_pending_without_repeated_writes(sku_db, monkeypatch):
+    from app.modules.base_data_linkage import scoped
+
+    db = sku_db
+    seed_cost_work(db, monkeypatch, 2)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", True)
+    monkeypatch.setattr(scoped, "period_rates", lambda *args: {})
+    monkeypatch.setattr(lp, "load_day", lambda *args: {})
+    db.execute(
+        text("""UPDATE mart_daily_sales_item_day SET wfs_fee_currency_code='USD',
+        sales_currency_code='USD',wfs_fee_expected_total_amount=6 WHERE source_account_ref='a'""")
+    )
+    assert drain_sku(db, []).succeeded == 2
+
+    def read():
+        return db.execute(
+            text("""SELECT d.id,d.ctid,p.id,d.cost_status,p.cost_status,
+            d.missing_cost_codes_json,d.source_lineage_json->'wfs_order_surcharge_v1'->>'state',
+            d.gross_profit_amount,p.gross_profit_amount FROM mart_daily_sales_item_day d
+            JOIN mart_order_profit_sku_day p USING(source_account_ref,business_date_la,local_sku)
+            ORDER BY d.id""")
+        ).all()
+
+    before = read()
+    assert len(before) == 2
+    for r in before:
+        assert tuple(r[3:7]) == ("partial", "partial", [lp.PENDING], "retained")
+        assert r[7] == r[8] and r[7] is not None
+    db.execute(
+        text("UPDATE gov_base_data_recalc_work SET attempts=0,status='queued',finished_at=NULL")
+    )
+    assert drain_sku(db, []).succeeded == 2
+    assert read() == before
+    db.execute(text("UPDATE mart_order_profit_sku_day SET cost_status='complete'"))
+    db.execute(
+        text("UPDATE gov_base_data_recalc_work SET attempts=0,status='queued',finished_at=NULL")
+    )
+    assert drain_sku(db, []).succeeded == 2
+    assert all(r[4] == "partial" for r in read())
