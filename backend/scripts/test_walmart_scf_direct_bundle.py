@@ -15,7 +15,13 @@ import sys
 import tempfile
 import zipfile
 
-from build_walmart_scf_direct_bundle import ENTRYPOINT, MODULES
+from build_walmart_scf_direct_bundle import (
+    ENTRYPOINT,
+    MODULES,
+    REDIS_CA,
+    read_redis_ca,
+    validate_redis_ca,
+)
 
 SMOKE = r"""
 import json
@@ -298,6 +304,11 @@ def verify_archive(bundle: zipfile.ZipFile) -> None:
             )
         ):
             raise SystemExit("SCF_UNEXPECTED_SENSITIVE_FILE")
+    if REDIS_CA not in names:
+        raise SystemExit("SCF_REDIS_CA_MISSING")
+    if any(n.startswith("redis-ca/") and n != REDIS_CA for n in names):
+        raise SystemExit("SCF_REDIS_CA_UNEXPECTED")
+    validate_redis_ca(bundle.read(REDIS_CA))
     source = pathlib.Path(__file__).resolve().parents[1] / "app/integrations/walmart"
     prefix = "app/integrations/walmart/"
     initializers = {
@@ -333,9 +344,13 @@ def verify_rejection_cases(bundle: zipfile.ZipFile) -> None:
     members = {
         name: bundle.read(name)
         for name in bundle.namelist()
-        if name.startswith("app/") or name in {"index.py", "SCF_BUILD_MANIFEST.json"}
+        if name.startswith("app/") or name in {REDIS_CA, "index.py", "SCF_BUILD_MANIFEST.json"}
     }
     cases = (
+        (REDIS_CA, None, "SCF_REDIS_CA_MISSING"),
+        (REDIS_CA, b"invalid", "SCF_REDIS_CA_INVALID"),
+        (REDIS_CA, members[REDIS_CA] * 2, "SCF_REDIS_CA_INVALID"),
+        ("redis-ca/2e07983c.1", members[REDIS_CA], "SCF_REDIS_CA_UNEXPECTED"),
         ("app/__init__.py", b"# unexpected initializer", "SCF_BUNDLE_INITIALIZER_INVALID"),
         ("app/integrations/walmart/__init__.py", b"# changed", "SCF_BUNDLE_INITIALIZER_INVALID"),
         (
@@ -350,7 +365,8 @@ def verify_rejection_cases(bundle: zipfile.ZipFile) -> None:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as altered:
             for member, raw in (members | {name: content}).items():
-                altered.writestr(member, raw)
+                if raw is not None:
+                    altered.writestr(member, raw)
         with zipfile.ZipFile(buffer) as altered:
             try:
                 verify_archive(altered)
@@ -371,10 +387,23 @@ def main() -> None:
         raise SystemExit("SCF_ZIP_NOT_FOUND")
     with tempfile.TemporaryDirectory(prefix="szzsbj-scf-py310-") as temp:
         work = pathlib.Path(temp)
+        try:
+            read_redis_ca(work)
+        except SystemExit as error:
+            if str(error) != "SCF_REDIS_CA_MISSING":
+                raise
+        else:
+            raise SystemExit("SCF_MISSING_CA_ACCEPTED")
         with zipfile.ZipFile(archive) as bundle:
             verify_archive(bundle)
             verify_rejection_cases(bundle)
             bundle.extractall(work)
+        # Exercise the extracted hash directory without the runner's default trust store.
+        subprocess.run(
+            ["openssl", "verify", "-no-CAfile", "-CApath", "redis-ca", "-check_ss_sig", REDIS_CA],
+            cwd=work,
+            check=True,
+        )
         print("SCF_ZIP_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
         # Isolated mode prevents an accidentally installed backend app from hiding
         # missing modules in this zip. It also disables user site packages and PYTHONPATH.
