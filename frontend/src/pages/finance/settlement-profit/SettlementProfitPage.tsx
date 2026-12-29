@@ -62,8 +62,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const storeParam = stores.length ? stores.join(",") : undefined;
   const [sort, setSort] = useState<ProfitSort>(null);
   const filter = { hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined };
-  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, ...filter }, canRead);
-  const loadingDetails = summary.isFetching && (summary.isPending || summary.isPlaceholderData) && !sort;
+  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, ...filter }, canRead, me.data?.id);
+  const loadingDetails = !summary.data && !isReadDenied(summary.error) && !sort;
   const snapshot = useProfitSnapshot({ ...filter, page: current, page_size: pageSize }, canRead && loadingDetails, me.data?.id);
   const quickPage = loadingDetails && snapshot.isFetchedAfterMount && snapshot.isSuccess && snapshot.data.items.length
     ? snapshot.data : undefined;
@@ -94,10 +94,9 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   }, [month, summary.data]);
 
   // 两个读取接口独立返回。授权失败时连同合计、店铺费用和缓存结果一起隐藏。
-  const denied = [summary.error, recalcStores.error, loadingDetails && snapshot.error].some(isReadDenied);
-  const waitingForRead = (quickPage ? [recalcStores] : [summary, recalcStores]).some(
-    (query) => query.isPending || (query.isFetching && !query.isFetchedAfterMount),
-  );
+  const denied = [summary.error, recalcStores.error, snapshot.error].some(isReadDenied);
+  const waitingForRead = recalcStores.isPending || (recalcStores.isFetching && !recalcStores.isFetchedAfterMount)
+    || (!!summary.data && summary.isFetching && !summary.isFetchedAfterMount);
   if (me.isPending || (canRead && !denied && waitingForRead)) {
     return <PageShell page={page}><Spin aria-label="正在加载结算利润" /></PageShell>;
   }
@@ -175,7 +174,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   ];
 
   // 只先显示与正式列表口径相同的字段。旧快照的利润率分母不同，不可短暂展示。
-  const fx = summary.isPlaceholderData ? undefined : summary.data;
+  const fx = summary.error ? undefined : summary.data;
   const initialKeys = new Set(["store", "item", "sku", "quantity", "cost_usd", "profit_usd"]);
   if (cur === "USD") initialKeys.add("sales");
   const fxPath = "财务 > 财务设置 > 资金汇率";
@@ -188,7 +187,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         {fx?.bill_fx_status === "mixed" && <Typography.Text type="warning">各店月汇率不一致，请核对</Typography.Text>}
       </Space>
       <Space>账期<Select aria-label="账期" style={{ width: 232 }} value={period}
-        options={[{ value: "", label: "全部账期" }, ...(summary.data?.periods ?? [])]}
+        options={[{ value: "", label: "全部账期" }, ...(summary.data?.periods ?? quickPage?.periods ?? [])]}
         onChange={(value) => { setPeriod(value); setCurrent(1); }} /></Space>
       <Space>店铺<Select aria-label="店铺" mode="multiple" allowClear maxTagCount={1} placeholder="全部店铺" style={{ minWidth: 180, maxWidth: 310 }} value={stores} options={storeOptions}
         onChange={(value) => { setStores(value); setPeriod(""); setCurrent(1); }} /></Space>
@@ -206,11 +205,13 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     <PageShell page={page} headerActions={<Button href="/help/settlement-profit.html" target="_blank" rel="noopener noreferrer">？帮助</Button>}>
       {holder}
       <FinanceBoardFrame title="结算利润" preview={false} loading={summary.isFetching && !quickPage} toolbar={toolbar}
-        summary={!summary.error && !recalcStores.error && recalcStores.data &&
+        summary={(!summary.error || quickPage) && !recalcStores.error && recalcStores.data &&
           <>
-          {quickPage && <div role="status" className="sp-visibility"><Spin size="small" />
-            已显示第 {quickPage.page} 页入账数据，正在加载费用明细、利润率和完整合计…
+          {quickPage && !summary.error && <div role="status" className="sp-visibility"><Spin size="small" />
+            已显示第 {quickPage.page} 页入账数据，正在加载费用明细、利润率和完整合计。加载完成后可全表排序。
           </div>}
+          {quickPage && summary.error && <Alert type="warning" showIcon message={`仅显示入账数据。${spErrorText(summary.error)}`}
+            action={<Button onClick={() => void summary.refetch()}>重试明细</Button>} />}
           {fx?.bill_fx_status === "missing" && <Alert type="warning" showIcon message={<>
             {month.slice(0, 7)} 缺资金汇率，无法换算的金额显示「缺汇率」。请财务到
             {hasPermission(me.data?.permissions, "page:finance:fx-rates:view") ? <a href="#/finance/fund-settings/fx-rates">{fxPath}</a> : fxPath} 补齐后刷新。
@@ -230,7 +231,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
               {!!data.unsplit_rows && <span>{data.unsplit_rows} 行缺可用费用明细，平台补贴未拆出</span>}
             </div>}
           </>}>
-        {summary.error || recalcStores.error ? <Alert type="error" showIcon message={spErrorText(summary.error ?? recalcStores.error)} /> : (
+        {(summary.error && !quickPage) || recalcStores.error ? <Alert type="error" showIcon message={spErrorText(summary.error ?? recalcStores.error)}
+          action={<Button onClick={() => void (recalcStores.error ? recalcStores.refetch() : summary.refetch())}>重新加载</Button>} /> : summary.isPending && !quickPage ? <Spin aria-label="正在加载结算利润" /> : (
           <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`}
             rows={quickPage?.items ?? (summary.isPlaceholderData ? [] : sorted.slice((visiblePage - 1) * pageSize, visiblePage * pageSize))}
             columns={quickPage ? columns.map(c => initialKeys.has(String(c.key)) ? c : {

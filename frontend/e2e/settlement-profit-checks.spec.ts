@@ -23,6 +23,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
         store_id: searchParams.get("page") === "2" ? "1" : "2", report_key: "p/1", review_status: "final_passed",
       }], total: 2 }
       : path.endsWith("/summary") ? {
+        page: 1,
         bill_fx_status: searchParams.get("q") === "missing" ? "missing" : "final",
         bill_fx_rate: searchParams.get("q") === "missing" ? null : "7.1",
         platform_fee_issues: searchParams.get("q") === "missing" ? [] : ["disposal"],
@@ -157,7 +158,7 @@ test("广告账单差异分开提示，来源链接分别进入 ADS 和 SEM", as
         ads: "observed", ad_period_coverage_gaps: [], offsite_pending_debits: 0, ad_unresolved_rows: 0,
         ad_spend_by_type: { sp: "2", sb: "3", sv: "4" }, offsite_ad_bill_usd: "-10",
         sem_bill_usd: "-3", sem_spend: "4", sem_pending_charges: [],
-      } }] } : { items: [], total: 0 };
+      } }] } : { items: [], total: 0, page: 1 };
     await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
   });
   await page.goto("/#/finance/settlement-profit");

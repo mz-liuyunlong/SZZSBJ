@@ -93,7 +93,7 @@ test("重算弹窗展示中文店铺与账期数量，单期提交后按该期�
     if (!path.startsWith("/api/")) return route.fallback();
     const data = path.endsWith("/auth/me") ? { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] }
       : path.endsWith("/stores") ? { items: [store] }
-      : path.endsWith("/summary") ? { items: [], total: 0, periods: store.periods, months: [] }
+      : path.endsWith("/summary") ? { page: 1, items: [], total: 0, periods: store.periods, months: [] }
       : path.endsWith("/recalc") ? { status: "calculated", items_written: 1, elapsed_ms: 12 } : null;
     await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
   });
@@ -120,7 +120,7 @@ test("先显示当前页入账利润，完整明细到达后仍停留在用户�
   let release!: () => void;
   const waitForDetails = new Promise<void>(resolve => { release = resolve; });
   const store = { store_id: "123", store_name: "测试店铺", has_periods: true };
-  const items = Array.from({ length: 102 }, (_, i) => ({
+  const items = Array.from({ length: 1177 }, (_, i) => ({
     ...store, item_id: String(i + 1), sku: "FIRST-" + (i + 1), flags: [], data_gaps: [], quantity: "1",
     sales_usd: "10", settlement_profit_usd: "6", profit_margin: "0.6",
   }));
@@ -140,7 +140,7 @@ test("先显示当前页入账利润，完整明细到达后仍停留在用户�
       data = {
         page: n, total: items.length, months: [], store_columns: [],
         items: full ? items.map(r => ({ ...r, profit_margin: "0.75", sales_revenue_usd: "8" })) : items.slice((n - 1) * 100, n * 100),
-        totals: { settlement_profit_usd: "612", sales_revenue_usd: "816", profit_margin: "0.75" },
+        totals: { settlement_profit_usd: "7062", sales_revenue_usd: "9416", profit_margin: "0.75" },
       };
     }
     await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
@@ -156,7 +156,7 @@ test("先显示当前页入账利润，完整明细到达后仍停留在用户�
   } finally {
     release();
   }
-  await expect(page.locator("tfoot.ant-table-summary")).toContainText("$612.00");
+  await expect(page.locator("tfoot.ant-table-summary")).toContainText("$7,062.00", { timeout: 15000 });
   await expect(first).toContainText("FIRST-101");
   await expect(first).toContainText("75.00%");
   expect(detailedRequests).toBe(1);
