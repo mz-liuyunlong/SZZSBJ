@@ -32,7 +32,19 @@ export default function ShopifyPanel({ stores }: {stores: WooCommerceStore[]}) {
       setBusy(false);
     }
   }, []);
-  useEffect(() => { void run(); }, [run]);
+  useEffect(() => {
+    let active = true;
+    void loadSettings().then(next => {
+      if (!active) return;
+      setSettings(next);
+      setTarget(next.woo_id);
+    }).catch(() => {
+      if (active) setError("读取双平台配置失败，请刷新后重试");
+    }).finally(() => {
+      if (active) setBusy(false);
+    });
+    return () => { active = false; };
+  }, []);
   const schedule = (key: string) => settings?.schedules[key] ? "定时已开启" : "定时已关闭";
   return (
     <Card title="LYLHZRMDGC · 双平台配置" extra={<Button loading={busy} onClick={() => void run()}>刷新状态</Button>}>

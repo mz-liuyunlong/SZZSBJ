@@ -37,9 +37,10 @@ def reconcile(session, sid, products):
     session.execute(stores.update().filter_by(id=sid).values(synced_at=now))
 
 
-def process(session, run_id, sid, client, products, guard):
+def process(session, run_id, sid, client, products, guard, *, preview=False):
     sources = load_sources(session)
-    assert_fresh_sources(session, sources)
+    if not preview:
+        assert_fresh_sources(session, sources)
     stock = {
         (a, s, i): rank
         for a, s, i, rank in session.execute(
@@ -59,7 +60,11 @@ def process(session, run_id, sid, client, products, guard):
     }
     session.commit()
     counts = Counter()
-    reserved = set()
+    # A stock change can select a different item for the same SKU next time.
+    # Protect submitted SKUs even before a new draft appears in the search index.
+    reserved = {r["sku"].casefold() for r in prior.values() if r["marker"] and r["sku"]}
+    online = {p["id"] for p in products if p["status"] == "ACTIVE" and p["publishedOnPublication"]}
+
     for plan, sku, watch, conflict in candidates(sources, stock):
         item = plan.item_id
         old = prior.get(item)
@@ -68,10 +73,15 @@ def process(session, run_id, sid, client, products, guard):
             continue
         hits = set().union(*(existing[k] for k in watch))
         owned = old and old["marker"]
-        if not owned and (hits or reserved & watch):
+        if not owned and ((len(hits) == 1 and hits <= online) or (not hits and reserved & watch)):
             counts["protected"] += 1
             continue
         reserved.update(watch)
+        conflict = conflict or (bool(hits) and not owned)
+        if preview:
+            reason = "IDENTITY_REVIEW" if conflict else plan.status
+            counts["resume" if owned else reason] += 1
+            continue
 
         def save(state, marker=None, gid=None, *, item=item, sku=sku, price=plan.retail):
             guard()
@@ -142,6 +152,9 @@ def perform(service, run, interface_id, sid):
     check(all(row[k] == v for k, v in client.verify().items()), "SHOPIFY_IDENTITY_CHANGED")
     products = client.scan()
     guard()
+    result = {"catalog": len(products)}
+    if not creating:
+        result.update(process(s, run_id, sid, client, products, guard, preview=True))
     service._guard_managed_commit(run_id)
     check(
         s.scalar(
@@ -151,7 +164,6 @@ def perform(service, run, interface_id, sid):
     )
     reconcile(s, sid, products)
     s.commit()
-    result = {"catalog": len(products)}
     if creating:
         result.update(process(s, run_id, sid, client, products, guard))
     guard()

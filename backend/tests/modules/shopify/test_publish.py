@@ -236,7 +236,20 @@ def test_real_task_registration_store_lock_and_replay(monkeypatch):
             save("VERIFIED", uuid4().hex, "p")
 
         monkeypatch.setattr(worker, "publish", send)
-        products = [dict(id="old", handle="legacy", title="Test", tags=[], variants=[])]
+        products = [
+            dict(
+                id="old",
+                handle="legacy",
+                title="Test",
+                tags=[],
+                variants=[],
+                status="ACTIVE",
+                publishedOnPublication=True,
+            )
+        ]
+        preview = worker.process(s, uuid4(), sid, None, products, lambda: None, preview=True)
+        assert preview == {"protected": 1, "READY": 2}
+        assert s.scalar(sa.select(sa.func.count()).select_from(claims).filter_by(store_id=sid)) == 0
         result = worker.process(s, uuid4(), sid, None, products, lambda: None)
         assert result["review"] == result["protected"] == result["verified"] == 1
         result = worker.process(s, uuid4(), sid, None, products, lambda: None)
@@ -310,7 +323,21 @@ def test_store_api_and_read_only_fence(monkeypatch):
             )
             run.config_id = sync.id
             run.interface_key = contracts.SYNC
-            monkeypatch.setattr(client.Client, "scan", lambda self: [{"id": "a"}])
+            monkeypatch.setattr(
+                client.Client,
+                "scan",
+                lambda self: [
+                    dict(
+                        id="a",
+                        handle="abc",
+                        title="Test",
+                        tags=[],
+                        variants=[],
+                        status="ACTIVE",
+                        publishedOnPublication=True,
+                    )
+                ],
+            )
             monkeypatch.setattr(
                 client.Client, "mutate", lambda *a, **kw: pytest.fail("unexpected write")
             )
