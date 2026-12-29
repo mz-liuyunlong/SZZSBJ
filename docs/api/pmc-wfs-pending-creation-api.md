@@ -94,3 +94,11 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 ## 按箱规拆箱
 
 分箱请求主单和 additional_selections 各单可传 selected_lines 数组，每项含 line_id（本单装箱行 UUID）和 boxes（正整数）。行号不可重复，合计必须等于本单 selected_boxes。结构错误返回 422，行不属于本单或余量不足返回 409。按箱规行内可用箱序取箱，不跨行补足。省略数组沿用原顺序。
+
+## 已创建货件
+
+前缀为 `/api/pmc/wfs/pending-packing`。沿用 `page:pmc:wfs-pending-packing:view` 以及来源账号与店铺交集。无授权返回 403，不在范围返回 404。无数据库迁移。
+
+- GET `/rows` 旧页显式传 statuses=pending、submitting、failed。新页传 created_only=true 及 statuses=created、shipped，只查询成功票。可选 created_from、created_to（确认日期，台北时间含首尾）、shipment_type（normal/its）、destination、dispatch_filter（unlinked/linked/shipped）、label_filter（attention/ready/printed）。保留原 store_id、keyword、page 和 page_size（1 至 200）。统一响应 data 额外含 destinations 与 created_counts（all、unlinked、linked、shipped、attention，按非状态筛选统计）。items 含 shipment_type、shipment_boxes、shipment_units、group_count，未知数量为 null。旧票缺分仓件数仅在箱规一致且总量吻合时换算。原有订单和领星关联依据不变。
+- POST `/label-batch` 请求样例 `{"action":"print","items":[{"operation_id":"00000000-0000-4000-8000-000000000001","shipment_id":"EXAMPLE1"}]}`。action 为 download 或 print，另需 `action:pmc:wfs-pending-packing:` 加对应动作。限 1 至 200 个不重复的操作与货件组合，源文件合计最多 64 MiB，返回合并 PDF 二进制。缺失、越权或损坏整批失败。打印复用 label_printed 事件和打印次数，按操作 ID 顺序加锁，合并成功后一次提交。422 为请求不合法或过大，409 为文件无效。重试打印前先核对打印次数。
+- 导出本页在浏览器生成 Excel，仅对有 download 权限的用户显示，不追加读取。回滚时先回退前端再回退接口。历史打印审计保留。

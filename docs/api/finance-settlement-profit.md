@@ -82,3 +82,17 @@ GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选�
 店月汇总和重算沿用原权限与店铺范围。仅在账单日命中已批准的 WFS 规则且 profit_enabled 为真时检查开放账期。已覆盖且无费用的账期免审，有费用时须有当前版本的有效初审或终审。重算使用有效金额，将 wfs_snapshot 记入账期详情。无配置、范围外或已锁定月份沿用原口径。
 
 重算或联动重算不满足准入时返回 HTTP 409，错误码 WFS_APPROVAL_REQUIRED。查询时若审批失效或已存快照过期，返回 store_profit_pending=wfs_review_pending，period_pending 列出待处理账期，明细和合计留空。处理后重新计算。只读查询不会发起审批。正式月结写入方后续需在事务内调用 approved_periods(closing=True) 并核对发布快照。
+
+## 结算利润只读展示
+
+前端复用 stores、summary 和 reconcile。订单进度取 GET /api/finance/order-review/periods，WFS 取 GET /api/finance/wfs-fees/periods/reconciliation，后者 month 用 YYYY-MM。订单、WFS 分别需要对应页面查看权限。广告核对按 ADS、SEM 账单查看权限分开展示，取现有 reconcile.detail，沿用原接口权限边界。核对栏无写操作。展示小计、差额和占比不回写，不参与结算或审核。
+
+## 结算利润字段展示（只读）
+
+GET summary 的 split_fees、income_view、platform_view、hide_zero 均为可选布尔值，默认关闭。platform_view 启用收入和分类展示，income_view 启用分类展示。沿用原权限与店铺范围。列表请求不写快照、不重算、不改月结锁、审批或审计。原核算模块与重算入口保持不变。
+
+- 月视图读取原商品月表，单期读取 period_items_v1。settlement_profit_usd、settlement_profit_cny、cost_total_usd、cost_total_cny、fx_rate、fx_status 原样保留。美元利润合计保持原查询的空值语义。store_profit、store_columns 及未分配金额原样返回。无原商品行的参考费用不新增商品，unlisted 提示待核实。
+- 在当前请求内核对订单、账单及 WFS 明细，先按订单、再按账期商品对平原金额。冻结、资料不全或对不上时保留原列，新增明细返回 null，标为待核实。fee_parts 按列给出带符号的四位小数金额。tax_withheld_usd 分买家支付税费和平台扣税。佣金退款归退款。移除和退货处理费从其他 WFS 中拆出。隐藏全零行在分页之前处理，实际相抵的不同分项仍可查看。
+- sales_revenue_usd 仅展示销售额、促销折扣、买家运费、补贴及其他收入的已核实合计。运费补贴缺来源。公司分摊暂为零，net_profit_usd 和 net_profit_cny 分别取原利润。profit_margin 和 net_profit_margin 用原美元利润除以销售收益，零分母或无明细时为空。display_fx_rate 只换算展示项。原核算汇率与账单月汇率可能不同。
+- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本和样品费待核实。它们都不进入原利润。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
+- fee_parts.settlement_profit_usd 和 fee_parts.settlement_profit_cny 仅在原收支、广告和货本的分项合计能对平该币种原利润时提供，使用各自币种，无需二次换算。广告与货本按影响利润的符号展示。占比以分项绝对值之和为分母。

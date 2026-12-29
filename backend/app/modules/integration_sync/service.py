@@ -853,8 +853,16 @@ class IntegrationSyncService:
             and interface.request_kind == pmc_wfs_spec.request_kind
             and interface.handler_key == pmc_wfs_spec.handler_key
         )
+        is_campaign = False
+        if interface.provider == "lingxing" and interface.interface_key == "walmartCampaignSpList":
+            from app.modules.integration_sync.ad_campaign_job import matches
+
+            is_campaign = matches(interface, config.source_account_ref)
+            if not is_campaign or trigger is TriggerType.BACKFILL:
+                raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         if productlist_only and not (
-            is_productlist
+            is_campaign
+            or is_productlist
             or is_productinfo
             or is_pmc_purchase
             or is_pmc_domestic

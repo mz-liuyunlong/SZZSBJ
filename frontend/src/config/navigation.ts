@@ -298,6 +298,10 @@ export const navigation: NavigationGroup[] = [
       page('finance', 'settlement_reconciliation', '回款对账', '/finance/settlement-reconciliation', {
         status: 'building', readOnly: false, viewPermissionKey: 'page:finance:settlement-reconciliation:view',
       }),
+      page('finance', 'settlement_bills', '结算账单', '/finance/settlement-bills', {
+        status: 'testing', readOnly: true, viewPermissionKey: 'page:finance:settlement-bills:view',
+        help: { enabled: true, title: '结算账单使用说明', helpUrl: '/help/settlement-bills.html', openInNewTab: true },
+      }),
       // 2026-11-12 Rocky：WFS 费用明细（结算服务费 + 仓储费 + 入库运费，一张表一列费用类型），读写 /api/finance/wfs-fees。
       page('finance', 'wfs_fees', 'WFS 费用明细', '/finance/wfs-fees', {
         status: 'building', readOnly: false, viewPermissionKey: 'page:finance:wfs-fees:view',
@@ -374,6 +378,12 @@ export const navigation: NavigationGroup[] = [
         viewPermissionKey: 'page:pmc:wfs-pending-packing:view',
         sourceTables: ['ops_domestic_packing_orders', 'ops_domestic_packing_box_sets', 'ops_wfs_box_holds', 'ops_wfs_creation_operations', 'ops_wfs_creation_tickets'],
         help: { enabled: true, title: '待创建货件使用说明', helpUrl: '/help/pmc-wfs-pending-creation.html', openInNewTab: true },
+      }),
+      page('pmc', 'wfs_created_shipments', '已创建货件', '/pmc/wfs/created-shipments', {
+        sidebarSection: 'pmc-wfs', status: 'testing', source: 'new_postgres', migrationMode: 'native',
+        viewPermissionKey: 'page:pmc:wfs-pending-packing:view',
+        sourceTables: ['ops_wfs_creation_operations', 'ops_wfs_creation_tickets', 'ods_lingxing_wfs_shipments', 'ods_lingxing_shipping_lists', 'ods_lingxing_shipping_list_items', 'ods_lingxing_shipping_list_logistics'],
+        help: { enabled: true, title: '已创建货件使用说明', helpUrl: '/help/pmc-wfs-created-shipments.html', openInNewTab: true },
       }),
       // WFS 货件看板（PMC PR-4，2026-12-18）：权限点只登记不自动授权，管理员默认可见，其他人按角色勾。
       page('pmc', 'wfs_shipment_board', 'WFS 货件看板', '/pmc/wfs/shipments', {

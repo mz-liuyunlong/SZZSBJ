@@ -67,12 +67,13 @@ test("legacy domestic URL redirects and removed container tabs are discarded", a
   await expect(page.getByRole("heading", { name: "批次看板", exact: true })).toBeVisible();
 });
 
-test("待创建货件按领星发货状态筛选并展示运单", async ({ page }) => {
+test("已创建货件按领星发货状态筛选并展示运单", async ({ page }) => {
   await setup(page);
   const seen = "2026-12-05T03:00:00Z";
   await page.route("**/api/pmc/wfs/pending-packing/**", (route) => {
     const options = route.request().url().includes("/options");
     const data = options ? { stores: [], overdue_days: 3 } : {
+      created_counts: { all: 1, unlinked: 0, linked: 0, shipped: 1, attention: 0 }, destinations: [],
       counts: { pending: 0, failed: 0, created: 0, shipped: 1, submitting: 0, overdue: 0 }, total: 1,
       items: [{ key: "row1", kind: "shipment", status: "shipped", status_label: "已发货", pk: "PK1",
         order_id: "order1", shipment_id: "SYN001", shipping: { message: "领星已关联", last_seen_at: seen,
@@ -80,10 +81,14 @@ test("待创建货件按领星发货状态筛选并展示运单", async ({ page 
     };
     return route.fulfill({ json: { success: true, data, error: null, meta: { can_create: false, creation_enabled: false }, request_id: "synthetic" } });
   });
-  await page.goto("/#/pmc/wfs/pending-packing");
-  await expect(page.getByText("SP123", { exact: true })).toBeVisible();
-  await expect(page.getByText("运单 TRK1")).toBeVisible();
-  const filtered = page.waitForRequest((r) => new URL(r.url()).searchParams.get("statuses") === "shipped");
-  await page.getByRole("button", { name: /已发货/ }).click();
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await expect(page.getByRole("cell", { name: "SP123 TRK1", exact: true })).toBeVisible();
+  await expect(page.getByText("TRK1", { exact: true })).toBeVisible();
+  const filtered = page.waitForRequest((r) => {
+    const url = new URL(r.url());
+    return url.pathname.endsWith("/pending-packing/rows") && url.searchParams.get("created_only") === "true"
+      && url.searchParams.get("dispatch_filter") === "shipped";
+  });
+  await page.locator(".wfs-created__cards").getByText("已发货", { exact: true }).click();
   await filtered;
 });
