@@ -1,6 +1,6 @@
 import WooPriceEditCell from "./WooPriceEditCell";
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Card, Empty, Typography } from "antd";
+import { Alert, Button, Card, Empty, Segmented, Typography } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
@@ -12,7 +12,7 @@ import ReportFacetSelect, { type ReportFilterOption, type ReportFacetSelectValue
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
 import type { WooProductRow } from "./wooCommerceProductTypes";
-import { fetchWooProducts, type WooCatalog } from "./wooCommerceProductsApi";
+import { fetchShopifyProducts, fetchWooProducts, type WooCatalog } from "./wooCommerceProductsApi";
 import { BackendRequestError } from "@/api/backendApi";
 import { WooDescriptionCell, WooStockCell, WooCreatedAtCell } from "./WooProductFieldCells";
 import WooCommercePublishRulesPreview from "./WooCommercePublishRulesPreview";
@@ -65,7 +65,14 @@ const statuses = [{ value: "all", label: "全部商品" }, { value: "publish", l
 const statusLabel = (status: string) => status === "missing" ? "独立站未返回" : statuses.find(item => item.value === status)?.label ?? status;
 
 
-export default function WooCommerceProductManagementPage({ page, canManage, permissions = [] }: { page: NavigationPage; canManage: boolean; permissions?: readonly string[] }) {
+type Props = { page: NavigationPage; canManage: boolean; permissions?: readonly string[] };
+export default function WooCommerceProductManagementPage(props: Props) {
+  const [platform, setPlatform] = useState("WooCommerce");
+  return <ProductTable key={platform} {...props} platform={platform} onPlatform={setPlatform} />;
+}
+
+function ProductTable({ page, canManage, permissions = [], platform, onPlatform }: Props & {platform: string; onPlatform: (value: string) => void}) {
+  const shopify = platform === "Shopify";
   const may = (action: string) => canManage || permissions.includes("action:products:woocommerce-product-management:" + action);
   const [catalog, setCatalog] = useState<WooCatalog>({items: [], total: 0, summary: {}, stores: [], brands: []});
   const [rulesPreviewOpen, setRulesPreviewOpen] = useState(false);
@@ -95,7 +102,8 @@ export default function WooCommerceProductManagementPage({ page, canManage, perm
   const error = loading ? "" : settledRequest?.error ?? "";
   useEffect(() => {
     const controller = new AbortController();
-    void fetchWooProducts(request.query, controller.signal).then(data => {
+    const fetchProducts = shopify ? fetchShopifyProducts : fetchWooProducts;
+    void fetchProducts(request.query, controller.signal).then(data => {
       if (!controller.signal.aborted) {
         setCatalog(data);
         setSettledRequest({ query: request.query, error: "" });
@@ -108,7 +116,7 @@ export default function WooCommerceProductManagementPage({ page, canManage, perm
       }
     });
     return () => controller.abort();
-  }, [request]);
+  }, [request, shopify]);
   const {items:rows, brands} = catalog;
   const applyFacet = (setter: (values: string[]) => void, value: ReportFacetSelectValue) => {
     setter(Array.isArray(value) ? value : typeof value === "string" ? [value] : []);
@@ -126,7 +134,7 @@ export default function WooCommerceProductManagementPage({ page, canManage, perm
     { title: "独立站库存", key: "stock", width: 110, sorter: true, sortOrder: sortKey === "stock" ? sortOrder : null, render: (_, row) => <WooStockCell row={row} /> },
     { title: "独立站图片数量", key: "images", width: 130, align: "center", sorter: true, sortOrder: sortKey === "images" ? sortOrder : null, render: (_, row) => <Text type={row.images === 0 ? "danger" : undefined}>{row.images} 张</Text> },
     { title: "独立站描述", key: "description", width: 150, render: (_, row) => <WooDescriptionCell row={row} /> },
-    { title: "独立站售价", key: "price", width: 176, align: "right", sorter: true, sortOrder: sortKey === "price" ? sortOrder : null, render: (_, row) => <WooPriceEditCell key={`${row.storeId}:${row.id}:${row.lastSyncedAt}:${row.price}`} row={row} onSaved={() => setReload(n => n + 1)} /> },
+    { title: "独立站售价", key: "price", width: 176, align: "right", sorter: true, sortOrder: sortKey === "price" ? sortOrder : null, render: (_, row) => <WooPriceEditCell key={`${row.storeId}:${row.id}:${row.variantId ?? ""}:${row.lastSyncedAt}:${row.price}`} row={row} onSaved={() => setReload(n => n + 1)} /> },
     { title: "Walmart店铺 / 商品ID", key: "sources", width: 210, render: (_, row) => row.sources.length ? <WooLinkedCells sources={row.sources} field="source" /> : <WooLinkReasonCell reason={row.linkReason} /> },
     { title: "Listing MSKU", key: "listingMsku", width: 180, render: (_, row) => <WooLinkedCells sources={row.sources} field="msku" /> },
     { title: "Listing品牌", key: "listingBrand", width: 130, render: (_, row) => <WooLinkedCells sources={row.sources} field="brand" /> },
@@ -136,22 +144,26 @@ export default function WooCommerceProductManagementPage({ page, canManage, perm
     { title: "发布状态", key: "status", width: 100, sorter: true, sortOrder: sortKey === "status" ? sortOrder : null, render: (_, row) => <span title={`最近同步: ${row.lastSyncedAt}`} className={`woo-products__status ${row.status === "publish" ? "woo-products__status--published" : ""}`}><i aria-hidden="true" />{statusLabel(row.status)}</span> },
   ];
   const reset = () => { setKeyword(""); setSearchDraft(""); setSearchType("all"); setAppliedSearchType("all"); setBrand([]); setLinkStatus("all"); setStatus("all"); setSortKey("createdAt"); setSortOrder("descend"); setCurrent(1); };
-  const summary = statuses.map(item => ({ ...item, count: catalog.summary[item.value] ?? 0 }));
+  const visibleColumns = shopify
+    ? columns.filter(column => ["name", "sku", "store", "brand", "price", "status"].includes(String(column.key)))
+        .map(column => column.key === "brand" ? {...column, sorter: false} : column)
+    : columns;
+  const summary = statuses.filter(item => !shopify || !["pending","private"].includes(item.value)).map(item => ({ ...item, count: catalog.summary[item.value] ?? 0 }));
   return <PageShell page={page}>
     <Card size="small" className="woo-products">
-      <div className="woo-products__heading"><h1>独立站产品</h1><div><Button loading={loading} onClick={() => setReload(n => n + 1)}>刷新数据</Button> {may("publish-records") && <Button onClick={() => setRecordsOpen(true)}>刊登记录</Button>} {may("rules-view") && <Button onClick={() => setRulesPreviewOpen(true)}>自动刊登规则</Button>}</div></div>
+      <div className="woo-products__heading"><h1>独立站产品</h1><Segmented aria-label="独立站平台" options={["WooCommerce", "Shopify"]} value={platform} onChange={onPlatform} /><div><Button loading={loading} onClick={() => setReload(n => n + 1)}>刷新数据</Button> {!shopify && may("publish-records") && <Button onClick={() => setRecordsOpen(true)}>刊登记录</Button>} {!shopify && may("rules-view") && <Button onClick={() => setRulesPreviewOpen(true)}>自动刊登规则</Button>}</div></div>
       {error && <Alert type="error" showIcon message={`商品读取失败：${error}`} />}
       <div className="woo-products__summary" aria-label="发布状态筛选">
         {summary.map(item => <Button key={item.value} type="text" className={`woo-products__metric ${status === item.value ? "woo-products__metric--active" : ""}`} aria-pressed={status === item.value} onClick={() => { setStatus(item.value); setCurrent(1); }}><span>{item.label}</span><strong>{item.count}</strong></Button>)}
       </div>
-      <div className="woo-products__toolbar" role="search" aria-label="WooCommerce 商品筛选">
-        {facet("品牌", brand, [...brands.map(value => ({ value, label: value })), { value: "missing", label: "品牌未填写" }], setBrand)}
-        <ReportFacetSelect ariaLabel="商品ID关联状态" placeholder="商品ID关联状态" value={linkStatus === "all" ? undefined : linkStatus} options={[{ value: "linked", label: "已关联" }, { value: "unlinked", label: "未关联" }]} showSearch={false} onChange={next => { setLinkStatus(next === "linked" || next === "unlinked" ? next : "all"); setCurrent(1); }} />
+      <div className="woo-products__toolbar" role="search" aria-label={platform + " 商品筛选"}>
+        {!shopify && facet("品牌", brand, [...brands.map(value => ({ value, label: value })), { value: "missing", label: "品牌未填写" }], setBrand)}
+        {!shopify && <ReportFacetSelect ariaLabel="商品ID关联状态" placeholder="商品ID关联状态" value={linkStatus === "all" ? undefined : linkStatus} options={[{ value: "linked", label: "已关联" }, { value: "unlinked", label: "未关联" }]} showSearch={false} onChange={next => { setLinkStatus(next === "linked" || next === "unlinked" ? next : "all"); setCurrent(1); }} />}
         <ConnectedSearch typeAriaLabel="搜索类型" typeOptions={[{value:"all",label:"全部"},{value:"name",label:"名称"},{value:"sku",label:"SKU"},{value:"id",label:"商品ID"}]} typeValue={searchType} inputAriaLabel="搜索商品" inputPlaceholder="名称 / SKU / 商品ID" inputValue={searchDraft} onTypeChange={setSearchType} onInputChange={setSearchDraft} onSearch={() => { setKeyword(searchDraft.trim()); setAppliedSearchType(searchType); setCurrent(1); }} />
         <ResetButton onClick={reset} />
       </div>
-      <ReportTableShell label="WooCommerce 商品列表" className="woo-products__table-shell">
-        <ProTable<WooProductRow> rowKey={row => `${row.storeId}:${row.id}`} loading={loading} columns={columns} dataSource={rows} onChange={(_, __, sorter) => { const value = Array.isArray(sorter) ? sorter[0] : sorter; const key = String(value?.columnKey ?? "createdAt"); const order = value?.order === "ascend" ? "ascend" : "descend"; if (key !== sortKey || order !== sortOrder) { setSortKey(key); setSortOrder(order); setCurrent(1); } }} search={false} options={false} tableAlertRender={false} toolBarRender={false} bordered size="small" tableLayout="fixed" scroll={{ x: Math.max(2422, columns.reduce((total, column) => total + (typeof column.width === "number" ? column.width : 320), 0)), y: "100%" }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? "商品读取失败" : "没有符合条件的商品"} /> }} pagination={{ current, pageSize, total: catalog.total, showSizeChanger: true, showQuickJumper: true, pageSizeOptions: REPORT_TABLE_PAGE_SIZE_OPTIONS.map(String), showTotal: total => `共 ${total.toLocaleString()} 条数据`, onChange: (next, size) => { setCurrent(size === pageSize ? next : 1); setPageSize(size); } }} />
+      <ReportTableShell label={platform + " 商品列表"} className="woo-products__table-shell">
+        <ProTable<WooProductRow> rowKey={row => `${row.storeId}:${row.id}:${row.variantId ?? ""}`} loading={loading} columns={visibleColumns} dataSource={rows} onChange={(_, __, sorter) => { const value = Array.isArray(sorter) ? sorter[0] : sorter; const key = String(value?.columnKey ?? "createdAt"); const order = value?.order === "ascend" ? "ascend" : "descend"; if (key !== sortKey || order !== sortOrder) { setSortKey(key); setSortOrder(order); setCurrent(1); } }} search={false} options={false} tableAlertRender={false} toolBarRender={false} bordered size="small" tableLayout="fixed" scroll={{ x: shopify ? 1100 : Math.max(2422, columns.reduce((total, column) => total + (typeof column.width === "number" ? column.width : 320), 0)), y: "100%" }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? "商品读取失败" : shopify ? "暂无匹配的变体，请检查筛选或在任务中心同步 Shopify 商品" : "没有符合条件的商品"} /> }} pagination={{ current, pageSize, total: catalog.total, showSizeChanger: true, showQuickJumper: true, pageSizeOptions: REPORT_TABLE_PAGE_SIZE_OPTIONS.map(String), showTotal: total => `共 ${total.toLocaleString()} 条数据`, onChange: (next, size) => { setCurrent(size === pageSize ? next : 1); setPageSize(size); } }} />
       </ReportTableShell>
     </Card>
     <WooPublishRecordsDrawer open={may("publish-records") && recordsOpen} onClose={() => setRecordsOpen(false)} />

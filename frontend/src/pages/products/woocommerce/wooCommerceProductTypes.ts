@@ -1,5 +1,7 @@
 /** Read model: product IDs are strings, not globally unique across stores. */
 export interface WooProductRow {
+  platform?: "shopify";
+  variantId?: string;
   id: string;
   storeId: string;
   store: string;

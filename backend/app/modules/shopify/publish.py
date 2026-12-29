@@ -200,4 +200,4 @@ def publish(client, plan, sku, watch, previous, save):
         p["status"] == "ACTIVE" and p["publishedOnPublication"] and priced(p) and ready(p),
         "PUBLISH_REVIEW",
     )
-    save("VERIFIED", marker, gid)
+    save("VERIFIED", marker, gid, snapshot={**p, "variants": p["variants"]["nodes"]})

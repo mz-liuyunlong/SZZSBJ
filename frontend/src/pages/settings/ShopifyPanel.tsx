@@ -47,7 +47,7 @@ export default function ShopifyPanel({ stores }: {stores: WooCommerceStore[]}) {
   }, []);
   const schedule = (key: string) => settings?.schedules[key] ? "定时已开启" : "定时已关闭";
   return (
-    <Card title="LYLHZRMDGC · 双平台配置" extra={<Button loading={busy} onClick={() => void run()}>刷新状态</Button>}>
+    <Card title="LYLHZRMDGC · Shopify 与 WooCommerce 配置" extra={<Button loading={busy} onClick={() => void run()}>刷新状态</Button>}>
       <Space direction="vertical" size="middle" style={{width: "100%"}}>
         {error && <Alert type="error" showIcon message={error} />}
         {settings && <>

@@ -3,9 +3,10 @@
 [需求](shopify-brand-initial.md) · [数据源决策](../docs/data-sources/decisions/shopify-brand-publish-decision.md) READY_FOR_PRP
 
 ## 目标和边界
-同一个 LYLHZRMDGC 品牌有两个发布目标。保持另外 7 个 Woo 站和既有接口。#581 尚未合并，不能假设隔离逻辑已进入 main。先协调合入顺序，在隔离代码上增加显式品牌绑定，避免旧域名再次被加入 Woo 固定白名单。默认不自动开启任何新目标。
+同一个 LYLHZRMDGC 品牌有两个发布目标。保持另外 7 个 Woo 站和既有接口。#581 已合并，在隔离代码上增加显式品牌绑定，避免旧域名再次被加入 Woo 固定白名单。默认不自动开启任何新目标。
 
 ## 前端及权限
+负责人确认在独立站产品原表格切换平台，复用售价单元格手动改价。GET /api/shopify/products 按授权店铺分页展示变体，PUT /api/shopify/products/{store_id}/{product_id}/variants/{variant_id}/price 复用查看和改价权限，限制 Shopify 数据范围。仅在线商品可改，写前核对身份和原价，写后回读并审计。自动任务不得覆盖已上架商品的售价。
 设置 → 系统配置 → 集成配置（settings_system_config / integrations）沿用现有页面，按平台分别列出品牌、连接地址、状态、上次测试和调度。Woo 沿用现有 Consumer Key/Secret，允许为 LYLHZRMDGC 单独指定真实 Woo HTTPS 地址。Shopify 分开填写 myshopify.com 域名、Client ID 和密钥，验证后显示前台域名和 Online Store 渠道。保存、测试、启停各自独立。变更身份或密钥即失效，须重测。沿用现有页面权限及 require_super_admin，服务端检查，密钥留空保留且不可回显。确认启用时展示目标和价格。展示加载、空态、错误、分页及重试。更新原帮助和 API 文档。
 
 ## 接口及模型

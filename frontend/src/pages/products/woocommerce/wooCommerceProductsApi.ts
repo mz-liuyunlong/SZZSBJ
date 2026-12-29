@@ -49,3 +49,20 @@ export async function fetchWooPublishRecords(page: number, pageSize: number, sig
     `${base}/publish-records?${params.toString()}`, { signal },
   )).data;
 }
+
+const shopifyBase = "/api/shopify/products";
+export async function fetchShopifyProducts(query: URLSearchParams, signal?: AbortSignal) {
+  const data = (await backendRequest<WooCatalog>(shopifyBase + "?" + query.toString(), { signal })).data;
+  // Fail closed if a partial response lacks the variant identity. Never route to Woo.
+  return { ...data, items: data.items.map(row => ({
+    ...row, platform: "shopify" as const, canEditPrice: Boolean(row.variantId && row.canEditPrice),
+  })) };
+}
+
+export async function updateShopifyPrice(row: WooProductRow, price: string, expectedPrice: string) {
+  if (row.platform !== "shopify" || !row.variantId) throw new Error("Missing Shopify variant");
+  const path = [row.storeId, row.id, "variants", row.variantId, "price"].map(encodeURIComponent).join("/");
+  return (await backendRequest<{price: string}>(shopifyBase + "/" + path, {
+    method: "PUT", body: JSON.stringify({price, expected_price: expectedPrice, currency: row.currency}),
+  })).data;
+}

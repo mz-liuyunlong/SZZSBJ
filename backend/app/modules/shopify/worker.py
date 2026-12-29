@@ -101,7 +101,9 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
             counts["resume" if owned else reason] += 1
             continue
 
-        def save(state, marker=None, gid=None, *, item=item, sku=sku, price=plan.retail):
+        def save(
+            state, marker=None, gid=None, *, snapshot=None, item=item, sku=sku, price=plan.retail
+        ):
             guard()
             updates = dict(state=state, run_id=run_id, updated_at=datetime.now(UTC))
             if marker:
@@ -110,6 +112,17 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
             session.execute(
                 stmt.on_conflict_do_update(index_elements=["store_id", "item_id"], set_=updates)
             )
+            if snapshot:
+                stamp = session.scalar(sa.select(stores.c.synced_at).filter_by(id=sid))
+                stmt = insert(catalog).values(
+                    store_id=sid, gid=snapshot["id"], snapshot=snapshot, seen_at=stamp
+                )
+                session.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["store_id", "gid"],
+                        set_=dict(snapshot=stmt.excluded.snapshot, seen_at=stamp),
+                    )
+                )
             session.commit()
 
         try:

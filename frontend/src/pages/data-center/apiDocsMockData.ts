@@ -129,6 +129,8 @@ export const apiDocModules: ApiDocModule[] = [
         ["GET", "/api/integrations/walmart-scf/wfs-inventory", "专用库存读取", "page:data-center:task-center:view + action:data-center:task-center:scf-read"],
         ["POST", "/api/warehouse/wfs-fee-cases/sync-legacy-preview", "历史案件预览", "page:warehouse:wfs-fee-alert:view + action:warehouse:wfs-fee-alert:legacy-preview"],
         ["POST", "/api/warehouse/wfs-fee-cases/sync-legacy-execute", "历史案件同步", "page:warehouse:wfs-fee-alert:view + action:warehouse:wfs-fee-alert:legacy-execute"],
+        ["GET", "/api/shopify/products", "独立站商品表格查看 Shopify 变体", "独立站查看及店铺范围"],
+        ["PUT", "/api/shopify/products/{store_id}/{product_id}/variants/{variant_id}/price", "手动修改 Shopify 单个变体售价", "独立站查看、店铺范围及改价权限"],
         ["GET", "/api/system-config/shopify/stores", "查看 Shopify 对账和双平台配置", "超级管理员"],
         ["POST", "/api/system-config/shopify/stores", "新增 Shopify 店铺", "超级管理员"],
         ["PUT", "/api/system-config/shopify/stores/{store_id}", "修改 Shopify 连接", "超级管理员"],

@@ -31,3 +31,35 @@ test("Shopify starts disabled and requires a successful identity check", async (
   await expect(page.getByText("store.example")).toBeVisible();
   expect(calls.some(call => call.startsWith("PUT"))).toBe(false);
 });
+
+test("independent site table edits only the selected Shopify variant", async ({page}) => {
+  const writes: string[] = [];
+  let price = "25.00";
+  await page.route("/api/**", async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const shopify = path === "/api/shopify/products";
+    if (req.method() === "PUT") {
+      writes.push(path);
+      expect(req.postDataJSON()).toEqual({price:"31", expected_price:"25.00", currency:"USD"});
+      price = "31.00";
+      await route.fulfill({json:{success:true,data:{price},error:null,meta:null,request_id:"local"}});
+      return;
+    }
+    const row = {storeId:"s",id:"123",store:"demo",name:"Pan",sku:"SKU1",status:"publish",price,currency:"USD",canEditPrice:true,brands:["LYL"],variantId:"98765432101234567"};
+    const items = shopify ? [row,{...row,variantId:"2",price:"12.00",canEditPrice:false,sku:"SKU2"}] : [];
+    const data = {items,total:items.length,summary:{},stores:[],brands:[]};
+    await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"local"}});
+  });
+  await page.goto("/e2e/shopify-products.html");
+  await page.getByText("Shopify",{exact:true}).click();
+  await expect(page.getByText("USD 12.00").first()).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.getByRole("button",{name:"修改价格",exact:true}).click();
+  await page.getByLabel("新独立站售价").fill("31");
+  await page.getByRole("button",{name:"保存价格"}).click();
+  await expect(page.getByText("USD 31.00").first()).toBeVisible();
+  expect(writes).toEqual(["/api/shopify/products/s/123/variants/98765432101234567/price"]);
+  await page.getByText("WooCommerce",{exact:true}).click();
+  await expect(page.getByText("USD 31.00")).toHaveCount(0);
+});
