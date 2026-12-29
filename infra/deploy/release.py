@@ -13,6 +13,8 @@ import release_ci as ci
 from release_host import HERE, SERVICES, Host, checksum, command, trusted
 from release_tier import git, plan, require
 
+STATE_ROOT = Path("/var/lib/release-control")
+
 
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
@@ -88,7 +90,9 @@ def prepare(host, scope):
         require(manifest["scope"] == scope, "stale manifest")
         validate(host, manifest)
         return manifest
+    progress = host.folder / "preparation.json"
     number = ci.run_id(t)
+    save(progress, {"phase": "building", "run": number})
     result = {"scope": scope, "started": time.time(), "site": host.site_id()}
     if scope["tier"] != "frontend":
         result["baseline"] = host.baseline(scope)
@@ -121,7 +125,11 @@ def prepare(host, scope):
         result["preview"] = host.policy("preview", scope["backend"])
         result["backup"] = scope["extra_db_backup"]
     result["build_seconds"] = round(time.monotonic() - started, 2)
+    save(
+        progress, {"phase": "checking-ci", "run": number, "image": result.get("image")}
+    )
     result["ci"] = ci.evidence(number, t, wait=True)
+    save(progress, {"phase": "staging-static", "run": number})
     result["static"] = ci.artifact(number, t, host.dist)
     if scope["tier"] != "frontend":
         # Preserve immutable URLs from open tabs in the new site, never in the original CI package.
@@ -225,7 +233,7 @@ def main():
         subprocess.run(
             [
                 "systemd-run",
-                "--wait",
+                *([] if args.action == "prepare" else ["--wait"]),
                 "--collect",
                 "--unit=release-" + t,
                 "--working-directory=" + os.getcwd(),
@@ -240,13 +248,14 @@ def main():
             check=True,
         )
         return
-    folder = Path("/var/lib/release-control") / t
+    folder = STATE_ROOT / t
     if args.action == "status":
         print(
             json.dumps(
                 {
                     name: json.loads((folder / name).read_bytes())
                     for name in (
+                        "preparation.json",
                         "manifest.json",
                         "state.json",
                         "report.json",
@@ -258,6 +267,10 @@ def main():
             )
         )
         return
+    if args.action == "deploy":
+        require(
+            (folder / "manifest.json").is_file(), "not prepared; check release-status"
+        )
     if args.action in ("plan", "prepare", "deploy"):
         scope = inspect_plan(t)
         print(json.dumps(scope, indent=2), flush=True)
@@ -276,11 +289,27 @@ def main():
         require((folder / "manifest.json").is_file(), "no release record")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with exclusive(folder / "operation.lock"):
-        if args.action in ("prepare", "deploy"):
-            m = prepare(host, scope)
-            print("Manifest SHA256", checksum(encoded(m)), flush=True)
-            if args.action == "prepare":
-                return
+        if args.action == "prepare":
+            progress = folder / "preparation.json"
+            try:
+                save(progress, {"phase": "starting"})
+                m = prepare(host, scope)
+            except Exception as exc:
+                save(progress, {"phase": "failed", "type": type(exc).__name__})
+                raise
+            sha = checksum(encoded(m))
+            save(progress, {"phase": "ready", "manifest_sha256": sha})
+            print("Manifest SHA256", sha, flush=True)
+            return
+        m = json.loads((folder / "manifest.json").read_bytes())
+        if args.action == "deploy":
+            progress = json.loads((folder / "preparation.json").read_bytes())
+            require(
+                progress["phase"] == "ready"
+                and progress["manifest_sha256"] == checksum(encoded(m)),
+                "preparation incomplete or changed",
+            )
+            require(m["scope"] == scope, "stale manifest")
             if not (Path("/etc/release-control/approvals") / (t + ".json")).is_file():
                 print(
                     "Prepared only. Missing owner approval bound to manifest"
@@ -291,8 +320,6 @@ def main():
                     )
                 )
                 raise SystemExit(2)
-        else:
-            m = json.loads((folder / "manifest.json").read_bytes())
         from release_switch import operate
 
         try:

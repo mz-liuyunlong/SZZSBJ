@@ -195,9 +195,14 @@ class Switch:
         h = self.host
         self.mark("draining")
         h.compose("stop", BEAT, timeout=350)
-        h.site("pause")
-        self.mark("paused", paused=time.time())
+        started = time.monotonic()
         drain(h)
+        current(h.target)
+        elapsed = round(time.monotonic() - started, 2)
+        h.site("pause")
+        self.mark("paused", paused=time.time(), online_drain_seconds=elapsed)
+        # Close the race with submissions accepted while the API was still live.
+        require(h.site("idle", timeout=45) == "IDLE", "queue changed during pause")
         h.site("freeze-check")
         self.mark("stopping")
 
@@ -433,6 +438,7 @@ def operate(host, m, action):
             "approval_wait_seconds": round(
                 max(0, ready - m.get("prepared_at", ready)), 2
             ),
+            "online_drain_seconds": s.get("online_drain_seconds", 0),
             "stop_seconds": s.get("stop_seconds", {}),
             "api_pause_seconds": round(s.get("opened", 0) - s.get("paused", 0), 2),
             "total_seconds": round(time.time() - m["started"], 2),

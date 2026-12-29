@@ -105,6 +105,7 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(self.events.count("migration"), 1)
         ordered = [
             "stop-beat",
+            "idle",
             "pause",
             "idle",
             "owner-stop",
@@ -134,6 +135,23 @@ class TestSwitch(unittest.TestCase):
         ):
             self.s.run()
         self.assertEqual(self.s.state["phase"], "restored")
+        self.assertNotIn("migration", self.events)
+        self.h.policy.assert_not_called()
+        self.assertNotIn("pause", self.events)
+
+    def test_new_work_during_pause_aborts_before_stop(self):
+        original = self.h.site.side_effect
+
+        def busy(name, *args, **kwargs):
+            if name == "idle" and "pause" in self.events:
+                return "BUSY"
+            return original(name, *args, **kwargs)
+
+        self.h.site.side_effect = busy
+        with self.assertRaisesRegex(ValueError, "queue changed"):
+            self.s.run()
+        self.assertIn("restore", self.events)
+        self.assertNotIn("owner-stop", self.events)
         self.assertNotIn("migration", self.events)
         self.h.policy.assert_not_called()
 
