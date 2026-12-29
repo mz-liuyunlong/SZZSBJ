@@ -207,7 +207,10 @@ def test_reporting_jobs_use_distinct_store_limits():
         req = REG.prepare(
             "report_request_create", params={"reportType": report, "reportVersion": "v1"}, body={}
         )
-        return selected_rules_for_request(req)
+        return [
+            {k: r[k] for k in ("group", "limit", "window_ms")}
+            for r in selected_rules_for_request(req)
+        ]
 
     assert rules("ITEM") == rules("INVENTORY")
     groups = [rules(r) for r in ("ITEM", "SEM_PERFORMANCE", "SETTLEMENT", "WFS_STORAGE_FEE")]

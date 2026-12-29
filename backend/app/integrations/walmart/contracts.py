@@ -73,6 +73,9 @@ class Operation:
     family: str = ""
     permission: str | None = None
     wire: Mapping[str, Any] | None = None
+    # Packaged routes carry their main-project limits in the signed policy.
+    # Extended routes already have wire.rate_rules, never both.
+    rate_rules: list[dict[str, Any]] | None = None
 
     @property
     def is_write(self) -> bool:
@@ -149,6 +152,9 @@ def contract_dict(operation: Operation, *, registry_version: str = "") -> dict[s
         "permission": operation.permission,
         "registry_version": registry_version,
     }
+    if operation.rate_rules is not None:
+        _expect(operation.wire is None)
+        result["rate_rules"] = operation.rate_rules
     if operation.wire is not None:
         result["wire"] = operation.wire
     return result
@@ -180,7 +186,12 @@ def operation_from_contract(contract: Any) -> Operation:
         "permission",
         "registry_version",
     }
-    _expect(set(contract) == allowed or set(contract) == allowed | {"wire"})
+    _expect(set(contract) in (allowed, allowed | {"wire"}, allowed | {"rate_rules"}))
+    if "rate_rules" in contract:
+        try:
+            public_wire.validate_rate_rules(contract["rate_rules"])
+        except public_wire.WireRejected as error:
+            raise ContractError(str(error)) from None
     wire = contract.get("wire")
     if "wire" in contract:
         try:
@@ -268,6 +279,7 @@ def operation_from_contract(contract: Any) -> Operation:
         family=contract["family"],
         permission=permission,
         wire=wire,
+        rate_rules=contract.get("rate_rules"),
     )
 
 

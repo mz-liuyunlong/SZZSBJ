@@ -12,6 +12,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ from app.integrations.walmart.contracts import (
 )
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS as PROTECTED_WRITE_KEYS
 from app.integrations.walmart.pagination import PageContract, collect_read_pages
+from app.integrations.walmart.provider_rate_catalog import RATE_PROFILES
 from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS as SEM_WRITE_KEYS
 from app.integrations.walmart.sem_catalog import SEM_WRITE_PERMISSION as SEM_WRITE_PERMISSION
 from app.integrations.walmart.source_catalog_data import load_source_catalog
@@ -85,6 +87,13 @@ def reviewed_registry() -> ContractRegistry:
                 family=family,
                 permission=_WRITE_PERMISSIONS.get(key, default_permission),
             )
+    for key, op in operations.items():
+        if op.wire is not None:
+            continue
+        profile = RATE_PROFILES.get(key)
+        if not profile or profile[:2] != (op.method, op.path) or not profile[2]:
+            raise WalmartIntegrationError("WALMART_RATE_RULE_REQUIRED")
+        operations[key] = replace(op, rate_rules=[dict(rule) for rule in profile[2]])
     # Independently reviewed main-side extensions do not enter the SCF bundle.
     from app.integrations.walmart.public_catalog import reviewed_public_operations
 

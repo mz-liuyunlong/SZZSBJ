@@ -1284,6 +1284,7 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
         **_persistent(tmp_path),
     )
     assert gateway._protected_non_get
+    assert gateway._shared_rates
     assert seen["function_qualifier"] == "protected-shared"
     assert seen["bridge_version"] == 3
     assert seen["result_limit"] == 6 * 1024 * 1024
@@ -1618,3 +1619,45 @@ def test_signed_report_rejection_requires_consistent_envelope(world, monkeypatch
         )
         assert records[-1].outcome == "provider_error"
     assert len(transport.calls) == 1
+
+
+def test_protected_admission_is_scoped_for_calls_and_every_page(world):
+    legacy, transport, records = world
+    seen = []
+
+    class Quota:
+        def eval(self, script, count, key, *args):
+            assert key.startswith("{walmart-provider-rate}:")
+            seen.append(key)
+            return int(seen.count(key) == 1)
+
+    gateway = WalmartGateway(
+        legacy._client,
+        protected_non_get=True,
+        shared_rates=True,
+        budget=SharedRequestBudget(Quota(), limit=1, window_ms=60000),
+        audit=records.append,
+    )
+    actor = _user("action:walmart:wfs:read")
+    for store in (STORE, OTHER):
+        assert gateway.call(store, "wfs_inventory", actor=actor, params={"limit": 1}).ok
+    with pytest.raises(GatewayError, match="WALMART_RATE_EXHAUSTED"):
+        gateway.call(STORE, "wfs_inventory", actor=actor, params={"limit": 2})
+    transport.push(
+        STORE,
+        "/v3/fulfillment/inbound-shipment-items",
+        200,
+        {"payload": {"items": [{"n": 1}]}, "headers": {"totalCount": 2}},
+    )
+    contract = PageContract(
+        operation="inbound_shipment_items",
+        items_path=("payload", "items"),
+        mode="offset",
+        total_path=("headers", "totalCount"),
+    )
+    with pytest.raises(GatewayError, match="WALMART_RATE_EXHAUSTED"):
+        gateway.pages(
+            STORE, actor=actor, contract=contract, params={"shipmentId": "SHP1"}, page_size=1
+        )
+    assert len(seen) == 5 and seen[0] == seen[2] and seen[3] == seen[4] and len(set(seen)) == 3
+    assert len(transport.calls) == 3

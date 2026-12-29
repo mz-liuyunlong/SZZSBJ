@@ -14,6 +14,8 @@ from app.integrations.walmart.cloud_safety import (
 )
 from app.integrations.walmart.contracts import ContractError
 
+RATES = [{"group": "ci", "limit": 2, "window_ms": 60000}]
+
 
 class FakeControl:
     def __init__(self, result: Any) -> None:
@@ -120,7 +122,9 @@ def test_invalid_approval_digest_is_denied_without_redis(digest: str) -> None:
 def test_shared_contract_scope_invalid(scope: str) -> None:
     client = FakeControl(1)
     with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
-        CloudSafetyGate(client).admit("synthetic-request", key_id="test", contract_scope=scope)
+        CloudSafetyGate(client).admit(
+            "synthetic-request", key_id="test", rate_rules=RATES, contract_scope=scope
+        )
     assert not client.calls
 
 
@@ -129,16 +133,37 @@ def test_shared_contract_admission_binds_scope_without_changing_approval(approva
     scope = "contract:HK2614:" + "a" * 64
     client = FakeControl(1)
     CloudSafetyGate(client).admit(
-        "synthetic-request", key_id="test", approval_digest=approval, contract_scope=scope
+        "synthetic-request",
+        key_id="test",
+        approval_digest=approval,
+        rate_rules=RATES,
+        contract_scope=scope,
     )
     args = client.calls[0]
     assert args[1] == (3 if approval is None else 4)
-    assert args[-2:] == (approval or "", scope)
+    assert args[-3:-1] == (approval or "", scope)
+    assert args[3] == "{walmart-cloud-safety}:rates:v1:HK2614"
+    assert args[-1] == '[["ci",2,60000]]'
 
 
 def test_shared_contract_denial_is_fail_closed() -> None:
     client = FakeControl(5)
     with pytest.raises(ContractError, match="WALMART_CLOUD_CONTRACT_DENIED"):
         CloudSafetyGate(client).admit(
-            "synthetic-request", key_id="test", contract_scope="contract:HK2614:" + "a" * 64
+            "synthetic-request",
+            key_id="test",
+            rate_rules=RATES,
+            contract_scope="contract:HK2614:" + "a" * 64,
         )
+
+
+@pytest.mark.parametrize(
+    "rules", [None, [], RATES * 2, [{**RATES[0], "limit": 0}], [{**RATES[0], "window_ms": True}]]
+)
+def test_shared_scope_without_valid_quota_cannot_use_legacy_interval(rules):
+    client = FakeControl(1)
+    with pytest.raises(ContractError, match="WALMART_CLOUD_CONTROL_UNAVAILABLE"):
+        CloudSafetyGate(client).admit(
+            "test", key_id="test", contract_scope="contract:HK0001:" + "a" * 64, rate_rules=rules
+        )
+    assert not client.calls

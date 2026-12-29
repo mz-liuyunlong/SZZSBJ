@@ -23,7 +23,12 @@ from app.integrations.walmart.owner_approval import (
     _directory,
     read_private_json,
 )
-from app.integrations.walmart.policy_sync import PolicyMismatch, deployed_rules, sync_deployment
+from app.integrations.walmart.policy_sync import (
+    PolicyMismatch,
+    deployed_rules,
+    sync_deployment,
+    verify_rate_rollout,
+)
 from app.integrations.walmart.unified_api import reviewed_registry
 
 _PUBLISHER = "SZZSBJ_WALMART_POLICY_PUBLISHER_REDIS_URL"
@@ -70,16 +75,23 @@ def main() -> int:
     action.add_argument("--preview-deployment", action="store_true")
     action.add_argument("--sync-deployment", action="store_true")
     action.add_argument("--follow-deployment", action="store_true")
+    action.add_argument(
+        "--verify-rate-rollout",
+        type=int,
+        metavar="SINCE_MS",
+        help="Verify fresh approved read admissions after deployment",
+    )
     parser.add_argument("--release", help="Expected deployed Git commit for preview/sync")
     parser.add_argument(
         "--bootstrap-manifests", type=Path, help="Private archive of reviewed pre-sync manifests"
     )
     args = parser.parse_args()
     try:
-        publishing = args.preview_deployment or args.sync_deployment
+        verifying = args.verify_rate_rollout is not None
+        publishing = args.preview_deployment or args.sync_deployment or verifying
         if (
             (args.check and (publishing or args.follow_deployment))
-            or (args.bootstrap_manifests and not publishing)
+            or (args.bootstrap_manifests and (not publishing or verifying))
             or publishing != (args.release is not None)
             or (_PUBLISHER in os.environ and not publishing)
             or (publishing and _OWNER in os.environ)
@@ -132,6 +144,16 @@ def main() -> int:
                 except Exception:
                     raise PolicyMismatch("BOOTSTRAP_FILE_INVALID") from None
             with mailbox_client(os.environ[_PUBLISHER]) as publisher:
+                if verifying:
+                    receipt = verify_rate_rollout(
+                        publisher,
+                        registry,
+                        rules,
+                        release=args.release,
+                        since_ms=args.verify_rate_rollout,
+                    )
+                    print(json.dumps(receipt, sort_keys=True))
+                    return 0
                 receipt = sync_deployment(
                     publisher,
                     registry,
