@@ -64,6 +64,7 @@ from app.modules.settlement_profit.order_review.export import (
     export_columns,
     write_xlsx,
 )
+from app.modules.settlement_profit.order_review.fixed_average import suggestions
 from app.modules.settlement_profit.order_review.recalc_control import is_paused, log_manual_recalc
 from app.modules.settlement_profit.order_review.recalc_lock import try_xact_lock
 from app.modules.settlement_profit.order_review.recalc_queue import enqueue, resolve_failed
@@ -83,6 +84,7 @@ from app.modules.settlement_profit.order_review.schemas import (
     CostHistoryData,
     CostHistoryItem,
     CostSourceRead,
+    FixedValueSuggestion,
     LineCostResult,
     LineCostUpdate,
     LineRead,
@@ -551,6 +553,11 @@ def list_lines(
         session, reviews, last.values(), extra=(e.actor_id for e in active.values())
     )
     pending = _recalc_pending(session, page_lines)
+    averages = suggestions(
+        session,
+        SOURCE_REF,
+        [(line, review) for line, review, _ in rows if line.id not in pending_entry],
+    )
     return [
         line_read(
             line,
@@ -561,6 +568,7 @@ def list_lines(
             recalc_pending=line.id in pending,
             pending_entry=line.id in pending_entry,
             cost_entry=active.get(line.id),
+            suggestion=averages.get(line.id),
         )
         for line, review, order_date in rows
     ], int(total)
@@ -667,6 +675,7 @@ def line_read(
     recalc_pending: bool = False,
     pending_entry: bool = False,
     cost_entry: SettlementCostEntry | None = None,
+    suggestion: FixedValueSuggestion | None = None,
 ) -> LineRead:
     names = names or {}
     profit = None
@@ -684,6 +693,7 @@ def line_read(
             }
         )
     return LineRead(
+        fixed_value_suggestion=suggestion,
         id=line.id,
         review_id=review.id,
         store_id=line.store_id,
@@ -1325,7 +1335,7 @@ def cell_entry_read(
     entry: SettlementCostEntry, names: dict[str, str | None] | None = None
 ) -> CellEntryRead:
     prefilled = entry.prefilled or {}
-    before = prefilled.get("before") if isinstance(prefilled.get("before"), dict) else {}
+    before = raw if isinstance(raw := prefilled.get("before"), dict) else {}
     return CellEntryRead(
         id=entry.id,
         purchase_cny=_amount_or_none(entry.purchase_cny),
@@ -1514,7 +1524,7 @@ def line_cost_history(session: Session, line_key: str) -> CostHistoryData:
     items = []
     for entry in entries:
         prefilled = entry.prefilled or {}
-        before = prefilled.get("before") if isinstance(prefilled.get("before"), dict) else {}
+        before = raw if isinstance(raw := prefilled.get("before"), dict) else {}
         items.append(
             CostHistoryItem(
                 id=entry.id,
