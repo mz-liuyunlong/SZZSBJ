@@ -48,6 +48,8 @@ MUST_RECOVER = (
     ("lingxing", "finWmsOutboundOrders"),
     ("woocommerce", "woocommerceProducts"),
     ("woocommerce", "woocommerceAutoPublish"),
+    ("shopify", "shopifyProducts"),
+    ("shopify", "shopifyAutoPublish"),
     ("internal", "listingLifecycleGrade"),
     ("internal", "baseDataOperatingLinkage"),
 )
@@ -88,6 +90,8 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         ("walmart", "walmartAdsBilling"),
         ("woocommerce", "woocommerceProducts"),
         ("woocommerce", "woocommerceAutoPublish"),
+        ("shopify", "shopifyProducts"),
+        ("shopify", "shopifyAutoPublish"),
         ("internal", "listingLifecycleGrade"),
         ("internal", "baseDataOperatingLinkage"),
         # PMC · WFS「WFS 创建结果拉取」（C2b）
