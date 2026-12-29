@@ -25,8 +25,19 @@ class ProfitRow(BaseModel):
     period_end: date | None
     quantity: str
     sales_usd: str
+    other_platform_fees_usd: str | None = None
+    platform_fee_issues: list[str] = []
+    shipping_usd: str | None = None
+    other_income_usd: str | None = None
+    sales_revenue_usd: str | None = None
+    net_profit_usd: str | None = None
+    company_cost_usd: str | None = None
+    net_profit_margin: str | None = None
+    income_status: Literal["legacy", "current"] | None = None
     refund_usd: str
     promotion_usd: str
+    platform_subsidy_usd: str | None = None
+    fee_parts: dict[str, dict[str, str]] | None = None
     commission_usd: str
     return_fee_usd: str
     tax_withheld_usd: str
@@ -52,7 +63,8 @@ class ProfitRow(BaseModel):
     settlement_profit_cny: str | None
     company_cost_cny: str | None
     net_profit_cny: str | None
-    profit_margin: str | None  # 结算利润 / 销售额（美元），后端算好
+    profit_margin: str | None  # 新版分母为销售收益，旧版为销售额
+    display_fx_rate: str | None = None
     fx_status: str
     fx_rate: str | None
     data_gaps: list[str]
@@ -87,6 +99,14 @@ class PeriodOption(BaseModel):
 
 
 class SummaryData(BaseModel):
+    platform_fee_issues: list[str] = []
+    bill_fx_rate: str | None = None
+    bill_fx_status: Literal["final", "missing", "mixed", "legacy"] | None = None
+    income_pending_rows: int = 0
+    income_legacy_rows: int = 0
+    hidden_zero_rows: int = 0
+    hidden_gap_rows: int = 0
+    unsplit_rows: int = 0
     periods: list[PeriodOption] = []
     period_pending: list[str] = []
     store_profit: StoreProfit | None = None  # 整店金额，筛商品或翻页不变
