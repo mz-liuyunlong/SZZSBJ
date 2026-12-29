@@ -1,0 +1,60 @@
+name: PR preflight
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: preflight-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scope and rules
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The merge ref may include a newer base than the event payload.
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          BASE=$(git rev-parse HEAD^1)
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
+          git diff --check "$BASE" HEAD
+          git diff --no-renames --name-only "$BASE" HEAD > "$RUNNER_TEMP/paths"
+          if grep '^old-system/' "$RUNNER_TEMP/paths" | grep -v '^old-system/README.md$'; then exit 1; fi
+          if grep '^frontend/' "$RUNNER_TEMP/paths"; then echo 'web=yes' >> "$GITHUB_ENV"; fi
+          if grep '^backend/' "$RUNNER_TEMP/paths"; then echo 'api=yes' >> "$GITHUB_ENV"; fi
+          bash scripts/ci-preflight.sh rules
+          bash infra/deploy/test-compose.sh
+      - uses: actions/setup-node@v4
+        if: env.web == 'yes'
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - if: env.web == 'yes'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run test -- --run --changed "$BASE" --passWithNoTests
+          mapfile -t specs < <(grep -E '^frontend/e2e/[a-zA-Z0-9_-]+\.spec\.ts$' "$RUNNER_TEMP/paths" | cut -c10- | while read -r path; do if test -f "$path"; then echo "$path"; fi; done)
+          if ((${#specs[@]})); then
+            npx playwright install --with-deps chromium
+            npm run test:e2e -- "${specs[@]}"
+          fi
+      - uses: actions/setup-python@v5
+        if: env.api == 'yes'
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v5
+        if: env.api == 'yes'
+      - if: env.api == 'yes'
+        working-directory: backend
+        run: |
+          export UV_PYTHON="$(command -v python)"
+          uv sync --frozen
+          uv run ruff check .
+          mapfile -t tests < <(grep -E '^backend/tests/[a-zA-Z0-9_/]+\.py$' "$RUNNER_TEMP/paths" | cut -c9- | while read -r path; do if test -f "$path" && [[ $(basename "$path") == test_* ]]; then echo "$path"; fi; done)
+          if ((${#tests[@]})); then uv run pytest -q "${tests[@]}"; fi
