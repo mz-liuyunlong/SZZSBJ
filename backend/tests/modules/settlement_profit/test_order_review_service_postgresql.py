@@ -1905,3 +1905,124 @@ def test_super_admin_can_finish_own_order_review(session: Session) -> None:
         )
         assert result.items[0].review_status == status
     assert row.first_reviewed_by == row.final_reviewed_by == "17"
+
+
+def test_fixed_value_averages_are_scoped_read_only_and_weighted(session: Session) -> None:
+    review = prepare_pending(session)
+    target = base.current_lines(session)[0]
+    target.quantity = Decimal(2)
+    target.posted_date = date(2027, 1, 15)
+    target.cost_sources = [{"kind": "fixed_value", "quantity": "2"}]
+    target.purchase_cny = target.head_cny = None
+    session.flush()
+
+    def sample(day: date, qty: int, price: int, status: str = "auto") -> SettlementOrderLine:
+        key = str(uuid4())
+        for original in (target, review):
+            data = {col.name: getattr(original, col.name) for col in original.__table__.columns}
+            data.update(id=uuid4(), line_key=key)
+            if original is target:
+                data.update(
+                    posted_date=day,
+                    quantity=Decimal(qty),
+                    purchase_cny=Decimal(price),
+                    head_cny=Decimal(0),
+                    commission_usd=Decimal(0),
+                    wfs_fulfillment_fee_usd=Decimal(-qty),
+                    cost_sources=[{"kind": "shipment"}],
+                    transaction_types=[],
+                )
+                item = SettlementOrderLine(**data)
+                session.add(item)
+            else:
+                data.update(review_status=status, calc_version=2)
+                session.add(SettlementOrderReview(**data))
+        return item
+
+    first = sample(date(2026, 10, 1), 1, 10)
+    first.transaction_types = ["Sale|Sale|Commission on Product"]
+    last = sample(date(2026, 12, 31), 3, 60, "final_passed")
+    last.head_cny = Decimal(9)
+    last.commission_usd = Decimal(-6)
+    sample(date(2026, 9, 30), 1, 500)
+    sample(date(2027, 1, 1), 1, 500)
+    sample(first.posted_date, 1, 500, "pending")
+    sample(first.posted_date, 1, 500).store_id = "other"
+    sample(first.posted_date, 1, 500).msku = "other"
+    seller_sample = sample(first.posted_date, 1, 500)
+    seller_sample.fulfillment_type = "seller"
+    sample(first.posted_date, 1, 500).line_kind = "refund"
+    sample(first.posted_date, 1, 500).cost_sources = [
+        {"kind": "entry", "source_kind": "fixed_value"}
+    ]
+    session.flush()
+
+    def get_row():
+        rows, _ = service.list_lines(
+            session, filters=service.LineFilters(statuses=["pending"]), page=1, page_size=50
+        )
+        return next(r for r in rows if r.id == target.id)
+
+    second = sample(date(2027, 1, 20), 2, 0, "pending")
+    second.cost_sources = target.cost_sources
+    second.purchase_cny = None
+    session.flush()
+    history_queries = []
+
+    def count_history(_conn, _cursor, sql, *_args):
+        if "windows.msku" in sql:
+            history_queries.append(sql)
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", count_history)
+    try:
+        row = get_row()
+    finally:
+        event.remove(connection, "before_cursor_execute", count_history)
+    assert len(history_queries) == 1
+    assert row.purchase is None and row.review_status == "pending"
+    assert Decimal(row.commission.amount) == target.commission_usd
+    suggestion = row.fixed_value_suggestion
+    assert suggestion and suggestion.start == date(2026, 10, 1)
+    amounts = suggestion.amounts
+    assert amounts["purchase"].unit.amount == "17.5000"
+    assert amounts["purchase"].total.amount == "35.0000"
+    assert amounts["head"].unit.amount == "3.0000"
+    assert amounts["commission"].total.amount == "-3.0000"
+    assert amounts["wfs_fulfillment_fee"].total.amount == "-2.0000"
+    assert "last_leg" not in amounts
+    target.cost_sources = [
+        {"kind": "fixed_value", "quantity": "1"},
+        {"kind": "shipment", "quantity": "1"},
+    ]
+    session.flush()
+    mixed = get_row().fixed_value_suggestion.amounts["purchase"]
+    assert mixed.total.amount == "17.5000" and not mixed.can_prefill
+    target.fulfillment_type = "seller"
+    target.cost_sources = [{"kind": "entry", "source_kind": "fixed_value", "quantity": "2"}]
+    target.purchase_cny = Decimal("123")
+    target.last_leg_cny = None
+    session.flush()
+    seller = get_row().fixed_value_suggestion.amounts
+    assert "purchase" not in seller and "wfs_fulfillment_fee" not in seller
+    assert seller["last_leg"].unit is None and seller["last_leg"].reason
+    seller_sample.last_leg_cny = Decimal("2.75")
+    session.flush()
+    leg = get_row().fixed_value_suggestion.amounts["last_leg"]
+    assert leg.can_prefill and leg.total.amount == "5.5000"
+    target.frozen_at = datetime.now(UTC)
+    session.flush()
+    assert get_row().fixed_value_suggestion is None
+    target.frozen_at = None
+    session.add(
+        SettlementMonthClose(
+            store_id=STORE,
+            bill_month=target.bill_month,
+            seq=1,
+            action="close",
+            actor_id="tester",
+            actor_role="finance",
+        )
+    )
+    session.flush()
+    assert get_row().fixed_value_suggestion is None
