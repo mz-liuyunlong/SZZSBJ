@@ -2763,6 +2763,7 @@ for (const viewport of [
       const viewportSize = page.viewportSize()!;
       // 缩放中的弹窗可能暂时落在视口内，按完整尺寸验收。
       await expect(createDialog).toHaveCSS("transform", "none");
+      await expect(createDialog.getByRole("button", { name: "模拟分箱" })).toBeEnabled();
       const box = await createDialog.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(-1);
