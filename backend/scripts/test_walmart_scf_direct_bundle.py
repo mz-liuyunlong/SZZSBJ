@@ -193,11 +193,24 @@ with tempfile.TemporaryDirectory() as claims:
     assert len(requests) == before + 2
 # The WFS UI needs the full response for both operations. A 200 acknowledgement
 # alone cannot populate destinations or identify a shipment.
+from dataclasses import replace
 from app.integrations.walmart.wfs_write_catalog import wfs_write_registry
 from app.integrations.walmart.cloud_contracts import builtin_for
 
 keys = frozenset({"wfs_inbound_preview", "wfs_inbound_shipment_create"})
-registry = wfs_write_registry(approved_keys=keys)
+# The main gateway signs these packaged limits. Keep its rate catalog out of the ZIP.
+wfs = wfs_write_registry(approved_keys=keys)
+expected_rates = {
+    "wfs_inbound_preview": [
+        {"group": "provider_wfs_inbound_preview", "limit": 60, "window_ms": 3600000}
+    ],
+    "wfs_inbound_shipment_create": [
+        {"group": "provider_wfs_inbound_shipment_create", "limit": 500, "window_ms": 60000}
+    ],
+}
+registry = ContractRegistry(tuple(
+    replace(wfs.get(k), rate_rules=expected_rates[k]) for k in sorted(keys)
+))
 signer = ContractSigner.generate(kid="wfs-smoke", registry=registry)
 os.environ.update({
     "SZZSBJ_WALMART_CLOUD_SECURITY_MODE": "protected-contracts",
@@ -222,11 +235,14 @@ preview = {"inboundOrderId": order["inboundOrderId"], "previews": [{
     "previewType": "selfMirroring", "preview": [{"shipNode": "TEST",
     "shipmentItems": [{"vendorSku": "TEST", "productId": "00012345678905", "itemQty": 20}]}]}]}
 
+admissions = []
 class SyntheticGate:
-    def admit(self, request_id, *, key_id, approval_digest, contract_scope):
+    def admit(self, request_id, *, key_id, approval_digest, contract_scope, rate_rules):
+        assert rate_rules == signed["contract"]["rate_rules"] == expected_rates[key]
         assert request_id == signed["auth"]["request_id"] and key_id == signer.kid
         assert approval_digest == scf_runtime.sha256_hex(signed)
         assert contract_scope == scf_runtime.shared_contract_scope(STORE, signed["contract"])
+        admissions.append(request_id)
 
 class SyntheticTransport:
     def execute(self, *, store_code, request):
@@ -242,12 +258,14 @@ with tempfile.TemporaryDirectory() as claims:
         ("wfs_inbound_preview", {"header": {"headerAttributes": {}}, "payload": order}, preview),
         ("wfs_inbound_shipment_create", order, shipment),
     ]:
+        admissions.clear()
         signed = event_for(key, None, body, "wfs-smoke:1")
         assert builtin_for(signed["contract"]).key == key
         response = {"status": "OK", "payload": [record]}
         result = main_handler(signed, None)
         assert result.get("status_code") == 200 and result.get("data") == response, (key, result)
         assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+        assert admissions == [signed["auth"]["request_id"]]
 print("SCF_WFS_PREVIEW_CREATE_OK: 4 cartons, 20 units, synthetic provider")
 print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all mocked")
 """
