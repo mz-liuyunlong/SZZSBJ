@@ -102,3 +102,11 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 - GET `/rows` 旧页显式传 statuses=pending、submitting、failed。新页传 created_only=true 及 statuses=created、shipped，合并成功票和当前已映射的领星历史货件（含已取消）。相同来源账号、店铺及货件号在筛选前优先保留成功票。历史行 source=lingxing，platform_status 为平台状态，history_items 含 sku、msku、gtin、product_name、declared_qty。按领星创建日期筛选，件数为申报合计，缺项留空。order_id 为分组键，不可用于请求本地创建记录。历史行 ticket、label_state 和箱数为空，不计入箱唛筛选及待处理数。其余行 source=system。可选 created_from、created_to（确认日期，台北时间含首尾）、shipment_type（normal/its）、destination、dispatch_filter（unlinked/linked/shipped）、label_filter（attention/ready/printed）。保留原 store_id、keyword、page 和 page_size（1 至 200）。统一响应 data 额外含 destinations 与 created_counts（all、unlinked、linked、shipped、attention，按非状态筛选统计）。items 含 shipment_type、shipment_boxes、shipment_units、group_count，未知数量为 null。旧票缺分仓件数仅在箱规一致且总量吻合时换算。原有订单和领星关联依据不变。
 - POST `/label-batch` 请求样例 `{"action":"print","items":[{"operation_id":"00000000-0000-4000-8000-000000000001","shipment_id":"EXAMPLE1"}]}`。action 为 download 或 print，另需 `action:pmc:wfs-pending-packing:` 加对应动作。限 1 至 200 个不重复的操作与货件组合，源文件合计最多 64 MiB，返回合并 PDF 二进制。缺失、越权或损坏整批失败。打印复用 label_printed 事件和打印次数，按操作 ID 顺序加锁，合并成功后一次提交。422 为请求不合法或过大，409 为文件无效。重试打印前先核对打印次数。
 - 导出本页在浏览器生成 Excel，仅对有 download 权限的用户显示，不追加读取。回滚时先回退前端再回退接口。历史打印审计保留。
+
+## 分仓回执与创建箱数
+
+预览只收到待核验回执时返回 HTTP 502，错误码 WFS_PREVIEW_RECEIPT_ONLY。没有方案可展示，未创建货件。管理员需核对店铺执行器版本及预览契约。创建收到此类回执时保留原票回查，不重发。
+
+预览和创建按同一票计算箱数、每箱件数与总件数。例如 4 箱各 5 件对应 vendorPackQty 4、innerPackQty 5、itemQty 20。
+
+若创建响应只含 shipmentId 而没有回显 inboundOrderId，按原单号立即回查，店铺、原单号和完整货件号集合一致才能确认。空结果或冲突保留待核验状态，不重发创建。

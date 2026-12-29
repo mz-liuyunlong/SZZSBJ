@@ -184,18 +184,18 @@ def test_preview_one_ticket_no_mutations(factory, monkeypatch):  # noqa: F811
             assert db.scalar(select(func.count()).select_from(table)) == 0
 
 
-def test_carton_count_and_mismatch():
-    from app.modules.pmc_wfs.inbound_preview import set_preview_cartons
+def test_preview_receipt_does_not_create_or_retry():
+    from unittest.mock import Mock
 
-    item = dict(itemQty=150, innerPackQty=25, vendorPackQty=25)
-    order = dict(orderItems=[item])
-    set_preview_cartons(order, 6)
-    assert (item["vendorPackQty"], item["innerPackQty"]) == (6, 25)
-    with pytest.raises(ApiError):
-        set_preview_cartons(order, 5)
-    item["itemQty"] = 149
-    with pytest.raises(ApiError):
-        set_preview_cartons(order, 6)
+    from app.integrations.walmart.gateway import GatewayError
+
+    api = Mock(delegated_stores={w.STORE})
+    api.call.side_effect = GatewayError("WALMART_WRITE_VERIFICATION_REQUIRED")
+    gateway = w.WalmartCreationGateway(api, store_map={w.STORE_ID: w.STORE})
+    with pytest.raises(ApiError, match="WFS_PREVIEW_RECEIPT_ONLY"):
+        gateway.preview_destinations(w.snapshot(), {"inboundOrderId": "TEST"}, "operator")
+    api.call.assert_called_once()
+    assert api.call.call_args.args[1] == "wfs_inbound_preview"
 
 
 @pytest.mark.usefixtures("pmc_creation_test_settings")

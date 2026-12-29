@@ -48,7 +48,7 @@ interface ApiState {
   defaultsMeta?: Record<string, unknown> | null;
   defaultsError?: { status: number; code: string };
   defaultsGate?: Promise<void>;
-  inbound?: (ticket: number) => { status?: number; data?: unknown };
+  inbound?: (ticket: number) => { status?: number; data?: unknown; code?: string };
   records?: Record<string, unknown>[];
   recordsListMeta?: Record<string, unknown>;
   recordsError?: { status: number; code: string };
@@ -255,7 +255,7 @@ async function installApi(page: Page, state: ApiState) {
     }
     if (path.endsWith("/inbound-preview")) {
       const reply = state.inbound?.((body as { ticket_number: number }).ticket_number);
-      return json(reply?.data, reply?.status ?? 200);
+      return json(reply?.data, reply?.status ?? 200, reply?.code);
     }
     if (path === "/api/pmc/wfs/pending-packing/allocation-preview") {
       return json(state.preview ?? {
@@ -319,6 +319,19 @@ async function installApi(page: Page, state: ApiState) {
   });
   return { requests, detailRequests };
 }
+
+test("分仓仅有回执时说明缺少方案且不提交货件", async ({ page }) => {
+  const { requests } = await installApi(page, {
+    permissions: [VIEW, ACT("create")],
+    inbound: () => ({ status: 502, code: "WFS_PREVIEW_RECEIPT_ONLY" }),
+  });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  await dialog.getByRole("button", { name: "预览分仓" }).click();
+  await expect(page.getByText(/网关只返回了回执，未收到分仓方案/)).toBeVisible();
+  expect(requests.filter(r => r.path.endsWith("/inbound-preview"))).toHaveLength(1);
+  expect(requests.some(r => r.method === "POST" && r.path.endsWith("/creation-operations"))).toBe(false);
+});
 
 async function openCreateDialog(page: Page, pk = "PK-TEST-0001") {
   await page.getByRole("checkbox", { name: `选择${pk}` }).click();

@@ -46,6 +46,7 @@ function failure(error: unknown) {
     if (error.code === "WFS_PREVIEW_ITEM_LIMIT") return "单票最多预览 20 个商品，请先分票。";
     if (error.status === 422) return "请核对商品、每箱件数、地址及预计到仓日期。";
     if (error.status === 429) return "预览请求过于频繁，请稍后重试。";
+    if (error.code === "WFS_PREVIEW_RECEIPT_ONLY") return "网关只返回了回执，未收到分仓方案。请联系管理员核对店铺的 Walmart 云函数版本。本次预览未建单。";
     if (error.status === 502) return "Walmart 预览结果不完整或与本票不符，请稍后重试。";
   }
   return "暂时无法获取 Walmart 分仓预览，请稍后再试。";
