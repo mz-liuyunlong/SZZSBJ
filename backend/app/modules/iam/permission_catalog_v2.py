@@ -416,7 +416,9 @@ ACTIONS: tuple[ActionDefinition, ...] = (
 )
 
 FIELDS: tuple[FieldDefinition, ...] = (
-    FieldDefinition("finance_settlement_bills", "original", "结算原件中的订单与收货信息", 10, "high"),
+    FieldDefinition(
+        "finance_settlement_bills", "original", "结算原件中的订单与收货信息", 10, "high"
+    ),
     FieldDefinition("products_product_management", "purchase_cost", "采购成本", 10, "high"),
     FieldDefinition("products_product_management", "logistics_cost", "物流费用", 20, "high"),
     FieldDefinition("sales_order_profit", "gross_profit", "毛利润", 10, "high"),

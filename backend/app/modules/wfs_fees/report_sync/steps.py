@@ -50,7 +50,12 @@ from app.modules.wfs_fees.report_models import (
 )
 from app.modules.wfs_fees.report_sync import pii, receipt, store_route
 from app.modules.wfs_fees.report_sync import walmart as wm
-from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE, submission_ready_at
+from app.modules.wfs_fees.report_sync.planner import (
+    SELLER_NOT_ENROLLED,
+    SETTLEMENT,
+    STORAGE,
+    submission_ready_at,
+)
 
 logger = logging.getLogger("app.wfs_fees.report_sync")
 
@@ -859,7 +864,11 @@ REVIEW_MAX_PAGES: Final = 20
 def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     from app.modules.wfs_fees.report_sync.review_accelerator import collect, write_snapshots
 
+    requests_made = 0
+
     def page(status: str, scroll_id: str) -> Any:
+        nonlocal requests_made
+        requests_made += 1
         return _call(
             session,
             ctx,
@@ -871,6 +880,12 @@ def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
 
     try:
         items = collect(page, ctx.review_statuses, max_pages=REVIEW_MAX_PAGES)
+    except wm.SellerNotEnrolled:
+        # 后续状态也会重置游标为 *，不得把部分成功的响应当作整店未开通。
+        if requests_made != 1:
+            raise
+        _finish(job, "empty", ctx.now(), SELLER_NOT_ENROLLED)
+        return "empty"
     except wm.RateLimited:
         job.next_action_at = ctx.now() + RATE_WAIT
         return "rate_limited"

@@ -24,6 +24,7 @@ AI_QUEUE = "ai-keyword"
 TASK_IMPORTS = (
     "app.modules.media_assets.tasks",
     "app.modules.integration_sync.tasks",
+    "app.modules.integration_sync.ad_campaign_tasks",
     "app.modules.ads_billing.daily",
     "app.modules.walmart_scf.tasks",
     "app.modules.walmart_remote.tasks",
@@ -165,6 +166,15 @@ def create_celery_app(
             "walmart-remote-scheduler": {
                 "task": "walmart_remote.scheduler_tick",
                 "schedule": 600.0,
+            },
+            "ads-campaign-reconcile": {
+                "task": "integration_sync.ads_campaign_reconcile",
+                "schedule": crontab(minute="7,22,37,52"),
+                "options": {
+                    "queue": integration_sync_execution_queue(),
+                    "routing_key": integration_sync_execution_queue(),
+                    "expires": 600,
+                },
             },
             "integration-sync-scheduler": {
                 "task": "integration_sync.scheduler_tick",

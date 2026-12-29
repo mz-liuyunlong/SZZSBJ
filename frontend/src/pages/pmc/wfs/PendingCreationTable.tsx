@@ -1,6 +1,6 @@
 /**
  * 待创建货件单列表：待创建按装箱行展示（Rocky 2026-11-04 第 12–16 条）。
- * 同一打包单的各箱规可独立勾选；已确认创建的每票一行，建成后每个货件一行。
+ * 同一打包单的各箱规可独立勾选；提交中和失败的每票一行。
  * 勾选：有「创建 WFS 货件」权限、还有可建箱子的待创建行才能勾；同一次只能勾同一家店铺（Rocky 11-04）。
  * C2b / WM-SSH-02：已创建的行按 download / print 权限下载或打印已就绪箱唛（打印记次数）；
  * 重试不在主表提供（操作级入口在创建记录里）；投递状态与引导只按后端权威字段展示。
@@ -55,9 +55,13 @@ const deliveryGuidance = (r: BoardRow): string | undefined => {
     : "Walmart 已明确拒绝，禁止重试；请查看创建记录或人工处理";
 };
 
+const groupedCell = ({ portion }: BoxRow) => ({
+  rowSpan: portion ? (portion.index === 0 ? portion.count : 0) : 1,
+});
+
 export default function PendingCreationTable({ onBox, canEdit, rows, total, loading, page, size, error, canSelect, canDownload, canPrint, selected, onSelect, onPageChange, onOpenRecords, onChanged, onMessage }: {
   rows: BoxRow[]; total: number; loading: boolean; page: number; size: number; error?: string;
-  onBox: (row: BoardRow, action: "edit" | "split") => void;
+  onBox: (row: BoxRow, action: "edit" | "split") => void;
   canEdit: boolean;
   canSelect: boolean; canDownload?: boolean; canPrint?: boolean; selected: string[]; onSelect: (ids: string[]) => void;
   onPageChange: (page: number, size: number) => void;
@@ -91,17 +95,6 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
       const reason = blockedReason(r);
       return <Tooltip title={reason}><Checkbox aria-label={`选择${r.pk}${r.portion?.label ?? ""}`} disabled={!!reason} checked={selected.includes(r.key)} onChange={(e) => toggle(r.key, e.target.checked)} /></Tooltip>;
     } }] : []),
-    { title: "领星发货", width: 240, render: (_, r) => r.shipping ? <div>
-      {r.shipping.message}
-      {r.shipping.last_seen_at && <span className="wfs-create__sub">货件同步 {time(r.shipping.last_seen_at)}</span>}
-      {r.shipping.dispatches.map((d) => <div key={d.code}>
-        <strong>{d.code}</strong> · {d.status ?? "状态未知"}
-        {d.shipped_at && <span className="wfs-create__sub">发货 {time(d.shipped_at)}</span>}
-        {d.provider_id && <span className="wfs-create__sub">物流商编号 {d.provider_id}</span>}
-        {d.numbers.length > 0 && <span className="wfs-create__sub">运单 {d.numbers.join(" / ")}</span>}
-        <span className="wfs-create__sub">发货单同步 {time(d.last_seen_at)}</span>
-      </div>)}
-    </div> : "—" },
     { title: "状态", width: 210, render: (_, r) => {
       const deliveryState = r.ticket && isDeliveryState(r.ticket.delivery_state) ? r.ticket.delivery_state : undefined;
       const guidance = deliveryGuidance(r);
@@ -112,7 +105,7 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
         {guidance && <span className="wfs-create__sub">{guidance}</span>}
       </span>;
     } },
-    { title: "系统打包单", width: 210, render: (_, r) => <span className="wfs-create__strong">{r.pk}{r.business_test && <Tag color="orange">测试</Tag>}{r.pending?.overdue && <Tag color="red">打包完成 {r.pending.packed_days} 天未建货件</Tag>}{r.ticket && <span className="wfs-create__sub">计划货件 {r.ticket.number}</span>}</span> },
+    { title: "系统打包单", onCell: groupedCell, width: 210, render: (_, r) => <span className="wfs-create__strong">{r.pk}{r.business_test && <Tag color="orange">测试</Tag>}{r.pending?.overdue && <Tag color="red">打包完成 {r.pending.packed_days} 天未建货件</Tag>}{r.ticket && <span className="wfs-create__sub">计划货件 {r.ticket.number}</span>}</span> },
     { title: "单号 / 货件号 · FC", width: 210, render: (_, r) => {
       if (!r.ticket) return "—";
       const platformStatus = r.ticket.shipments?.find((s) => s.shipment_id === r.shipment_id)?.platform_status;
@@ -121,9 +114,9 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
         {r.shipment_id && <span className="wfs-create__sub"><span className="wfs-create__strong">{r.shipment_id}</span> · {r.fc ?? "FC 待返回"} · 平台状态：{platformStatus ?? "—"}</span>}
       </span>;
     } },
-    { title: "店铺", width: 150, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
-    { title: "SKU · 品名", width: 190, render: (_, r) => <span>{r.sku ?? "—"}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
-    { title: "Item ID / GTIN", width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
+    { title: "店铺", onCell: groupedCell, width: 150, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
+    { title: "SKU · 品名", onCell: groupedCell, width: 190, render: (_, r) => <span>{r.sku ?? "—"} {r.portion && <Tag bordered={false} color="blue">{r.portion.count} 种箱规</Tag>}<span className="wfs-create__sub">{r.product_name ?? "—"}</span></span> },
+    { title: "Item ID / GTIN", onCell: groupedCell, width: 160, render: (_, r) => <span><WalmartItemLink itemId={r.item_id} /><span className="wfs-create__sub">{r.gtin ?? "缺 GTIN"}</span></span> },
     { title: "箱 / 件", width: 100, align: "right", render: (_, r) => r.portion ? `${r.portion.boxes} / ${r.portion.units}` : r.pending ? `${r.pending.available_boxes} / ${r.pending.available_units}` : r.ticket ? `${r.ticket.boxes} / ${r.ticket.units}` : "—" },
     { title: "装箱数据", width: 285, render: (_, r) => {
       const pending = r.pending;
@@ -151,7 +144,7 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
       const printBlocked = ticket ? labelBlocked(r, "打印") : undefined;
       return <span>
         <Space size={0} wrap>
-          {canSelect && r.pending?.available_by_line && r.pending.available_boxes > 1 &&
+          {canSelect && r.pending?.available_by_line && (r.portion?.boxes ?? r.pending.available_boxes) > 1 &&
             <Button size="small" type="link" onClick={() => onBox(r, "split")}>拆箱</Button>}
           {ticket && canDownload && <Tooltip title={downloadBlocked}><span><Button type="link" size="small" disabled={!!downloadBlocked || !!busy} loading={busy === `download:${r.key}`} onClick={() => void perform(`download:${r.key}`, "download", () => downloadCreationLabel(ticket.operation_id, r.shipment_id!))}>下载箱唛</Button></span></Tooltip>}
           {ticket && canPrint && <Tooltip title={printBlocked}><span><Button type="link" size="small" disabled={!!printBlocked || !!busy} loading={busy === `print:${r.key}`} onClick={() => void perform(`print:${r.key}`, "print", () => printCreationLabel(ticket.operation_id, r.shipment_id!))}>打印箱唛</Button></span></Tooltip>}
@@ -170,7 +163,7 @@ export default function PendingCreationTable({ onBox, canEdit, rows, total, load
       pagination={false}
     />
     <Pagination size="small" align="end" current={page} pageSize={size} total={total}
-      showSizeChanger pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS}
+      showSizeChanger pageSizeOptions={REPORT_TABLE_PAGE_SIZE_OPTIONS.filter(n => Number(n) <= 200)}
       showTotal={(n) => `共 ${n} 条记录`}
       onChange={(next, nextSize) => onPageChange(nextSize !== size ? 1 : next, nextSize)} />
   </ReportTableShell>;

@@ -25,6 +25,7 @@ from app.modules.pmc_wfs.creation_schemas import (
     AllocationPreview,
     CreationCommand,
     CreationDefaultsRead,
+    LabelBatch,
     OperationList,
     OperationRead,
     RecoverAction,
@@ -317,6 +318,21 @@ def recover(
     if body.action == "retry" and verification_only():
         raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
     return _response(request, svc.recover(ident, actor.user_id, body.action), actor, gateway)
+
+
+@router.post("/label-batch", responses=ERRORS, response_class=Response)
+def label_batch(body: LabelBatch, svc: Creation, viewer: Read):
+    """合并已存箱唛；按动作授权，打印成功逐货件记次。"""
+    if not has_permission(viewer, ACTION + body.action):
+        raise ApiError(code="FORBIDDEN", status_code=403)
+    return Response(
+        content=svc.batch_labels(body.items, viewer.user_id if body.action == "print" else None),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": 'attachment; filename="wfs-labels.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get(

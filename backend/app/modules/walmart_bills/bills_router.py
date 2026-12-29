@@ -18,6 +18,7 @@ from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.walmart_bills import official_files as files
+from app.modules.walmart_bills.bill_schedule import ScheduleBoard, read_schedules
 from app.modules.walmart_bills.models import WalmartBillPeriod as Period
 
 VIEW = "page:finance:settlement-bills:view"
@@ -51,19 +52,20 @@ class Bill(Key):
     fees: dict[str, str] = {}
     accounts: dict[str, Decimal] = {}
     count: int = 0
+    official_net_gap: Decimal | None = None
+    official_count: int | None = None
+    official_types: dict[str, Decimal] = {}
     key: str
 
 
 class Board(BaseModel):
     items: list[Bill]
     can_download: bool
+    schedules: ScheduleBoard | None = None
+    has_scope: bool = True
 
 
 def allowed(db: Session, user: Principal) -> set[str] | None:
-    if user.is_business_super_admin:
-        return None
-    if not user.user_id.isdecimal():
-        return set()
     repo = RbacRepository(db)
     if not {"primary", "*"}.intersection(
         repo.resolve_business_scope(user, scope_type="source_account")
@@ -86,6 +88,10 @@ def board(db: Session, user: Principal) -> Board:
         query = query.where(Period.store_id.in_(scope))
     periods = db.scalars(query).all()
     index = files.catalog(files.directory(), scope)
+    reports = files.report_catalog(files.directory(), scope)
+    evidence = {k: x.details for k, x in reports.items()}
+    evidence.update({k: f.details for k, f in index.items() if f.details is not None})
+    names = {p.store_id: p.store_name for p in periods if p.store_name}
     pairs = Counter((p.store_id, p.report_date) for p in periods)
     items = []
     for p in periods:
@@ -98,9 +104,18 @@ def board(db: Session, user: Principal) -> Board:
             and file.currency == p.currency_code
             and p.walmart_total_payable in (None, file.total)
         )
+        detail = evidence.get(pair)
+        if detail and (
+            duplicate
+            or p.currency_code != detail.currency
+            or p.walmart_total_payable not in (None, detail.total)
+        ):
+            detail = None
         official = (
             p.walmart_total_payable
             if p.walmart_total_payable is not None
+            else detail.total
+            if detail
             else file.total
             if file and usable
             else None
@@ -112,14 +127,24 @@ def board(db: Session, user: Principal) -> Board:
                 kind = str(line.get("Transaction Type") or "其他")
                 amount = Decimal(str(line.get("Amount") or 0).replace(",", ""))
                 accounts[kind] = accounts.get(kind, Decimal(0)) + amount
+        if detail is not None:
+            accounts = detail.accounts
+            complete = True
         items.append(
             Bill(
                 store=p.store_id,
+                official_net_gap=detail.net_gap if detail else None,
+                official_count=detail.transactions if detail else None,
+                official_types=detail.types if detail else {},
                 day=p.report_date,
                 name=p.store_name or p.store_id,
                 currency=p.currency_code,
-                start=p.walmart_period_start_date or p.period_start_date,
-                end=p.walmart_period_end_date or p.period_end_date,
+                start=p.walmart_period_start_date
+                or (detail.start if detail else None)
+                or p.period_start_date,
+                end=p.walmart_period_end_date
+                or (detail.end if detail else None)
+                or p.period_end_date,
                 official=official,
                 lingxing=p.amount_sum,
                 difference=official - p.amount_sum
@@ -134,24 +159,35 @@ def board(db: Session, user: Principal) -> Board:
                 key=p.store_id + "-" + p.report_key,
             )
         )
-    for pair, item in index.items():
+    for pair, item in {**reports, **index}.items():
         if pair not in pairs:
             items.append(
                 Bill(
                     store=item.store,
-                    name=item.code,
+                    name=names.get(item.store) or item.code,
                     day=item.day,
-                    currency=item.currency,
-                    official=item.total,
+                    currency=item.details.currency
+                    if item.details
+                    else getattr(item, "currency", None),
+                    official=item.details.total if item.details else getattr(item, "total", None),
+                    start=item.details.start if item.details else None,
+                    end=item.details.end if item.details else None,
+                    official_net_gap=item.details.net_gap if item.details else None,
+                    official_count=item.details.transactions if item.details else None,
+                    official_types=item.details.types if item.details else {},
+                    accounts=item.details.accounts if item.details else {},
+                    complete=item.details is not None,
                     lingxing=None,
                     difference=None,
-                    available=True,
+                    available=pair in index,
                     key=item.store + "-" + item.day.isoformat(),
                 )
             )
     return Board(
         items=sorted(items, key=lambda b: (-b.day.toordinal(), b.name)),
         can_download=can_download(user),
+        schedules=read_schedules(db) if scope is None or scope else None,
+        has_scope=scope is None or bool(scope),
     )
 
 

@@ -143,6 +143,10 @@ export interface TicketRow {
   expected_delivery_at: string | null; created_at: string; created_by: string; created_by_name: string | null;
 }
 export interface BoardRow {
+  shipment_type?: "normal" | "its" | null;
+  shipment_boxes?: number | null;
+  shipment_units?: number | null;
+  group_count?: number | null;
   key: string; kind: "pending" | "shipment"; status: RowStatus; status_label: string;
   detail: string | null; sort_at: string | null; order_id: string; pk: string;
   store_id: string | null; store_name: string | null; sku: string | null; product_name: string | null;
