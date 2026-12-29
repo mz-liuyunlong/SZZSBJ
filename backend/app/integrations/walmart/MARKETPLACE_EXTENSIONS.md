@@ -16,7 +16,7 @@
 
 - WFS 货件查询使用 `fromCreateDate` 和 `toCreateDate`，传 UTC 时间，如 `2026-10-01T00:00:00.000Z`。库存流水使用 `startDate` 和 `endDate`，传年月日。采集和货件回查已同步调整。创建入库单须提供退货地址，询价须传版本头，预计发货日按月/日/年填写。
 - SEM 活动创建、更新使用 `metadata` 和 `itemsOperations`，业绩查询支持筛选、排序和分页。账单同步继续使用 `page`。选品、评价加速、商品质量、激励、商品查询和报表等参数样例见[回归测试](../../../tests/integrations/walmart/test_us_registry_catalog.py)。
-- 配送设置查询改用 `/v3/settings/shippingprofile`，与配送资料查询共享额度。库存多节点查询的两个名称也共享额度。商品规格查询按较低的每分钟 3 次执行。商品搜索的 SPEC 模式还受每日 1000 次限制。
+- 配送设置查询改用 `/v3/settings/shippingprofile`，与配送资料查询共享额度。库存多节点查询的两个名称也共享额度。商品规格查询按[接口专页](https://developer.walmart.com/us-marketplace/reference/getspec)每店每分钟 3 次执行。商品搜索的 SPEC 模式还受每日 1000 次限制。
 - 以下为本地保护值，仍需根据店铺实际响应调整。单笔退货与列表共享每分钟 50 次，对账日期和 JSON 明细与旧文件共享每分钟 100 次，商品质量计数和 WFS 数量更新各每分钟 1 次。常规报表申请共享每分钟 1 次，SEM_PERFORMANCE、WFS_STORAGE_FEE、SETTLEMENT 三类已有任务分别按每分钟 1 次控制。
 - 单品改价仍不支持按 offer 覆盖促销，单品改库存不开放可售日期，通知状态更新不允许更换回调地址或凭据。更新请求格式不会自动授予写权限。
 
@@ -48,3 +48,49 @@
 | mcs_channel_get | loggedinuser、partnerId | loggedInUser、partnerId |
 | mcs_channel_update | loggedinuser | loggedInUser |
 | wfs_unpublished | wm_audit.origin_source | wm_audit.origin_source |
+
+## protected-shared 按店铺与接口限流的发布顺序
+
+主服和云端均按店铺与[美国站接口额度](https://developer.walmart.com/us-marketplace/docs/rate-limiting)分组扣减。分页及重试逐次计数，同一路由的别名及官方共用额度的接口仍在同组。SCF 仅执行已签名且已获该店策略批准的规则。原总预算和最小间隔仅用于旧通道，保留原配置以备回滚。
+
+1. 在维护窗口暂停新任务，等待在途调用及待审批写请求处理完毕。保留旧版主服、审批服务、SCF 别名指向及各店策略清单。保持紧急停用、写权限和店铺映射不变。
+2. 在仓库根目录用审批侧管理连接预览。下例中 `redis_owner` 代表已配置 TLS 和认证的 redis-cli 命令，`stores` 是经核对的完整店铺代码数组。核对店数、待创建清单及 Redis 持久化后才执行第二条命令。首次准备以外若已有店缺少状态，应先停下排查，不应重建以清除限流。
+
+```bash
+keys=('{walmart-cloud-safety}:control')
+for store in "${stores[@]}"; do keys+=("{walmart-cloud-safety}:rates:v1:$store"); done
+redis_owner --eval backend/scripts/prepare_walmart_store_rates.lua "${keys[@]}"
+# 确认预览后执行，再次预览应为 would_create=0
+redis_owner --eval backend/scripts/prepare_walmart_store_rates.lua "${keys[@]}" , apply
+```
+
+3. 为每个执行身份仅增加所服务店铺的额度键权限。Redis 7 根规则需允许 EVAL 声明 `~{walmart-cloud-safety}:rates:v1:<STORE>`，独立选择器为 `(+hget +hset +pttl ~{walmart-cloud-safety}:rates:v1:<STORE>)`。替换占位符，沿用原有独立选择器，不给控制键写权限。用 ACL DRYRUN 核对正反例并持久化。脚本只初始化无过期时间的店铺标记，不修改 ACL 或已有额度。
+4. 各店执行器发布同一版本的已测 SCF 包，仍使用 protected-shared。审批端与主服切到同一提交，按原流程预览并核准各店合约差异、同步策略，再次预览应无变化。旧策略不能匹配新增的限流字段。所有调用进程升级完成前保持暂停。
+
+### 发布前检查
+
+第 4 步预览前，发布身份也须能读取这批店铺的额度状态。为每个已核准店铺单独声明 EVAL 键范围和只读选择器 `(+hget +pttl ~{walmart-cloud-safety}:rates:v1:<STORE>)`。确认发布身份不能 HSET 额度键，执行身份不能改控制表。审批进程的权限不变。配置变更须由管理员审核。预览、正式提交均检查完整店铺集合，缺键、店铺标记不符、有过期时间或无读取权限时停止。提交时再次检查，防止预览后状态变化。
+
+### 恢复调度前验收
+
+1. 暂停批处理，保持执行器、审批进程、主服及 Redis 时钟同步。确认策略再次预览为 UNCHANGED。发布身份在独立的 backend 工作目录记录验收起点，使用与策略发布相同的受控环境。
+2. 在 15 分钟内从同版主服对每家获批店铺发起已授权的只读 POST，例如 sem_billing_history。核对每店实际业务响应、审计与目标 SCF 别名。禁止以写入、创建报表或增加授权代替验证。期间保持其他审批任务暂停，以免覆盖本次记录。未获准的店铺保持暂停并单独核查。
+3. 使用发布身份完成下面的只读检查。只接受目标提交、完整策略、对应店铺和当前策略下新产生的已消耗审批记录。记录证明通过了云端限流和审批，不能证明 Walmart 返回了成功结果。
+
+```bash
+# 在发起上述验收请求前执行一次
+SINCE_MS=$(date +%s%3N)
+# 完成全部店铺的只读请求后，在同一终端执行
+python -B -m scripts.run_walmart_auto_approval \
+  --rules "$OWNER_RULES" --reviewed-digest "$PINNED_DIGEST" \
+  --verify-rate-rollout "$SINCE_MS" --release "$DEPLOY_COMMIT" || exit 1
+```
+
+4. 仅在 RATE_ADMISSION_VERIFIED、店数与审批范围一致、业务响应正常、旧全局计数未被此次调用更新时恢复任务。该命令不自动启动任何服务。缺少证据、超时或某店失败时保持暂停，核对策略版本、SCF 包、Redis ACL 和调用记录，重新开始整批验收。
+
+### 前向回退
+
+- 新策略尚未发布时，先核对部署标记及各店策略是否仍为旧版本。确认未变后恢复同版旧组件并只读验证。若发布结果不明确，保持暂停并核实实时标记。
+- 新策略已经发布时，暂停并排空调用。在包含线上发布提交的最新主线上另建回退分支，通过受审的 Revert 提交只撤销本次限流改动，保留后续其他业务变更。用 `git merge-base --is-ancestor "$PUBLISHED_COMMIT" "$REVERT_COMMIT"` 核实前后关系，失败即停止。禁止直接切回祖先 SHA、删除部署标记或用旧工具解析含 rate_rules 的新离线归档。
+- 将回退提交作为一次新发布，保持同一批店铺、密钥、授权和文件暂存配置。以实时部署标记及现行策略为基准，使用回退版本的常规 --preview-deployment、--sync-deployment、再预览流程。逐店核对恢复目标范围和修订号递增，禁止重新 bootstrap。已执行完整回退的版本使用旧版验收流程，无需新版额度回执。
+- 确认已恢复匹配的执行器、主服、审批服务和任务进程，审批启动校验及各店只读调用通过，再恢复调度。保留新旧计数、策略归档、审批及审计记录。任何一步失败，停止恢复并继续排查。

@@ -77,6 +77,10 @@ def require_source_account_scope(
         or (not principal.is_business_super_admin and "*" not in principal.permissions)
     ):
         allowed = frozenset(allowed) - {"system:woo-auto-publish"}
+    if principal.user_id == PREVIEW_PRINCIPAL_ID or (
+        not principal.is_business_super_admin and "*" not in principal.permissions
+    ):
+        allowed = frozenset(ref for ref in allowed if not ref.startswith("shopify:"))
     if "system:listing-evaluation" in allowed:
         from app.modules.listing_rule_config.task_center import restrict_global_scope
 

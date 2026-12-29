@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from time import monotonic
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ class BatchOutcome:
     queued: int
     running: int
     failed: int
+    sku_progress: bool = False
 
 
 def queue_counts(session: Session, account: str) -> dict[str, int]:
@@ -79,13 +81,32 @@ def drain_batch(
     """
     if not 1 <= limit <= 20:
         raise ValueError("BASE_LINKAGE_BATCH_LIMIT_INVALID")
+    from app.modules.base_data_linkage import scoped, sku_batch
+
+    batched = (
+        process is scoped.process
+        and q.release_policy.allow_operating()
+        and session.get_bind().dialect.name == "postgresql"
+    )
+    deadline = monotonic() + 15
+    priority = batched and q.release_policy.allow_wfs_period_write()
+    sku_progress = False
     attempted = succeeded = errors = 0
     kinds: tuple[q.QueueKind, q.QueueKind] = ("intent", "work")
     for index in range(limit):
         # Alternation prevents a continuous intent stream starving ready work.
+        if batched and index and monotonic() >= deadline:
+            break
         owned = None
-        for kind in (kinds[index % 2], kinds[1 - index % 2]):
-            owned = q.claim_next(session, queue=kind, source_account_ref=account)
+        order = (kinds[index % 2], kinds[1 - index % 2])
+        if priority and index < 2:
+            for kind in order:
+                owned = q.claim_next(session, queue=kind, source_account_ref=account, wfs_only=True)
+                if owned is not None:
+                    break
+        for kind in order:
+            if owned is None:
+                owned = q.claim_next(session, queue=kind, source_account_ref=account)
             fence()
             session.commit()
             if owned is not None:
@@ -95,7 +116,26 @@ def drain_batch(
         attempted += 1
         try:
             payload = q.read_claim(session, owned)
-            complete = process(session, owned, payload)
+            group = None
+            if (
+                batched
+                and owned.queue == "work"
+                and payload["target_kind"] == "operating_day"
+                and payload["source_kind"] == "sku_detail"
+            ):
+                group = sku_batch.replay_group(session, owned, payload)
+            if batched and owned.queue == "intent" and payload["source_kind"] == "sku_profile":
+                sku_batch.acquire(session, account)
+            try:
+                complete = True if group else process(session, owned, payload)
+            except sa.exc.OperationalError as exc:
+                if (
+                    batched
+                    and payload["source_kind"] in ("sku_detail", "sku_profile")
+                    and sku_batch.lock_timeout(exc)
+                ):
+                    raise sku_batch.AccountBusy from exc
+                raise
             if type(complete) is not bool:
                 raise ValueError("BASE_LINKAGE_PROCESSOR_CONTRACT_INVALID")
             if complete:
@@ -108,8 +148,21 @@ def drain_batch(
                 status = "queued"
             fence()
             progress(owned, True, status)
+            for peer in group or ():
+                progress(peer, True, "done")
             session.commit()
-            succeeded += 1
+            if batched and payload.get("source_kind") in sku_batch.SKU_KINDS:
+                sku_progress = True
+            extras = len(group or ())
+            attempted += extras
+            succeeded += 1 + extras
+        except sku_batch.AccountBusy:
+            session.rollback()
+            sku_batch.defer(session, owned)
+            fence()
+            session.commit()
+            attempted -= 1
+            break
         except q.LinkageLeaseLostError:
             session.rollback()
             raise
@@ -125,6 +178,14 @@ def drain_batch(
             session.commit()
             errors += 1
     counts = queue_counts(session, account)
+    if sku_progress and (counts["queued"] or counts["running"]):
+        sku_progress = not sku_batch.has_blockers(session, account)
     return BatchOutcome(
-        attempted, succeeded, errors, counts["queued"], counts["running"], counts["failed"]
+        attempted,
+        succeeded,
+        errors,
+        counts["queued"],
+        counts["running"],
+        counts["failed"],
+        sku_progress,
     )

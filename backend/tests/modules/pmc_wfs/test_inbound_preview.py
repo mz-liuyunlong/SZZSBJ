@@ -198,23 +198,43 @@ def test_carton_count_and_mismatch():
         set_preview_cartons(order, 6)
 
 
-def test_production_verification_blocks_writes_and_external_preview(monkeypatch):
+@pytest.mark.usefixtures("pmc_creation_test_settings")
+def test_production_uses_normal_creation_permissions(monkeypatch):
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
-    from app.modules.pmc_wfs import creation_config, pending_router
-    from app.modules.pmc_wfs.walmart_gateway import WalmartCreationGateway
+    from app.modules.pmc_wfs import pending_router as router
 
-    monkeypatch.setattr(
-        creation_config, "get_settings", lambda: SimpleNamespace(app_env="production")
-    )
-    monkeypatch.setattr(pending_router, "has_permission", lambda *_: True)
-    assert pending_router.capabilities(None, None, {})["create"]["enabled"] is False
-    with pytest.raises(ApiError) as error:
-        pending_router.confirm(None, None, None, None, None)
-    assert error.value.code == "WFS_WRITE_PAUSED"
-    with pytest.raises(ApiError):
-        pending_router.recover(None, None, SimpleNamespace(action="retry"), None, None, None)
-    with pytest.raises(ApiError):
-        pending_router.inbound_preview(None, None, None, None)
-    with pytest.raises(ApiError):
-        WalmartCreationGateway.check(None, {}, "create")
+    actor = SimpleNamespace(user_id="operator")
+    service = Mock()
+    snapshot = {"order": {"store_id": "A"}, "source_account_ref": "scope"}
+    allowed = {router.ACTION + "create"}
+    monkeypatch.setattr(router, "has_permission", lambda _, key: key in allowed)
+    monkeypatch.setattr(router, "_response", lambda _, data, *_args: data)
+    monkeypatch.setattr(router, "success_response", lambda _, **kw: kw["data"])
+    preview = Mock()
+    monkeypatch.setattr(router, "estimate", preview)
+
+    assert router.capabilities(service, actor, snapshot)["create"]["enabled"]
+    service.gateway.validate.assert_called_once_with(snapshot)
+    service.task_check.assert_called_once_with(service.s, "scope")
+    body = SimpleNamespace(shipment_count=1)
+    assert router.inbound_preview(None, body, service, actor) is preview.return_value
+    preview.assert_called_once_with(service, body, "operator")
+    service.confirm.assert_not_called()
+    assert router.confirm(None, body, service, actor, None) is service.confirm.return_value
+    service.confirm.assert_called_once_with(body, "operator")
+    with pytest.raises(ApiError) as denied:
+        router.confirm(None, SimpleNamespace(shipment_count=2), service, actor, None)
+    assert denied.value.code == "FORBIDDEN" and service.confirm.call_count == 1
+    retry = SimpleNamespace(action="retry")
+    ident = uuid4()
+    with pytest.raises(ApiError) as denied:
+        router.recover(None, ident, retry, service, actor, None)
+    assert denied.value.code == "FORBIDDEN"
+    service.recover.assert_not_called()
+    allowed.add(router.ACTION + "retry")
+    router.recover(None, ident, retry, service, actor, None)
+    service.recover.assert_called_once_with(ident, "operator", "retry")
+    allowed.clear()
+    assert not router.capabilities(service, actor, snapshot)["create"]["enabled"]

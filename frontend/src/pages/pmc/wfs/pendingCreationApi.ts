@@ -143,6 +143,9 @@ export interface TicketRow {
   expected_delivery_at: string | null; created_at: string; created_by: string; created_by_name: string | null;
 }
 export interface BoardRow {
+  source?: "system" | "lingxing";
+  platform_status?: string | null;
+  history_items?: { sku: string | null; msku: string; gtin: string; product_name: string | null; declared_qty: number | null }[];
   shipment_type?: "normal" | "its" | null;
   shipment_boxes?: number | null;
   shipment_units?: number | null;

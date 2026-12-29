@@ -4,12 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
 
 from app.integrations.walmart.auto_approval import OwnerRules
+from app.integrations.walmart.cloud_safety import _KEYS, _RATE_PREFIX, shared_contract_scope
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import ContractRegistry, canonical_json, sha256_hex
 from app.integrations.walmart.file_stage import APPROVED_ENV
@@ -31,6 +33,8 @@ class Deployment:
         self.archive = {"schema": 1, "manifests": []}
         self.rules = {}
         self.rows = {}
+        self.probes = {}
+        self.rate_reads = []
         self.marker = b""
         self.history = []
         for i in range(count):
@@ -51,9 +55,19 @@ class Deployment:
             )
             self.rows[store] = snapshot.encode()
 
-    def eval(self, script, n, control, audit, key, selection, *args):
-        assert n == 2 and key == "registry-sync:v1"
-        seen = [self.marker] + [self.rows[row["store"]] for row in json.loads(selection)]
+    def eval(self, script, n, *params):
+        keys = params[:n]
+        key, selection, *args = params[n:]
+        assert keys[:2] == (_KEYS[0], _KEYS[2]) and key == "registry-sync:v1"
+        stores = [row["store"] for row in json.loads(selection)]
+        assert stores == sorted(self.rules)
+        extra = tuple(_RATE_PREFIX + store for store in stores)
+        assert keys[2:] in ((), extra)
+        self.rate_reads.append(keys[2:])
+        seen = [self.marker] + [self.rows[store] for store in stores]
+        if "last_approved" in script:
+            assert keys[2:] == extra and not args
+            return [seen, [self.probes.get(store, b"") for store in stores]]
         if not args:
             return seen
         marker, changes, summary, *expected = args
@@ -87,12 +101,15 @@ def test_all_stores_add_update_remove_and_redeploy():
     before = dict(db.rows)
     assert db.deploy(old, BASE)["status"] == "CHECKPOINTED"
     assert db.rows == before
+    expected = tuple(_RATE_PREFIX + store for store in sorted(db.rules))
+    assert db.rate_reads == [expected, expected]
     receipt = db.deploy(full)
     assert receipt["operations"] == len(full.keys()) and len(receipt["changed"]) == 8
     assert all(len(json.loads(v)["scopes"]) == len(full.keys()) for v in db.rows.values())
     assert db.deploy(full)["status"] == "UNCHANGED"
     assert len(db.history) == 2
     assert deployed_rules(db, full, db.rules).keys() == db.rules.keys()
+    assert db.rate_reads[-1] == ()  # Consumer keeps the original two-key ACL.
     # A change to one method's business permission also changes the registry.
     revised = ContractRegistry(
         (
@@ -168,6 +185,13 @@ def test_old_release_cannot_rewind_git(tmp_path, monkeypatch):
     (tmp_path / "untracked").touch()
     with pytest.raises(ValueError):
         cli._verify_release(second)
+    (tmp_path / "untracked").unlink()
+    git("commit", "--allow-empty", "-qm", "forward revert")
+    third = git("rev-parse", "HEAD")
+    cli._verify_release(third)
+    rollback = db.deploy(subset("sem_billing_history"), third, check=cli._check_ancestry)
+    assert rollback["status"] == "PUBLISHED"
+    assert db.deploy(subset("sem_billing_history"), third)["status"] == "UNCHANGED"
 
 
 def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
@@ -209,6 +233,20 @@ def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
     assert cli.main() == 2 and not db.history
     monkeypatch.delenv(cli._OWNER)
     assert cli.main() == 0 and len(db.history) == 1
+    since = time.time_ns() // 1_000_000
+    verify = [*common, "--verify-rate-rollout", str(since), "--release", NEXT]
+    monkeypatch.setattr(sys, "argv", verify)
+    assert cli.main() == 2  # Missing evidence.
+    policy = json.loads(db.rows["CN9000"])
+    for key, expected in [
+        ("item_retire", 2),
+        ("report_request_create", 2),
+        ("sem_billing_history", 0),
+    ]:
+        scope = shared_contract_scope("CN9000", r.contract_for(key))
+        db.probes["CN9000"] = canonical_json([since, policy["manifest_sha256"], scope])
+        assert cli.main() == expected
+    assert len(db.history) == 1
     monkeypatch.setattr(sys, "argv", [*common, "--follow-deployment"])
     assert cli.main() == 2
     monkeypatch.delenv(cli._PUBLISHER)

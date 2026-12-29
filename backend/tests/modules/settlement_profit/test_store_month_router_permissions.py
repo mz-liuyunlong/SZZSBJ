@@ -186,3 +186,30 @@ def test_recalc_rolls_back_and_says_busy_when_the_lock_is_taken(monkeypatch):
             idempotency_key="k",
         )
     assert error.value.code == service.ERR_BUSY and session.rollback.called
+
+
+def test_summary_compression_and_batch_limit(client_for, monkeypatch):
+    def summary(session, **kwargs):
+        return SummaryData(
+            items=[],
+            total=0,
+            page=1,
+            page_size=kwargs["page_size"],
+            store_columns=[],
+            totals={"synthetic": "0" * 5000},
+            months=[],
+        )
+
+    monkeypatch.setattr(sp_router.service, "summary", summary)
+    client = client_for(user(READ))
+    path = "/api/finance/settlement-profit/summary?bill_month=2026-11-01&page_size="
+    compressed = client.get(path + "2000", headers={"Accept-Encoding": "br, gzip"})
+    plain = client.get(path + "2000", headers={"Accept-Encoding": "gzip;q=0, identity"})
+    assert compressed.status_code == plain.status_code == 200
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert "no-store" in compressed.headers["cache-control"]
+    assert "content-encoding" not in plain.headers
+    assert compressed.json()["data"] == plain.json()["data"]
+    assert compressed.json()["data"]["page_size"] == 2000
+    assert int(compressed.headers["content-length"]) < len(plain.content)
+    assert client.get(path + "2001").status_code == 422

@@ -102,7 +102,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
   const capabilityAlert = capabilityReason && !(!canSubmit && capabilityReason === previewOnlyText)
     ? capabilityReason
     : undefined;
-  const verificationOnly = defaults.data?.meta?.creation_reason === "WFS_WRITE_PAUSED";
   const createEnabled = defaultsReady && createCap?.enabled === true;
   useEffect(() => {
     if (rowsIdentityRef.current === rowsSignature) return;
@@ -165,17 +164,17 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
       footer: { flexShrink: 0 },
     }}
     title={<Space wrap style={{ display: "flex", lineHeight: 1.4, overflowWrap: "anywhere" }}><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
-      <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">测试创建仅在本地模拟，确认创建会提交 Walmart。</Typography.Text><Space wrap>
+      <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">模拟分箱不建单，确认创建会提交 Walmart。</Typography.Text><Space wrap>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
     <Button disabled={busy || !valid || !selected} onClick={() => void perform("preview", async () => {
       await form.validateFields();
       const result = (await allocationPreview(input())).data;
-      modal.info({ title: "测试创建 · 仅本地模拟", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
-        <p>仅核对分箱，未占箱，未推送到店铺。</p></> });
-    })}>测试创建</Button>
+      modal.info({ title: "模拟分箱结果", okText: "知道了", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
+        <p>本次模拟未占箱、未提交 Walmart，不会出现在「已创建货件」。正式建单请先点「核对分箱」，再点「确认创建」。</p></> });
+    })}>模拟分箱</Button>
       <Button disabled={!valid || busy} onClick={() => void perform("preview", async () => { if (selected) setChoice(selected); setPreview((await allocationPreview(input())).data); })}>核对分箱</Button>
     <InboundPreview key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}
-      disabled={verificationOnly || busy || !valid || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
+      disabled={busy || !valid || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
       allocation={input()} account={account} selected={selected} deliveryDate={deliveryDate}
       storeName={row.order.store_name ?? store} />
     <Button aria-label="确认创建" type="primary" disabled={busy || !choice || rows.some((r) => r.business_test) || !valid || !preview || !selected || !createEnabled || !canSubmit || (!canBatch && preview.tickets.length > 1)} loading={busy}
@@ -198,7 +197,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     </Form>
     {rows.some((r) => r.business_test) && <Alert type="info" message="测试单仅可模拟，不推送到店铺。" />}
     {capabilityAlert && <Alert type={defaultsFetching ? "info" : "warning"} showIcon message={capabilityAlert} />}
-    {verificationOnly && <Alert type="info" message="验证期间可核对分箱，真实分仓预览和提交 Walmart 暂未开放。" />}
     {!canSubmit && <Alert type="info" showIcon message={previewOnlyText} />}
     {createEnabled && canSubmit && !canBatch && <Alert type="info" showIcon message="创建多票货件需要批量权限" />}
     {defaultsReady && defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。`} />}

@@ -61,7 +61,16 @@ frontend() {
     else
       npx playwright install
     fi
-    npm run test:e2e
+    if [[ -n "${E2E_PART:-}" ]]; then
+      [[ "$E2E_PART" =~ ^[123]$ ]] || exit 2
+      mkdir -p ../reports
+      if [[ "$E2E_PART" == 1 ]]; then
+        SHARD_REPORT=../reports/all.json npm run test:e2e -- --list --reporter=../scripts/shard-report.cjs
+      fi
+      SHARD_REPORT="../reports/$E2E_PART.json" npm run test:e2e -- --fully-parallel --shard="$E2E_PART/3" --reporter=list,../scripts/shard-report.cjs
+    else
+      npm run test:e2e
+    fi
   fi
 }
 case "$MODE" in

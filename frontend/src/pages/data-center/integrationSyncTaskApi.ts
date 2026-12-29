@@ -258,6 +258,8 @@ export const moduleForInterface = (item: Pick<InterfaceDto, "interface_key">): S
 
 
 const chineseTaskNames: Record<string, string> = {
+  shopifyProducts: "Shopify 商品同步",
+  shopifyAutoPublish: "Shopify 自动上架",
   woocommerceAutoPublish: "WooCommerce商品自动上架",
   woocommerceProducts: "WooCommerce商品同步",
   getSellerList: "店铺列表同步",

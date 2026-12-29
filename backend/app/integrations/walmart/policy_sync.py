@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 from app.integrations.walmart.auto_approval import OwnerRules
-from app.integrations.walmart.cloud_safety import _KEYS, shared_contract_scope
+from app.integrations.walmart.cloud_safety import _KEYS, _RATE_PREFIX, shared_contract_scope
 from app.integrations.walmart.contracts import (
     ContractRegistry,
     canonical_json,
@@ -39,7 +40,13 @@ local function current()
     local marker = redis.call('HGET', KEYS[1], ARGV[1])
     if marker and (#marker == 0 or #marker > 1024) then return 'MARKER_INVALID' end
     local values = {marker or ''}
-    for _, row in ipairs(cjson.decode(ARGV[2])) do
+    for i, row in ipairs(cjson.decode(ARGV[2])) do
+        if #KEYS > 2 then
+            local key = KEYS[i+2]
+            if redis.call('PTTL',key) ~= -1 or redis.call('HGET',key,'store') ~= row.store then
+                return 'RATE_STATE_NOT_READY:' .. row.store
+            end
+        end
         if redis.call('HGET', KEYS[1], row.key) ~= '1' then return 'KEY_INACTIVE:' .. row.store end
         local raw = redis.call('HGET', KEYS[1], 'policy:' .. row.store)
         if not raw or #raw > 65536 then return 'POLICY_UNAVAILABLE:' .. row.store end
@@ -167,17 +174,28 @@ def _verify_bootstrap(
             raise PolicyMismatch("POLICY_SCOPES_MISMATCH", store)
 
 
-def _read(client: Any, rules: dict[str, OwnerRules], archive: Any = None):
+def _read(client: Any, rules: dict[str, OwnerRules], archive: Any = None, *, rates: bool = False):
     _require(1 <= len(rules) <= 200 and all(r.delegated for r in rules.values()))
     identity = [
         {"store": store, "key": "key:" + hashlib.sha256(rule.kid.encode()).hexdigest()}
         for store, rule in sorted(rules.items())
     ]
-    args = (2, _KEYS[0], _KEYS[2], _MARKER, canonical_json(identity))
+    # Declare the exact reviewed cohort for both preflight and the atomic commit.
+    # Approval workers keep their existing ACL and never read rate hashes.
+    keys = [_KEYS[0], _KEYS[2]]
+    if rates:
+        keys.extend(_RATE_PREFIX + store for store in sorted(rules))
+    args = (len(keys), *keys, _MARKER, canonical_json(identity))
     values = client.eval(_READ + "return current()", *args)
     if isinstance(values, bytes):
         reason, _, store = values.decode("ascii").partition(":")
-        if reason in {"CONTROL_NOT_READY", "MARKER_INVALID", "KEY_INACTIVE", "POLICY_UNAVAILABLE"}:
+        if reason in {
+            "CONTROL_NOT_READY",
+            "MARKER_INVALID",
+            "KEY_INACTIVE",
+            "POLICY_UNAVAILABLE",
+            "RATE_STATE_NOT_READY",
+        }:
             raise PolicyMismatch(reason, store)
     _require(isinstance(values, list) and len(values) == len(rules) + 1)
     policies = {}
@@ -238,6 +256,63 @@ def deployed_rules(
     return {s: replace(rule, manifest=policies[s]["manifest_sha256"]) for s, rule in rules.items()}
 
 
+def verify_rate_rollout(
+    client: Any,
+    registry: ContractRegistry,
+    rules: dict[str, OwnerRules],
+    *,
+    release: str,
+    since_ms: int,
+) -> dict[str, Any]:
+    """Read-only check after fresh approved read probes, before resuming queues."""
+    _validate_catalog(registry)
+    _require(bool(_SHA.fullmatch(release)))
+    args, values, policies, _, previous = _read(client, rules, rates=True)
+    if previous != release:
+        raise PolicyMismatch("RATE_RELEASE_MISMATCH")
+    # Read receipts in one round trip. Recheck the complete snapshot after the probes.
+    receipts = client.eval(
+        _READ
+        + """
+local state = current()
+if type(state) ~= 'table' then return state end
+local proofs = {}
+for i=3,#KEYS do
+    proofs[#proofs+1] = redis.call('HGET', KEYS[i], 'last_approved') or ''
+end
+return {state, proofs}
+""",
+        *args,
+    )
+    if not isinstance(receipts, list) or len(receipts) != 2 or receipts[0] != values:
+        raise PolicyMismatch("RATE_SNAPSHOT_DRIFT")
+    now = time.time_ns() // 1_000_000
+    if type(since_ms) is not int or not now - 900000 <= since_ms <= now:
+        raise PolicyMismatch("RATE_PROBE_WINDOW_INVALID")
+    for store, raw in zip(sorted(rules), receipts[1], strict=True):
+        policy = policies[store]
+        if policy["scopes"] != _scopes(registry, store):
+            raise PolicyMismatch("RATE_SCOPES_MISMATCH", store)
+        try:
+            at, manifest, scope = json.loads(raw)
+            if (
+                type(at) is not int
+                or not since_ms <= at <= now
+                or manifest != policy["manifest_sha256"]
+                or not any(
+                    shared_contract_scope(store, registry.contract_for(k)) == scope
+                    for k in registry.keys()
+                    if registry.get(k).method == "POST"
+                    and not registry.get(k).is_write
+                    and k != "report_request_create"
+                )
+            ):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise PolicyMismatch("RATE_PROBE_MISSING_OR_STALE", store) from None
+    return {"status": "RATE_ADMISSION_VERIFIED", "release": release, "stores": len(rules)}
+
+
 def sync_deployment(
     client: Any,
     registry: ContractRegistry,
@@ -251,7 +326,8 @@ def sync_deployment(
     """Resolve the whole registered catalog, never a caller-supplied key list."""
     _require(_SHA.fullmatch(release) and type(preview) is bool)
     _validate_catalog(registry)
-    args, values, policies, pins, previous = _read(client, rules, bootstrap)
+    rates = any(registry.get(k).rate_rules is not None for k in registry.keys())
+    args, values, policies, pins, previous = _read(client, rules, bootstrap, rates=rates)
     if previous and previous != release:
         check_ancestry(previous, release)
     changes = []

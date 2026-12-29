@@ -724,6 +724,11 @@ class IntegrationSyncService:
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = is_woo_interface(interface)
+        from app.modules.shopify.contracts import matches
+
+        is_shopify = matches(interface)
+        if interface.provider == "shopify" and (not is_shopify or trigger is TriggerType.BACKFILL):
+            raise ApiError(code="SHOPIFY_CONTRACT_CONFLICT", status_code=409)
         from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
 
         is_woo_publish = is_publish_interface(interface)
@@ -876,6 +881,7 @@ class IntegrationSyncService:
             or is_fin_shipping
             or is_woo
             or is_woo_publish
+            or is_shopify
             or is_listing
             or is_linkage
             or is_walmart_sem

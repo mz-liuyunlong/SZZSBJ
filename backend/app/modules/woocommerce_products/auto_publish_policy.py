@@ -1,4 +1,4 @@
-"""Pure policy for eight-site WooCommerce publishing.
+"""Pure policy for per-site WooCommerce publishing.
 
 Only missing (site, Item ID) pairs can be created. Existing products and
 uncertain submissions remain protected in their original site.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import re
 from collections import defaultdict
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
@@ -20,10 +21,28 @@ SITE_BRANDS = {
     "hijunmi.com": "Rinima",
     "indigywve.com": "indigywve",
     "llsngfown.com": "llsngfown",
-    "lylhzrmdgc.com": "LYLHZRMDGC",
+    # lylhzrmdgc.com now resolves to Shopify. Do not send Woo credentials there.
     "nytyu.com": "NYTYU",
     "stlrmhawer.com": "stlrmhawer",
 }
+BRAND = "LYLHZRMDGC"
+extra_site: ContextVar[str | None] = ContextVar("verified_woo_site", default=None)
+
+
+def bindable(host):
+    return bool(
+        host
+        and host not in SITE_BRANDS
+        and host not in ("lylhzrmdgc.com", "www.lylhzrmdgc.com")
+        and not host.endswith(".myshopify.com")
+    )
+
+
+def authorized_sites():
+    host = extra_site.get()
+    return {**SITE_BRANDS, host: BRAND} if host else SITE_BRANDS
+
+
 MARKER = "szzsbj_all8_site_unique_item_id_v2"
 LEGACY_MARKERS = frozenset(
     {
@@ -179,14 +198,20 @@ def make_plan(
     remote: dict[str, list[RemoteProduct]],
     policy: PublishPolicy,
     pending_pairs: frozenset[tuple[str, str]] = frozenset(),
+    *,
+    expected_sites: frozenset[str] = frozenset(SITE_BRANDS),
 ) -> list[Decision]:
-    """Plan every unique Item ID against each of the eight complete catalogs.
+    """Plan every unique Item ID against the requested complete catalogs.
 
     Existing or ambiguous evidence on one site cannot block another site.
     Legacy titles and MSKUs remain review evidence, not a verified identity.
     The caller holds the global publisher lock and rechecks the target site.
     """
-    if set(remote) != set(SITE_BRANDS):
+    if (
+        not expected_sites
+        or not expected_sites.issubset(authorized_sites())
+        or set(remote) != expected_sites
+    ):
         raise ValueError("WOO_GLOBAL_SCAN_INCOMPLETE")
     grouped: dict[str, list[Listing]] = defaultdict(list)
     aliases: dict[str, set[str]] = defaultdict(set)
@@ -208,7 +233,7 @@ def make_plan(
         item_id: _candidate(item_id, rows, policy) for item_id, rows in sorted(grouped.items())
     }
     result: list[Decision] = []
-    for host in sorted(SITE_BRANDS):
+    for host in sorted(expected_sites):
         exact: dict[str, list[RemoteProduct]] = defaultdict(list)
         ambiguous: set[str] = set()
         seen: set[int] = set()
@@ -254,7 +279,7 @@ def product_payload(decision: Decision, brand_id: int, category_id: int) -> dict
     """Construct a create-only payload. Existing products are never updated."""
     if (
         decision.status != "READY"
-        or decision.site not in SITE_BRANDS
+        or decision.site not in authorized_sites()
         or decision.listing is None
         or decision.retail is None
         or decision.item_id != decision.listing.item_id

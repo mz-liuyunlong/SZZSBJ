@@ -188,6 +188,38 @@ class FeishuService:
             raise FeishuDeliveryError("missing_message_id")
         return receipt
 
+    def send_group_interactive_card(
+        self, *, chat_id: str, card: dict[str, Any], delivery_id: UUID
+    ) -> str:
+        """Send a display-only interactive card to a group chat (W-06).
+
+        Same chat_id delivery contract as ``send_notice_text``; the card has no
+        callback actions (there is no card.action endpoint).
+        """
+        if not self.enabled:
+            raise FeishuDeliveryError("disabled")
+        if not re.fullmatch(r"oc_[0-9a-zA-Z_-]{8,128}", chat_id):
+            raise FeishuDeliveryError("invalid_chat_id")
+        token = self._fetch_tenant_access_token()
+        response = self._post_json(
+            f"{self.base_url}/open-apis/im/v1/messages?receive_id_type=chat_id",
+            {
+                "receive_id": chat_id,
+                "msg_type": "interactive",
+                "content": json.dumps(card, ensure_ascii=False),
+                "uuid": str(delivery_id),
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if not isinstance(response, dict):
+            raise FeishuDeliveryError("invalid_json")
+        self._ensure_success(response, action="send group interactive card")
+        data = response.get("data")
+        receipt = data.get("message_id") if isinstance(data, dict) else None
+        if not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", receipt):
+            raise FeishuDeliveryError("missing_message_id")
+        return receipt
+
     def _send_interactive_card(
         self,
         *,
