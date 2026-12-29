@@ -181,6 +181,7 @@ def test_response_parsing():
             "ship_to": {"city": "Atlanta", "stateCode": "GA"},
             "status": None,
             "cartons": 3,
+            "units": 12,
         }
     ]
     with pytest.raises(ResultUnknown):

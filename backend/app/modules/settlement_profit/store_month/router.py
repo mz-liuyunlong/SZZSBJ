@@ -76,6 +76,10 @@ def get_summary(
     q: Annotated[str | None, Query(max_length=128)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)] = 100,
+    split_fees: bool = False,
+    hide_zero: bool = False,
+    income_view: bool = False,
+    platform_view: bool = False,
 ) -> SuccessEnvelope[SummaryData, None]:
     try:
         data = service.summary(
@@ -84,6 +88,10 @@ def get_summary(
             store_ids=_stores(store_id),
             period=period,
             q=q,
+            split_fees=split_fees,
+            hide_zero=hide_zero,
+            income_view=income_view,
+            platform_view=platform_view,
             page=page,
             page_size=page_size,
         )

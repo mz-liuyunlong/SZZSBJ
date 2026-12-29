@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
 from app.modules.wfs_fees.report_sync.planner import (
+    SELLER_NOT_ENROLLED,
     SETTLEMENT_LOOKBACK_DAYS,
     STORAGE,
     ExistingJob,
@@ -37,6 +38,8 @@ def _existing(session: Session, now: datetime, stores: list[str]) -> list[Existi
             WalmartWfsReportJob.store_id.in_(stores),
             or_(
                 WalmartWfsReportJob.created_at >= now - LOOKBACK,
+                (WalmartWfsReportJob.error_code == SELLER_NOT_ENROLLED)
+                & (WalmartWfsReportJob.finished_at >= now - LOOKBACK),
                 WalmartWfsReportJob.status.in_(("queued", "submitted")),
             ),
         )
@@ -50,6 +53,7 @@ def _existing(session: Session, now: datetime, stores: list[str]) -> list[Existi
             job.status,
             job.created_at.astimezone(SHANGHAI).date(),
             job.error_code,
+            job.finished_at,
         )
         for job in rows
     ]
@@ -73,6 +77,7 @@ def preview(
         now.astimezone(SHANGHAI).date(),
         stores,
         _existing(session, now, stores),
+        now=now,
         storage_windows=[
             PlannedJob(store, STORAGE, a, b)
             for (store, a, b), state in sorted(storage.items())

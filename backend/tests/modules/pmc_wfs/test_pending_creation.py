@@ -434,6 +434,15 @@ def _verify_sp(db, monkeypatch):
     db.flush()
     reader = CreationRows(PendingReader(db, frozenset({account}), None))
     result = reader.list(RowQuery(statuses=["shipped"]))
+    created = reader.list(RowQuery(created_only=True, dispatch_filter="linked"))
+    assert created.created_counts.model_dump() == {
+        "all": 3,
+        "shipped": 1,
+        "linked": 1,
+        "unlinked": 1,
+        "attention": 3,
+    }
+    assert [r.shipment_id for r in created.items] == ["S2"]
     assert result.counts.shipped == 1 and result.counts.created == 2
     assert [r.shipment_id for r in result.items] == ["S1"]
     assert result.items[0].shipping.dispatches[0].numbers == ["L1", "T1"]
@@ -445,6 +454,7 @@ def _verify_sp(db, monkeypatch):
     for accounts, stores in (({account}, frozenset({"other"})), ({"other"}, None)):
         hidden = CreationRows(PendingReader(db, frozenset(accounts), stores))
         assert hidden.list(RowQuery(keyword="SP1")).total == 0
+        assert hidden.list(RowQuery(created_only=True)).created_counts.all == 0
     assert reader.list(RowQuery(keyword="S2")).items[0].shipping.message == "部分发货"
     assert reader.list(RowQuery(keyword="S3")).items[0].shipping.message == "等待领星同步"
     db.scalar(

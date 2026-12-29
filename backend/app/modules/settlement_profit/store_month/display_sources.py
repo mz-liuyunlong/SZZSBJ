@@ -1,0 +1,148 @@
+"""仅在列表请求内拼装核对明细，不改 ORM 对象、重算输入或持久化快照。"""
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.modules.fx_rates.reader import load_usd_cny_rates, usd_cny_rate_for
+
+from ..models import SettlementReconcileStorePeriod
+from ..order_review.calc import load_bill_rows, month_is_closed
+from ..order_review.rules import BillRow
+from . import sources
+from .calc import _wfs_in
+from .compute import ORDER_COLUMNS, ReconcileOut, StoreMonthOut, WfsLineIn
+
+
+@dataclass(frozen=True)
+class DisplayLine:
+    line_key: str
+    period_key: str
+    item_id: str | None
+    msku: str | None
+    sku: str | None
+    amounts: dict[str, Decimal]
+
+
+@dataclass
+class DisplayInputs:
+    store_id: str
+    bill_month: date
+    order_lines: list[DisplayLine]
+    bill_rows: dict[str, list[BillRow]]
+    settlement_wfs: list[WfsLineIn]
+    bill_rate: Decimal | None
+    settlement_days: dict[date, set[str]]
+
+
+def settlement_lines(
+    session: Session, store: str, keys: list[str], approved: set[str]
+) -> list[WfsLineIn]:
+    return [
+        _wfs_in(w, approved)
+        for w in sources.wfs_lines(
+            session, store_id=store, period_keys=keys, fee_source="settlement"
+        )
+    ]
+
+
+def dates_for(session: Session, store: str, keys: list[str]) -> dict[date, set[str]]:
+    from sqlalchemy import select
+
+    from app.modules.walmart_bills.models import WalmartBillPeriod as Period
+
+    from .fee_periods import offsite_days
+
+    windows = session.execute(
+        select(
+            Period.report_key,
+            Period.walmart_period_start_date,
+            Period.walmart_period_end_date,
+            Period.period_start_date,
+            Period.period_end_date,
+        ).where(
+            Period.source_account_ref == sources.SOURCE_REF,
+            Period.store_id == store,
+            Period.line_count > 0,
+        )
+    ).all()
+    official = {k for k, a, b, _, _ in windows if a and b and a <= b}
+    return offsite_days(
+        [(k, a, b) if k in official else (k, start, end) for k, a, b, start, end in windows],
+        set(keys),
+        platform=official,
+    )
+
+
+def build(
+    session: Session,
+    store: str,
+    month: date,
+    records: dict[str, SettlementReconcileStorePeriod | None],
+    *,
+    income_view: bool,
+    platform_view: bool,
+) -> dict[str, dict[str, Any]]:
+    from . import fee_parts, income, platform_fees
+
+    if not records or any(r is None or r.frozen_at is not None for r in records.values()):
+        return {}
+    if month_is_closed(session, store_id=store, bill_month=month):
+        return {}
+    # 仅使用原商品快照中的金额校验明细。构建独立字典，避免修改数据库 JSON。
+    details = {
+        k: {"period_items_v1": (r.detail or {}).get("period_items_v1")} for k, r in records.items()
+    }
+    if any(not isinstance(d["period_items_v1"], list) for d in details.values()):
+        return {}
+    keys = sorted(records)
+    approved = {k for k, r in records.items() if r.detail.get("wfs_snapshot")}
+    lines = [
+        DisplayLine(
+            r.line_key,
+            r.period_key,
+            r.item_id,
+            r.msku,
+            r.sku,
+            {c: getattr(r, c) for c in ORDER_COLUMNS},
+        )
+        for r in sources.order_lines(session, store_id=store, period_keys=keys)
+    ]
+    bills = {
+        k: load_bill_rows(
+            session, source_account_ref=sources.SOURCE_REF, store_id=store, period_key=k
+        )
+        for k in keys
+    }
+    if any(
+        not rows or len(rows) != (records[k].detail.get("store_profit") or {}).get("line_count")
+        for k, rows in bills.items()
+    ):
+        return {}
+    rate = usd_cny_rate_for(load_usd_cny_rates(session), month) if income_view else None
+    inputs = DisplayInputs(
+        store,
+        month,
+        lines,
+        bills,
+        settlement_lines(session, store, keys, approved),
+        rate,
+        dates_for(session, store, keys) if platform_view else {},
+    )
+    scratch = StoreMonthOut(
+        [], [], [ReconcileOut(k, {"detail": d}) for k, d in details.items()], []
+    )
+    fee_parts.attach(inputs, scratch)
+    if income_view:
+        income.attach_income(inputs, scratch)
+    if platform_view:
+        platform_fees.attach_platform(session, inputs, scratch)
+        for detail in details.values():
+            recorded = {fee_parts.key(r["item_id"], r["msku"]) for r in detail["period_items_v1"]}
+            reference = detail[platform_fees.VERSION]
+            if reference["items"].keys() - recorded:
+                reference["issues"].append("unlisted")
+    return details

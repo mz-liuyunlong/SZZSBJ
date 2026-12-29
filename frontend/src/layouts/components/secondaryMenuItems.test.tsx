@@ -41,6 +41,7 @@ const expected = {
     "finance_order_review",
     "finance_settlement_profit",
     "finance_settlement_reconciliation",
+    "finance_settlement_bills",
     "finance_wfs_fees",
     "finance_performance_report",
     "finance_balance_sheet",
