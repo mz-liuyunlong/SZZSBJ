@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import re
 from collections import defaultdict
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
@@ -24,6 +25,24 @@ SITE_BRANDS = {
     "nytyu.com": "NYTYU",
     "stlrmhawer.com": "stlrmhawer",
 }
+BRAND = "LYLHZRMDGC"
+extra_site: ContextVar[str | None] = ContextVar("verified_woo_site", default=None)
+
+
+def bindable(host):
+    return bool(
+        host
+        and host not in SITE_BRANDS
+        and host not in ("lylhzrmdgc.com", "www.lylhzrmdgc.com")
+        and not host.endswith(".myshopify.com")
+    )
+
+
+def authorized_sites():
+    host = extra_site.get()
+    return {**SITE_BRANDS, host: BRAND} if host else SITE_BRANDS
+
+
 MARKER = "szzsbj_all8_site_unique_item_id_v2"
 LEGACY_MARKERS = frozenset(
     {
@@ -190,7 +209,7 @@ def make_plan(
     """
     if (
         not expected_sites
-        or not expected_sites.issubset(SITE_BRANDS)
+        or not expected_sites.issubset(authorized_sites())
         or set(remote) != expected_sites
     ):
         raise ValueError("WOO_GLOBAL_SCAN_INCOMPLETE")
@@ -260,7 +279,7 @@ def product_payload(decision: Decision, brand_id: int, category_id: int) -> dict
     """Construct a create-only payload. Existing products are never updated."""
     if (
         decision.status != "READY"
-        or decision.site not in SITE_BRANDS
+        or decision.site not in authorized_sites()
         or decision.listing is None
         or decision.retail is None
         or decision.item_id != decision.listing.item_id

@@ -205,6 +205,17 @@ class SyncRunExecutionService:
         from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
 
         is_woo_publish = family == "woo_publish" and is_publish_interface(interface)
+        from app.modules.shopify.contracts import matches
+
+        is_shopify = family == "shopify"
+        if is_shopify and (
+            not matches(interface)
+            or interface.interface_key != run.interface_key
+            or not interface.outbound_enabled
+            or run.trigger_type not in {"manual", "schedule", "retry"}
+        ):
+            self._fail(run, "SHOPIFY_CONTRACT_CONFLICT")
+            return
         if run.provider == "woocommerce" and not (is_woo or is_woo_publish):
             self._fail(run, "WOO_TASK_CONTRACT_CONFLICT")
             return
@@ -414,6 +425,7 @@ class SyncRunExecutionService:
         if (
             is_woo
             or is_woo_publish
+            or is_shopify
             or is_listing
             or is_linkage
             or is_data_pages
@@ -544,6 +556,11 @@ class SyncRunExecutionService:
                 from app.modules.listing_rule_config.task_center import execute_listing
 
                 execute_listing(self, run)
+                return
+            if is_shopify:
+                from app.modules.shopify.worker import execute
+
+                execute(self, run, interface.id)
                 return
             if is_woo_publish:
                 from app.modules.woocommerce_products.auto_publish_task import execute_publish
