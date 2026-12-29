@@ -81,7 +81,7 @@ describe("WooCommerce integration configuration", () => {
     render(<WooCommerceIntegrationPanel />);
     expect(await screen.findByText("demo.myshopify.com")).toBeInTheDocument();
     expect(screen.getByText("RINIMA")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "启用 Shopify" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "启用 Shopify" })).toBeDisabled();
     expect(mocks.updateStore).not.toHaveBeenCalled();
   });
 

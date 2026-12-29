@@ -7,6 +7,10 @@ test("Shopify starts disabled and requires a successful identity check", async (
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const method = request.method();
+    if (path === "/api/auth/me" || path.includes("/woocommerce/")) {
+      const data = path === "/api/auth/me" ? {id:1,username:"preview",is_super_admin:true,permissions:["*"],role_keys:[],role_names:[]} : [];
+      return route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"local"}});
+    }
     calls.push(method + " " + path);
     expect(path).toContain("/api/system-config/shopify/stores");
     if (method === "POST" && path.endsWith("/test")) {
@@ -19,16 +23,18 @@ test("Shopify starts disabled and requires a successful identity check", async (
     const data = method === "GET" ? {shops:shop ? [shop] : [], woo_id:null, schedules:{}, count:0, reviews:[]} : shop;
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"local"}});
   });
+  await page.addInitScript(()=>localStorage.setItem("szzsbj_auth_token","fixture"));
   await page.goto("/e2e/shopify-fixture.html");
-  await page.getByText("新增 Shopify").click();
+  await page.getByText("新增店铺").click();
+  await page.getByText("Shopify",{exact:true}).click();
   await page.getByLabel("店铺 API 域名").fill("demo.myshopify.com");
   await page.getByLabel("客户端 ID").fill("test-id");
   await page.getByLabel("客户端加密密钥").fill("test-secret");
   await page.getByText("保存 Shopify 配置").click();
-  await expect(page.getByText("启用 Shopify", {exact:true})).toBeDisabled();
-  await page.getByText("测试 Shopify 连接").click();
-  await expect(page.getByText("启用 Shopify", {exact:true})).toBeEnabled();
-  await expect(page.getByText("store.example")).toBeVisible();
+  await expect(page.getByRole("switch",{name:"启用 Shopify"})).toBeDisabled();
+  await page.getByRole("button",{name:"测试 Shopify 连接"}).click();
+  await expect(page.getByRole("switch",{name:"启用 Shopify"})).toBeEnabled();
+  await expect(page.getByText("store.example",{exact:true})).toBeVisible();
   expect(calls.some(call => call.startsWith("PUT"))).toBe(false);
 });
 
@@ -47,12 +53,12 @@ test("independent site table edits only the selected Shopify variant", async ({p
       return;
     }
     const row = {storeId:"s",id:"123",store:"demo",name:"Pan",sku:"SKU1",status:"publish",price,currency:"USD",canEditPrice:true,brands:["LYL"],variantId:"98765432101234567"};
-    const items = shopify ? [row,{...row,variantId:"2",price:"12.00",canEditPrice:false,sku:"SKU2"}] : [];
+    const items = shopify ? [row,{...row,variantId:"2",price:"12.00",canEditPrice:false,sku:"SKU2"}] : [{...row,sku:"WooSKU",variantId:undefined,price:"11.00",sources:[],points:[],descriptionLength:0,images:1,canEditPrice:false}];
     const data = {items,total:items.length,summary:{},stores:[],brands:[]};
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"local"}});
   });
   await page.goto("/e2e/shopify-products.html");
-  await page.getByText("Shopify",{exact:true}).click();
+  await expect(page.getByText("WooSKU").first()).toBeVisible({timeout:20000});
   await expect(page.getByText("USD 12.00").first()).toBeVisible();
   expect(writes).toEqual([]);
   await page.getByRole("button",{name:"修改价格",exact:true}).click();
@@ -60,6 +66,5 @@ test("independent site table edits only the selected Shopify variant", async ({p
   await page.getByRole("button",{name:"保存价格"}).click();
   await expect(page.getByText("USD 31.00").first()).toBeVisible();
   expect(writes).toEqual(["/api/shopify/products/s/123/variants/98765432101234567/price"]);
-  await page.getByText("WooCommerce",{exact:true}).click();
-  await expect(page.getByText("USD 31.00")).toHaveCount(0);
+  await expect(page.getByText("USD 11.00").first()).toBeVisible();
 });
