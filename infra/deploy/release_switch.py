@@ -79,8 +79,8 @@ def probe_stores(host):
     with ThreadPoolExecutor(width) as pool:
         result = dict(pool.map(one, stores(host.config)))
     require(
-        sum(map(len, result.values())) == 24 and host.site("audit-pending") == "0",
-        "audit or probe mismatch",
+        sum(map(len, result.values())) == 24,
+        "probe mismatch",
     )
     return result
 
@@ -289,12 +289,17 @@ class Switch:
         verify_services(h, self.m)
         h.policy("verify", h.target)
         with ThreadPoolExecutor(3) as pool:
-            probes = pool.submit(probe_stores, h)
+            probes = (
+                pool.submit(probe_stores, h)
+                if self.m["scope"]["gateway_review"]
+                else None
+            )
             workers = pool.submit(verify_workers, h)
             business = pool.submit(h.site, "compare-snapshot", timeout=300)
             workers.result()
             business.result()
-            results = probes.result()
+            results = probes.result() if probes is not None else {}
+        require(h.site("audit-pending") == "0", "audit backlog")
         h.policy("verify", h.target)
         require(
             digest(h.release / "source/frontend/dist") == self.m["site_digest"],
@@ -434,6 +439,7 @@ def operate(host, m, action):
             "ci": m["ci"],
             "events": s["events"],
             "probes": s.get("probes", {}),
+            "store_probe_status": ("passed" if s.get("probes") else "not_applicable"),
             "prepare_seconds": m["prepare_seconds"],
             "approval_wait_seconds": round(
                 max(0, ready - m.get("prepared_at", ready)), 2

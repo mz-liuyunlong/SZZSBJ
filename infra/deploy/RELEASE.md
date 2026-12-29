@@ -56,7 +56,7 @@ make release-verify
 | `activate-tag 旧SHA` | 按原版本比对后原子切换 Compose 镜像指针，仅允许旧值或本次已生效的目标值 |
 | `owner-start` / `owner-health` / `health` | 幂等启动独立审批端，确认登记和暂存、无重启循环，验证 API 健康和未登录权限拒绝 |
 | `registered` / `compare-snapshot` / `verify-business` | 验证节点注册任务、吞吐配置；对比切换前的财务、权限和历史文件摘要；独立复验当前业务只读请求 |
-| `probe 店铺 操作` / `audit-pending` | 受权网关只读核对库存、报表日期、库存健康文件非空并回读，成功返回 `PASS`，限流返回 `RATE_LIMIT`，其他失败必须报错；返回审计积压数。并发时站点也必须执行共享限流 |
+| `probe 店铺 操作` / `audit-pending` | 仅 `gateway_review=true` 时通过受权网关只读核对库存、报表日期、库存健康文件非空并回读，成功返回 `PASS`，限流返回 `RATE_LIMIT`，其他失败必须报错；所有后端发布均检查本地审计积压为零。普通发布报告的 `store_probe_status` 为 `not_applicable`，不发起外部回验。并发时站点也必须执行共享限流 |
 | `activate-static` / `before-open` / `open` | 保持维护，幂等切换静态目录，核验入口、深链、权限、队列与配置，再恢复入口并确认真实响应 |
 | `cycles` | 从本次恢复时间起观察自然派发和成功消费，返回完整周期数，至少 2 次，不主动造任务 |
 | `compatible 旧SHA` / `restore 旧SHA` | 仅确定库、策略和旧镜像均兼容时返回 `SAFE`；恢复旧镜像、审批、静态指针、入口和唯一调度，验证服务健康 |

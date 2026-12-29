@@ -90,6 +90,6 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    bash infra/deploy/production-policy.sh verify "$NEW"
    ```
 
-6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。逐店验库存、结算日期、大文件回读共 24 项。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
+6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。普通发布跳过外部回验。仅八店手册规定的网关专项变更逐店验库存、结算日期、大文件回读共 24 项。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
 
 **中断与回退。** 策略同步前失败，保持入口暂停，核实旧版本仍兼容库结构，停止新容器后才恢复旧服务、原 Beat 状态和静态版本。策略已写入或回执不明时保持停派，按原 SHA 核实登记状态；按八店手册修复同版或用审核后的还原提交前向发布。保留原队列、控制键、审计、迁移和文件卷。回退演练应验证旧 broker 中每笔任务的归属和历史文件回读。
