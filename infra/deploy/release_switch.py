@@ -106,8 +106,10 @@ def verify_services(host, m, beat=False):
     host.site("health")
 
 
-def verify_workers(host):
-    nodes = [svc + "@" + host.compose("exec", "-T", svc, "hostname") for svc in APP[1:]]
+def verify_workers(host, services=APP):
+    nodes = [
+        svc + "@" + host.compose("exec", "-T", svc, "hostname") for svc in services[1:]
+    ]
     host.compose(
         "exec",
         "-T",
@@ -143,6 +145,23 @@ def live(host, m):
         )
         check_http(host.config["origin"], host.dist)
         return
+    if "affected" in scope:
+        from scoped_release import SPLIT, read_state, snapshot, verify_state
+
+        state = read_state()
+        require(state and state["x-release"] == host.target, "scoped version mismatch")
+        rows = snapshot(host.compose)
+        verify_state(rows, state)
+        for name in SPLIT:
+            want = (
+                m["image"]
+                if name in scope["affected"]
+                else m["baseline"]["images"][name]
+            )
+            require(rows[name][1] == want, "image drift")
+        host.site("health")
+        verify_workers(host, SPLIT[:-1])
+        return
     verify_services(host, m, True)
     host.policy("verify", host.target)
     check_http(host.config["origin"], host.release / "source/frontend/dist")
@@ -153,12 +172,12 @@ def live(host, m):
 def precheck(host, m):
     scope = m["scope"]
     require(backend_version() == scope["backend"], "backend changed")
-    old = host.root / scope["backend"]
+    old = host.root / scope.get("service_state", {}).get("x-static", scope["backend"])
     history = old / "frontend-history/current.json"
     active = (
         json.loads(history.read_bytes())["sha"]
         if history.exists()
-        else scope["backend"]
+        else scope.get("service_state", {}).get("x-static", scope["backend"])
     )
     require(
         active == scope["frontend"]
@@ -166,7 +185,8 @@ def precheck(host, m):
         "frontend changed",
     )
     validate(host, m)
-    stores(host.config)
+    if "affected" not in scope:
+        stores(host.config)
     host.site("preflight")
     host.site("snapshot")
     host.site("backup-release")
@@ -430,7 +450,65 @@ def operate(host, m, action):
                     "recovery image drift",
                 )
             permission()
-            switch.run(action == "resume")
+            if "affected" in m["scope"]:
+                from scoped_release import SPLIT, STATE, switch_services
+
+                scope = m["scope"]
+
+                def check():
+                    host.site("health")
+                    require(host.site("schema") == m["head"], "schema drift")
+                    for name in scope["affected"]:
+                        require(
+                            host.flags(name) == m["baseline"]["flags"][name],
+                            "switch drift",
+                        )
+                    if any(s not in ("api", BEAT) for s in scope["affected"]):
+                        verify_workers(host, SPLIT[:-1])
+
+                if action == "resume":
+                    require(
+                        switch.state["phase"]
+                        in ("scoped-draining", "scoped-switching", "scoped-restoring"),
+                        "check journal",
+                    )
+                    host.site("scoped-restore", *scope["affected"], timeout=480)
+                    require(host.baseline(scope) == m["baseline"], "restore drift")
+                    switch.mark("restored")
+                    return
+
+                def consumers(action, names):
+                    nodes = [
+                        n + "@" + host.compose("exec", "-T", n, "hostname")
+                        for n in names
+                    ]
+                    reply = host.compose(
+                        "exec",
+                        "-T",
+                        "api",
+                        "python",
+                        "-",
+                        action,
+                        *nodes,
+                        data=(HERE / "worker_drain.py").read_bytes(),
+                        timeout=600,
+                    )
+                    require(reply == "OK", "consumer transition failed")
+
+                switch_services(
+                    host.compose,
+                    STATE,
+                    scope["service_state"],
+                    host.target,
+                    m["image"],
+                    scope["affected"],
+                    check,
+                    switch.mark,
+                    quiesce=lambda names: consumers("drain", names),
+                    resume=lambda names: consumers("resume", names),
+                )
+            else:
+                switch.run(action == "resume")
     s = switch.state
     save(
         host.folder / "report.json",
@@ -446,7 +524,12 @@ def operate(host, m, action):
             ),
             "online_drain_seconds": s.get("online_drain_seconds", 0),
             "stop_seconds": s.get("stop_seconds", {}),
-            "api_pause_seconds": round(s.get("opened", 0) - s.get("paused", 0), 2),
+            "affected": m["scope"].get("affected"),
+            "api_pause_seconds": (
+                None
+                if "affected" in m["scope"]
+                else round(s.get("opened", 0) - s.get("paused", 0), 2)
+            ),
             "total_seconds": round(time.time() - m["started"], 2),
         },
     )
