@@ -3,7 +3,7 @@ import { Button, Pagination, Space, Tag, Tooltip } from "antd";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import EmptyState from "@/shared/states/EmptyState";
-import { ready, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
+import { ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
 import type { BoardRow } from "./pendingCreationApi";
 
 type Props = {
@@ -39,14 +39,18 @@ const sub = (text: string) => <span className="wfs-create__sub">{text}</span>;
 export default function CreatedShipmentsTable(p: Props) {
   const canSelect = p.may("download") || p.may("print");
   const columns: ProColumns<Row>[] = [
-    { title: "系统打包单", width: 172, onCell: merge, render: (_, r) => <>
-      <strong>{r.pk}</strong>{r.business_test && <Tag color="orange">测试</Tag>}
+    { title: "来源 / 系统打包单", width: 172, onCell: merge, render: (_, r) => <>
+      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag>{sub(platformStatus(r))}</> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
       {r.uniform && sub(typeName(r))}
       {(r.group_count ?? 1) > 1 && <Tag color="blue" bordered={false}>{r.summary}</Tag>}
       {r.span > 1 && sub(r.groupTotal)}
     </> },
     { title: "店铺", width: 146, onCell: merge, render: (_, r) => r.store_name ?? r.store_id ?? "—" },
-    { title: "SKU · 品名", width: 174, onCell: merge, render: (_, r) => <>{r.sku}{sub(r.product_name ?? "—")}</> },
+    { title: "SKU · 品名", width: 174, onCell: merge, render: (_, r) => <>{r.source === "lingxing" ? <>
+        {r.history_items?.[0]?.sku || r.history_items?.[0]?.msku || "—"}
+        {(r.history_items?.length ?? 0) > 1 && <Tag>共 {r.history_items?.length} 项</Tag>}
+        {sub(r.history_items?.[0]?.product_name ?? "—")}
+      </> : <>{r.sku}{sub(r.product_name ?? "—")}</>}</> },
     { title: "Walmart 货件号", width: 162, render: (_, r) => <>
       <Button type="link" size="small" onClick={() => p.open(r)}>{r.shipment_id ?? "待返回"}</Button>
       {!r.uniform && sub(typeName(r))}{sub(time(r.sort_at))}
@@ -54,10 +58,10 @@ export default function CreatedShipmentsTable(p: Props) {
     { title: "目的仓 FC", width: 104, render: (_, r) => r.fc ?? "待返回" },
     { title: "箱数 / 件数", width: 133, render: (_, r) => <>
       <strong>{r.shipment_boxes ?? "—"}</strong> 箱 / {r.shipment_units ?? "—"} 件
-      {(r.shipment_boxes == null || r.shipment_units == null) && sub("待核实")}
+      {r.source === "lingxing" ? sub("申报件数") : (r.shipment_boxes == null || r.shipment_units == null) && sub("待核实")}
     </> },
     { title: "箱唛状态", width: 120, render: (_, r) => <>
-      <Tag color={r.label_state === "FAILED" ? "red" : r.print_count ? "green" : "gold"}>{labelName(r)}</Tag>
+      <Tag color={r.source === "lingxing" ? "default" : r.label_state === "FAILED" ? "red" : r.print_count ? "green" : "gold"}>{labelName(r)}</Tag>
       {r.print_count > 0 && sub(`打印 ${r.print_count} 次`)}
     </> },
     { title: "领星发货单 / 运单号", width: 200, render: (_, r) => r.shipping?.dispatches.length
@@ -74,7 +78,7 @@ export default function CreatedShipmentsTable(p: Props) {
     </> },
     { title: "操作", fixed: "right", width: 193, render: (_, r) => <Space size={0} wrap>
       <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>详情</Button>
-      {r.label_state === "FAILED" && p.may("labels") &&
+      {r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
         <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>补取箱唛</Button>}
       {ready(r) && p.may("download") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "download")}>下载箱唛</Button>}
       {ready(r) && p.may("print") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "print")}>打印</Button>}

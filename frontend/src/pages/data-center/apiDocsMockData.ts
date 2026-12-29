@@ -104,7 +104,7 @@ export const apiDocModules: ApiDocModule[] = [
         ["GET", "/api/pmc/wfs/products", "WFS 看板产品及店铺名称", "page:pmc:wfs-shipment-board:view"],
         ["GET", "/api/new-products/sku-progress/list", "首采资格", "page:products:new-product-analysis:view + action:products:new-product-analysis:first-purchase"],
         ["POST", "/api/new-products/sku-progress/purchase", "首采资格", "page:products:new-product-analysis:view + action:products:new-product-analysis:first-purchase"],
-        ["GET", "/api/pmc/wfs/pending-packing/rows", "WFS 待创建和已创建货件筛选与统计", "page:pmc:wfs-pending-packing:view"],
+        ["GET", "/api/pmc/wfs/pending-packing/rows", "WFS 待创建和已创建货件筛选与统计（含领星历史货件）", "page:pmc:wfs-pending-packing:view"],
         ["POST", "/api/pmc/wfs/pending-packing/label-batch", "WFS 批量下载或打印已存箱唛", "page:pmc:wfs-pending-packing:view + 对应 download 或 print 动作权限"],
         ["GET", "/api/pmc/wfs/pending-packing/shipping-addresses", "WFS 本店发货地址及使用次数", "page:pmc:wfs-pending-packing:view + preview 或 create"],
         ["POST", "/api/pmc/wfs/pending-packing/shipping-addresses", "WFS 新增本店发货地址", "page:pmc:wfs-pending-packing:view + action:pmc:wfs-pending-packing:create"],

@@ -48,8 +48,9 @@ class Shipping(Strict):
 def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
     targets: dict[tuple[str, str, str], list[BoardRow]] = {}
     for row in rows:
-        if row.ticket and row.shipment_id and row.store_id:
-            key = (row.ticket.source_account_ref, row.store_id, row.shipment_id)
+        account = row.ticket.source_account_ref if row.ticket else row._history_account
+        if account and row.shipment_id and row.store_id:
+            key = (account, row.store_id, row.shipment_id)
             targets.setdefault(key, []).append(row)
             row.shipping = Shipping(message="等待领星同步")
 

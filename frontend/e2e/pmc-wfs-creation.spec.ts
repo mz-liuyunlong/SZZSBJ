@@ -3052,3 +3052,25 @@ test("已创建货件只读用户不显示箱唛与导出操作", async ({ page 
   await expect.poll(() => requests.some(r => r.url.includes("keyword=PK123"))).toBeTruthy();
   expect(requests.some(r => r.method === "POST" && r.path.includes("/pending-packing/"))).toBe(false);
 });
+
+test("已创建货件显示领星历史明细且不提供箱唛操作", async ({ page }) => {
+  const history = shipmentRow(ticketView({ state: "SUCCEEDED" }), {
+    source: "lingxing", key: "lingxing:1", order_id: "lingxing:1", ticket: null, pk: "",
+    shipment_id: "HISTORY-WFS", platform_status: "CANCELLED", label_state: null,
+    shipment_boxes: null, shipment_units: 12, status: "created",
+    history_items: [
+      { sku: "SKU-A", msku: "MSKU-A", product_name: "商品甲", declared_qty: 7 },
+      { sku: "SKU-B", msku: "MSKU-B", product_name: "商品乙", declared_qty: 5 },
+    ],
+  });
+  const { requests } = await installApi(page, { rows: [history], permissions: [VIEW, ACT("download"), ACT("print"), ACT("labels")] });
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await expect(page.getByText("领星历史", { exact: true })).toBeVisible();
+  await expect(page.getByText("已取消", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("选择货件HISTORY-WFS")).toBeDisabled();
+  await expect(page.getByText("不适用", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(补取箱唛|下载箱唛|打印)$/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "HISTORY-WFS" }).click();
+  await expect(page.getByRole("dialog")).toContainText("MSKU-B");
+  expect(requests.some(r => r.path.includes("creation-operations") || r.path.endsWith("label-batch"))).toBe(false);
+});
