@@ -35,6 +35,7 @@ from app.modules.integration_sync.data_pages_real_sync import (
     _safe_scope,
     _timestamps,
     data_pages_client,
+    notify_listing_inventory_synced,
     parse_args,
 )
 
@@ -237,6 +238,7 @@ class DataPagesRealSyncRunner(BaseDataPagesRealSyncRunner):
             self.summary.mart_order_profit_rows = self._refresh_order_profit_mart()
             self.summary.mart_listing_rows = self._refresh_listing_mart()
             self.session.commit()
+            notify_listing_inventory_synced(self.session, self.summary.listing_rows)
             return self.summary
         except Exception:
             self.session.rollback()

@@ -213,6 +213,19 @@ def create_celery_app(
                 "task": "alert_scripts.prod_09",
                 "schedule": crontab(hour=1, minute=50, day_of_week="1,4"),
             },
+            # 告警补全 W-01: REPORT-03/04/05 业绩播报（UTC 01:05 = 台北 09:05）。
+            "alert-scripts-report-03": {
+                "task": "alert_scripts.report_03",
+                "schedule": crontab(hour=1, minute=5),
+            },
+            "alert-scripts-report-04": {
+                "task": "alert_scripts.report_04",
+                "schedule": crontab(hour=1, minute=5, day_of_week="1"),
+            },
+            "alert-scripts-report-05": {
+                "task": "alert_scripts.report_05",
+                "schedule": crontab(hour=1, minute=5, day_of_month="1"),
+            },
         },
     )
     # Recovery ticks accumulate without a consumer. Keep manual AI jobs routable.

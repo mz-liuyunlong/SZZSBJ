@@ -374,7 +374,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     <>
       {holder}
       {missingTranslation.length > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`有 ${missingTranslation.length} 种交易类型还没有中文名（${missingTranslation.map((t) => t.name_en).join("、")}），请通知代码维护补翻译`} />}
-      {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} />}
+      {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} action={<Button size="small" onClick={() => void lines.refetch()}>重新加载订单</Button>} />}
       <FinanceBoardFrame
         title="订单审核"
         preview={false}
@@ -462,7 +462,8 @@ function FinanceOrderReviewPage({ page }: { page: NavigationPage }) {
     <PageShell page={page} headerActions={<HelpButton title="订单审核" sections={HELP} />}>
       {periods.data ? <Workbench periods={periods.data} /> : (
         <FinanceBoardFrame title="订单审核" preview={false} loading={periods.isPending && !periods.error} subtitle="">
-          <Alert type={periods.error ? "error" : "info"} showIcon message={periods.error ? errorText(periods.error) : "正在读取期列表"} />
+          <Alert type={periods.error ? "error" : "info"} showIcon message={periods.error ? errorText(periods.error) : "正在读取期列表"}
+            action={periods.error && <Button size="small" onClick={() => void periods.refetch()}>重新加载账期</Button>} />
         </FinanceBoardFrame>
       )}
     </PageShell>

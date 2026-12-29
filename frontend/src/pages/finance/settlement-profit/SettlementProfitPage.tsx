@@ -11,7 +11,7 @@ import FinanceBoardFrame, { FinMoney } from "@/pages/finance/FinanceBoardFrame";
 import BoardTable from "@/pages/finance/payout-recon/BoardTable";
 import { getPagePermissionKey, hasPermission } from "@/shared/permissions/mockAccess";
 import {
-  isGap, isReadDenied, monthOf, previousMonth, recalcStoreMonth, spErrorText, storeOptionLabel, useSpRefresh, useStores, useSummary,
+  isGap, isReadDenied, monthOf, previousMonth, recalcStoreMonth, spErrorText, storeOptionLabel, useSpRefresh, useStores, useSummary, useProfitSnapshot,
   type ApiProfitRow,
 } from "./settlementProfitApi";
 
@@ -61,7 +61,12 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const canRecalc = hasPermission(me.data?.permissions, RECALC_PERMISSION);
   const storeParam = stores.length ? stores.join(",") : undefined;
   const [sort, setSort] = useState<ProfitSort>(null);
-  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined }, canRead);
+  const filter = { hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined };
+  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, ...filter }, canRead);
+  const loadingDetails = summary.isFetching && (summary.isPending || summary.isPlaceholderData) && !sort;
+  const snapshot = useProfitSnapshot({ ...filter, page: current, page_size: pageSize }, canRead && loadingDetails, me.data?.id);
+  const quickPage = loadingDetails && snapshot.isFetchedAfterMount && snapshot.isSuccess && snapshot.data.items.length
+    ? snapshot.data : undefined;
   const sorted = useMemo(() => sortProducts(summary.data?.items ?? [], sort, cur), [summary.data, sort, cur]);
   const visiblePage = Math.min(current, Math.max(1, Math.ceil(sorted.length / pageSize)));
   const recalcStores = useStores(month, canRead);
@@ -89,8 +94,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   }, [month, summary.data]);
 
   // 两个读取接口独立返回。授权失败时连同合计、店铺费用和缓存结果一起隐藏。
-  const denied = [summary.error, recalcStores.error].some(isReadDenied);
-  const waitingForRead = [summary, recalcStores].some(
+  const denied = [summary.error, recalcStores.error, loadingDetails && snapshot.error].some(isReadDenied);
+  const waitingForRead = (quickPage ? [recalcStores] : [summary, recalcStores]).some(
     (query) => query.isPending || (query.isFetching && !query.isFetchedAfterMount),
   );
   if (me.isPending || (canRead && !denied && waitingForRead)) {
@@ -169,7 +174,10 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "margin", fixed: "right", onCell: (r) => profitCell(r.profit_margin), title: "结算利润率", width: 110, align: "right", render: (_, r) => r.sales_revenue_usd == null ? <ProfitReason kind="margin" /> : percent(r.profit_margin) },
   ];
 
+  // 只先显示与正式列表口径相同的字段。旧快照的利润率分母不同，不可短暂展示。
   const fx = summary.isPlaceholderData ? undefined : summary.data;
+  const initialKeys = new Set(["store", "item", "sku", "quantity", "cost_usd", "profit_usd"]);
+  if (cur === "USD") initialKeys.add("sales");
   const fxPath = "财务 > 财务设置 > 资金汇率";
   const toolbar = (
     <>
@@ -197,9 +205,12 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   return (
     <PageShell page={page} headerActions={<Button href="/help/settlement-profit.html" target="_blank" rel="noopener noreferrer">？帮助</Button>}>
       {holder}
-      <FinanceBoardFrame title="结算利润" preview={false} loading={summary.isFetching} toolbar={toolbar}
+      <FinanceBoardFrame title="结算利润" preview={false} loading={summary.isFetching && !quickPage} toolbar={toolbar}
         summary={!summary.error && !recalcStores.error && recalcStores.data &&
           <>
+          {quickPage && <div role="status" className="sp-visibility"><Spin size="small" />
+            已显示第 {quickPage.page} 页入账数据，正在加载费用明细、利润率和完整合计…
+          </div>}
           {fx?.bill_fx_status === "missing" && <Alert type="warning" showIcon message={<>
             {month.slice(0, 7)} 缺资金汇率，无法换算的金额显示「缺汇率」。请财务到
             {hasPermission(me.data?.permissions, "page:finance:fx-rates:view") ? <a href="#/finance/fund-settings/fx-rates">{fxPath}</a> : fxPath} 补齐后刷新。
@@ -221,12 +232,14 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
           </>}>
         {summary.error || recalcStores.error ? <Alert type="error" showIcon message={spErrorText(summary.error ?? recalcStores.error)} /> : (
           <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`}
-            rows={summary.isPlaceholderData ? [] : sorted.slice((visiblePage - 1) * pageSize, visiblePage * pageSize)}
-            columns={columns.map(c => ({ ...c, sorter: true, sortOrder: sort && sort.key === c.key ? sort.order : null }))}
+            rows={quickPage?.items ?? (summary.isPlaceholderData ? [] : sorted.slice((visiblePage - 1) * pageSize, visiblePage * pageSize))}
+            columns={quickPage ? columns.map(c => initialKeys.has(String(c.key)) ? c : {
+              ...c, onCell: undefined, render: () => <span aria-label="加载中">…</span>,
+            }) : columns.map(c => ({ ...c, sorter: true, sortOrder: sort && sort.key === c.key ? sort.order : null }))}
             onSort={(key, order) => { setSort(order ? { key, order } : null); setCurrent(1); }}
             headerHints={headerHints} resizeKey="finance-settlement-profit" pageSize={pageSize}
             totals={fx && profitTotals(fx, cur)}
-            serverPage={{ current: visiblePage, pageSize, total: data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
+            serverPage={{ current: quickPage?.page ?? visiblePage, pageSize, total: quickPage?.total ?? data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
             emptyTitle={pending.length ? "该账期缺少商品明细" : "当前筛选下没有商品利润明细"}
             emptyText={pending.length ? `${pending.join("、")} 请核对月结状态，未结账时可重算整月。` : "请调整账期、店铺或商品筛选条件。"} />
         )}

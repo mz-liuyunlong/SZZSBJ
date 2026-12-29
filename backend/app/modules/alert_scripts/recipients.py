@@ -69,3 +69,14 @@ def targets_for_rule(session: Session, rule_code: str) -> list[str]:
     if not targets and rule_code == "ARR-05":
         targets = default_arr05_targets(session)
     return targets
+
+
+def extra_targets_for_rule(rule_code: str) -> list[str]:
+    """Extra configured groups/people for SALE-01/02/03 (W-05).
+
+    They read the same ``SZZSBJ_ALERT_SCRIPTS_TARGETS_JSON`` mapping under the
+    combined rule key. Empty list = feature unconfigured, no error.
+    """
+    if rule_code != "SALE-01/02/03":
+        return []
+    return configured_targets(rule_code)

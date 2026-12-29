@@ -1,6 +1,6 @@
 # WFS 待创建货件 API（C2a 只读列表 + C2b 建货件，迁移 0114）
 
-> 生产验证版本仅开放装箱修正、拆箱、地址管理、货件类型和本地分箱核对。装箱修改同步仓库，新增地址保存到本店。确认创建与重试返回 409 WFS_WRITE_PAUSED，真实分仓预览暂时返回 503 WFS_PREVIEW_UNAVAILABLE。后续开通需重新发布。
+> 「模拟分箱」只核对数量，不占箱、不建单。「预览分仓」调用 Walmart 试算。正式建单请先点「核对分箱」，再点「确认创建」提交 Walmart。成功后在「已创建货件」查看。生产沿用动作权限、店铺授权、回查任务就绪和防重复校验。仅已确认未发送的失败票可按权限重试，结果未知先回查。
 
 2026-12-25 更新，见 [WM-SSH-01](../../PRPs/pmc-wfs-creation-v3.md)。复用统一 `SuccessEnvelope`。C2a 不调领星、不调 Walmart，也不写任何表。
 
@@ -99,6 +99,6 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 
 前缀为 `/api/pmc/wfs/pending-packing`。沿用 `page:pmc:wfs-pending-packing:view` 以及来源账号与店铺交集。无授权返回 403，不在范围返回 404。无数据库迁移。
 
-- GET `/rows` 旧页显式传 statuses=pending、submitting、failed。新页传 created_only=true 及 statuses=created、shipped，只查询成功票。可选 created_from、created_to（确认日期，台北时间含首尾）、shipment_type（normal/its）、destination、dispatch_filter（unlinked/linked/shipped）、label_filter（attention/ready/printed）。保留原 store_id、keyword、page 和 page_size（1 至 200）。统一响应 data 额外含 destinations 与 created_counts（all、unlinked、linked、shipped、attention，按非状态筛选统计）。items 含 shipment_type、shipment_boxes、shipment_units、group_count，未知数量为 null。旧票缺分仓件数仅在箱规一致且总量吻合时换算。原有订单和领星关联依据不变。
+- GET `/rows` 旧页显式传 statuses=pending、submitting、failed。新页传 created_only=true 及 statuses=created、shipped，合并成功票和当前已映射的领星历史货件（含已取消）。相同来源账号、店铺及货件号在筛选前优先保留成功票。历史行 source=lingxing，platform_status 为平台状态，history_items 含 sku、msku、gtin、product_name、declared_qty。按领星创建日期筛选，件数为申报合计，缺项留空。order_id 为分组键，不可用于请求本地创建记录。历史行 ticket、label_state 和箱数为空，不计入箱唛筛选及待处理数。其余行 source=system。可选 created_from、created_to（确认日期，台北时间含首尾）、shipment_type（normal/its）、destination、dispatch_filter（unlinked/linked/shipped）、label_filter（attention/ready/printed）。保留原 store_id、keyword、page 和 page_size（1 至 200）。统一响应 data 额外含 destinations 与 created_counts（all、unlinked、linked、shipped、attention，按非状态筛选统计）。items 含 shipment_type、shipment_boxes、shipment_units、group_count，未知数量为 null。旧票缺分仓件数仅在箱规一致且总量吻合时换算。原有订单和领星关联依据不变。
 - POST `/label-batch` 请求样例 `{"action":"print","items":[{"operation_id":"00000000-0000-4000-8000-000000000001","shipment_id":"EXAMPLE1"}]}`。action 为 download 或 print，另需 `action:pmc:wfs-pending-packing:` 加对应动作。限 1 至 200 个不重复的操作与货件组合，源文件合计最多 64 MiB，返回合并 PDF 二进制。缺失、越权或损坏整批失败。打印复用 label_printed 事件和打印次数，按操作 ID 顺序加锁，合并成功后一次提交。422 为请求不合法或过大，409 为文件无效。重试打印前先核对打印次数。
 - 导出本页在浏览器生成 Excel，仅对有 download 权限的用户显示，不追加读取。回滚时先回退前端再回退接口。历史打印审计保留。

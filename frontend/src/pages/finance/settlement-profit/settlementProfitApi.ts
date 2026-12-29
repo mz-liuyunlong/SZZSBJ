@@ -61,7 +61,7 @@ class SummaryChanged extends Error {}
 
 // 接口按默认顺序分页。全部读完再排序，不能把某一页当成整个月。
 export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_size">, signal: AbortSignal) {
-  const pageSize = 500;
+  const pageSize = 2000;
   const read = async (page: number) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs({ ...filter, page, page_size: pageSize })}`, { signal })).data;
   const first = await read(1);
   const items = [...first.items];
@@ -74,6 +74,15 @@ export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_siz
   }
   if (items.length !== first.total) throw new SummaryChanged();
   return { ...first, items };
+}
+
+// 先取已有快照，关闭费用拆分，避免首屏等待全月账单与推广费明细。
+export function useProfitSnapshot(filter: SummaryFilter, enabled: boolean, userId?: number) {
+  return useQuery({
+    queryKey: [...SP_ROOT_KEY, "snapshot", userId, filter],
+    queryFn: async ({ signal }) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(filter)}`, { signal })).data,
+    enabled, retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
 }
 
 export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true) {

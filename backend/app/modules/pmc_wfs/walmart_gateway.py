@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from app.core.api import ApiError
 from app.integrations.walmart.client import WriteLeaseLost
-from app.modules.pmc_wfs.creation_config import verification_only
 
 CREATE = "wfs_inbound_shipment_create"
 LABEL = "wfs_shipment_label"
@@ -221,8 +220,6 @@ class WalmartCreationGateway:
         return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
 
     def check(self, snapshot, action):
-        if action == "create" and verification_only():
-            raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
         key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
         try:
             store = self.store_code(snapshot)

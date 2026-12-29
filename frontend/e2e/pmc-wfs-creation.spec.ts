@@ -2832,8 +2832,11 @@ test("地址新增后选用且失效原预览，模拟不提交", async ({ page 
   await add.getByText("保存并选用").click();
   await expect(dialog.getByText(/20 Main St, Unit B/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "测试创建" }).click();
-  await expect(page.getByText(/未占箱，未推送/)).toBeVisible();
+  await dialog.getByRole("button", { name: "模拟分箱" }).click();
+  await expect(page.getByText(/本次模拟未占箱、未提交 Walmart/)).toBeVisible();
+  await page.getByRole("button", { name: "知道了" }).click();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
 
@@ -2848,7 +2851,7 @@ test("测试单无法正式提交", async ({ page }) => {
   await dialog.getByRole("button", { name: "核对分箱" }).click();
   await expect(dialog.getByText(/本次安排后剩余/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "测试创建" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "模拟分箱" })).toBeEnabled();
   await expect(dialog.getByRole("button", { name: "预览分仓" })).toBeDisabled();
 });
 
@@ -3051,4 +3054,26 @@ test("已创建货件只读用户不显示箱唛与导出操作", async ({ page 
   await page.getByLabel("搜索已创建货件").press("Enter");
   await expect.poll(() => requests.some(r => r.url.includes("keyword=PK123"))).toBeTruthy();
   expect(requests.some(r => r.method === "POST" && r.path.includes("/pending-packing/"))).toBe(false);
+});
+
+test("已创建货件显示领星历史明细且不提供箱唛操作", async ({ page }) => {
+  const history = shipmentRow(ticketView({ state: "SUCCEEDED" }), {
+    source: "lingxing", key: "lingxing:1", order_id: "lingxing:1", ticket: null, pk: "",
+    shipment_id: "HISTORY-WFS", platform_status: "CANCELLED", label_state: null,
+    shipment_boxes: null, shipment_units: 12, status: "created",
+    history_items: [
+      { sku: "SKU-A", msku: "MSKU-A", product_name: "商品甲", declared_qty: 7 },
+      { sku: "SKU-B", msku: "MSKU-B", product_name: "商品乙", declared_qty: 5 },
+    ],
+  });
+  const { requests } = await installApi(page, { rows: [history], permissions: [VIEW, ACT("download"), ACT("print"), ACT("labels")] });
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await expect(page.getByText("领星历史", { exact: true })).toBeVisible();
+  await expect(page.getByText("已取消", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("选择货件HISTORY-WFS")).toBeDisabled();
+  await expect(page.getByText("不适用", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(补取箱唛|下载箱唛|打印)$/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "HISTORY-WFS" }).click();
+  await expect(page.getByRole("dialog")).toContainText("MSKU-B");
+  expect(requests.some(r => r.path.includes("creation-operations") || r.path.endsWith("label-batch"))).toBe(false);
 });
