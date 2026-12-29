@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, get_test_database_url
-from app.modules.integration_sync.models import IntegrationSyncConfig
+from app.modules.integration_sync.models import IntegrationSyncConfig, IntegrationSyncRun
 from app.modules.shopify import client, contracts, router, worker
 from app.modules.shopify import operations as op
 from app.modules.shopify.publish import candidates, identity, images, publish
@@ -250,12 +250,16 @@ def test_real_task_registration_store_lock_and_replay(monkeypatch):
                 publishedOnPublication=True,
             )
         ]
-        preview = worker.process(s, uuid4(), sid, None, products, lambda: None, preview=True)
+
+        def new_run():
+            return IntegrationSyncRun(id=uuid4())
+
+        preview = worker.process(s, new_run(), sid, None, products, lambda: None, preview=True)
         assert preview == {"protected": 1, "READY": 2}
         assert s.scalar(sa.select(sa.func.count()).select_from(claims).filter_by(store_id=sid)) == 0
-        result = worker.process(s, uuid4(), sid, None, products, lambda: None)
+        result = worker.process(s, new_run(), sid, None, products, lambda: None)
         assert result["review"] == result["protected"] == result["verified"] == 1
-        result = worker.process(s, uuid4(), sid, None, products, lambda: None)
+        result = worker.process(s, new_run(), sid, None, products, lambda: None)
         assert result["UNKNOWN_CREATE"] == 1 and result["protected"] == 2
         # Both platforms may independently publish the same item. A Shopify
         # record has no authority over the absence of that product on Woo.
@@ -268,7 +272,7 @@ def test_real_task_registration_store_lock_and_replay(monkeypatch):
         )
         worker.reconcile(s, sid, products)
         worker.reconcile(s, sid, [])
-        dry = worker.process(s, uuid4(), sid, None, [], lambda: None, preview=True)
+        dry = worker.process(s, new_run(), sid, None, [], lambda: None, preview=True)
         assert dry["protected"] == 2
         assert s.scalar(sa.select(sa.func.count()).select_from(claims).filter_by(store_id=sid)) == 2
         tx.rollback()
