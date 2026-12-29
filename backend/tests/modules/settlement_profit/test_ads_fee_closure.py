@@ -309,6 +309,9 @@ def _sem_snapshot(**changes):
         {"ad_period_coverage_gaps": ["sem"]},
         {"sem_pending_charges": ["pending"]},
         {"ad_unresolved_rows": 1},
+        {"ad_unresolved_rows": 2, "offsite_pending_debits": 1},
+        {"ad_unresolved_rows": 1, "offsite_pending_debits": 2},
+        {"ad_unresolved_rows": None, "offsite_pending_debits": None},
         {"store_profit": {"line_count": 9}},
     ],
 )
@@ -320,6 +323,21 @@ def test_sem_zero_requires_matching_evidence_for_every_period_of_this_store(issu
     del records["2", "b"]
     assert service._confirmed_sem_stores(expected, records) == {"1"}
     records["1", "extra"] = _sem_snapshot()
+    assert not service._confirmed_sem_stores(expected, records)
+
+
+def test_only_offsite_pending_debits_do_not_block_sem_zero():
+    expected = {("1", key): (10, None) for key in ("a", "b")}
+    records = {
+        ("1", "a"): _sem_snapshot(
+            ad_unresolved_rows=2,
+            offsite_pending_debits=2,
+            ad_period_coverage_gaps=["sp", "sb", "sv"],
+        ),
+        ("1", "b"): _sem_snapshot(),
+    }
+    assert service._confirmed_sem_stores(expected, records) == {"1"}
+    records["1", "a"].detail["sem_pending_charges"] = ["pending"]
     assert not service._confirmed_sem_stores(expected, records)
 
 

@@ -258,12 +258,18 @@ def _confirmed_sem_stores(
         detail = row.detail or {}
         snapshot = detail.get("store_profit") or {}
         coverage_gaps = detail.get("ad_period_coverage_gaps")
+        # 站外待核扣款也计入广告待核总数。仅排除能明确归属站外的笔数，保留未知异常。
+        unresolved = detail.get("ad_unresolved_rows")
+        offsite = detail.get("offsite_pending_debits", 0)
         if (
             snapshot.get("line_count") != expected[store, key][0]
             or detail.get("sem_pending_charges") != []
             or not isinstance(coverage_gaps, list)
             or "sem" in coverage_gaps
-            or detail.get("ad_unresolved_rows") != 0
+            or type(unresolved) is not int
+            or type(offsite) is not int
+            or unresolved < 0
+            or unresolved != offsite
         ):
             confirmed.discard(store)
             continue
