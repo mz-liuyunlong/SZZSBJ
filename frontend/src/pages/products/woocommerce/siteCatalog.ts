@@ -17,18 +17,15 @@ export function platformOffsets(offset: number, woo: number, shop: number) {
 
 export async function fetchSiteCatalog(platform: Platform, query: URLSearchParams, signal: AbortSignal): Promise<SiteCatalog> {
   if (platform === "WooCommerce") return fetchWooProducts(query, signal);
-  const brands = query.getAll("brand");
-  const unsupported = (brands.length && !brands.includes("LYLHZRMDGC")) || query.has("link_status");
   const shopQuery = new URLSearchParams(query);
-  shopQuery.delete("brand");
+  if (shopQuery.get("sort_key") === "createdAt") shopQuery.set("sort_key", "listedAt");
   const wooOnlyStatus = ["pending", "private"].includes(query.get("status") ?? "");
   if (wooOnlyStatus) shopQuery.set("status", "all");
   const shopReader: Reader = async (params, abort) => {
     const data = await fetchShopifyProducts(params, abort);
-    return { ...data, brands: ["LYLHZRMDGC"], ...(wooOnlyStatus ? { items: [], total: 0 } : {}) };
+    return { ...data, ...(wooOnlyStatus ? { items: [], total: 0 } : {}) };
   };
   if (platform === "Shopify") return shopReader(shopQuery, signal);
-  if (unsupported) return fetchWooProducts(query, signal);
   const size = Number(query.get("page_size"));
   const start = (Number(query.get("page")) - 1) * size;
   const initial = Math.floor(start / (2 * size)) + 1;
@@ -77,5 +74,5 @@ export async function fetchSiteCatalog(platform: Platform, query: URLSearchParam
   }
   const summary = {...w.summary};
   for (const [key,count] of Object.entries(s.summary)) summary[key] = (summary[key] ?? 0) + count;
-  return {items, total:w.total+s.total, summary, stores:w.stores, brands:[...new Set([...w.brands,...s.brands])]};
+  return {items, total:w.total+s.total, summary, stores:[...w.stores,...s.stores], brands:[...new Set([...w.brands,...s.brands])]};
 }

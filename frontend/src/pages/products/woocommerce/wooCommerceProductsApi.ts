@@ -26,8 +26,8 @@ export async function saveWooRules(rules: Rules) {
 }
 
 export type WooDescription = { points: string[]; shortDescription: string; longDescription: string };
-export async function fetchWooDescription(storeId: string, productId: string, signal?: AbortSignal) {
-  return (await backendRequest<WooDescription>(`${base}/description/${encodeURIComponent(storeId)}/${encodeURIComponent(productId)}`, { signal })).data;
+export async function fetchWooDescription(storeId: string, productId: string, signal?: AbortSignal, platform?: WooProductRow["platform"]) {
+  return (await backendRequest<WooDescription>(`${platform === "shopify" ? shopifyBase : base}/description/${encodeURIComponent(storeId)}/${encodeURIComponent(productId)}`, { signal })).data;
 }
 
 export async function updateWooProductPrice(storeId: string, productId: string, price: string, expectedPrice: string, currency: string) {
@@ -51,7 +51,7 @@ export async function fetchWooPublishRecords(page: number, pageSize: number, sig
 }
 
 const shopifyBase = "/api/shopify/products";
-export async function fetchShopifyProducts(query: URLSearchParams, signal?: AbortSignal) {
+export async function fetchShopifyProducts(query: URLSearchParams, signal?: AbortSignal): Promise<WooCatalog> {
   const data = (await backendRequest<WooCatalog>(shopifyBase + "?" + query.toString(), { signal })).data;
   // Fail closed if a partial response lacks the variant identity. Never route to Woo.
   return { ...data, items: data.items.map(row => ({

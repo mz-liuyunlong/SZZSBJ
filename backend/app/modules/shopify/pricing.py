@@ -2,7 +2,6 @@
 
 from decimal import Decimal
 from typing import Annotated, Literal
-from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -13,10 +12,11 @@ from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_session_factory
 from app.modules.iam.rbac_repository import RbacRepository
-from app.modules.woocommerce_products.permissions import deny_scope
+from app.modules.woocommerce_products.permissions import LISTING_VIEW, deny_scope
 from app.modules.woocommerce_products.price_edit import PriceEditRequest
 from app.modules.woocommerce_products.router import PRICE_EDIT_PERMISSION, CatalogReader
 
+from . import catalog as view
 from .client import Client, Rejected, check
 from .contracts import PREFIX
 from .operations import PRICE
@@ -66,6 +66,8 @@ def listing(
     status: Literal["all", "publish", "draft", "other"] = "all",
     sort_key: str = "createdAt",
     sort_order: Literal["ascend", "descend"] = "descend",
+    brand: Annotated[list[str] | None, Query()] = None,
+    link_status: Literal["all", "linked", "unlinked"] = "all",
 ) -> SuccessEnvelope[dict, None]:
     with get_session_factory()() as s:
         allowed = scope(s, principal)
@@ -87,83 +89,84 @@ def listing(
         items = []
         summary = dict(all=0, publish=0, draft=0, other=0)
         can_write = has_permission(principal, PRICE_EDIT_PERMISSION)
-        for sid, shop in shops.items():
+        accounts = None
+        if not has_permission(principal, LISTING_VIEW):
+            accounts = set()
+        elif allowed is not None:
+            accounts = RbacRepository(s).resolve_business_scope(
+                principal, scope_type="source_account"
+            )
+        index = (
+            view.listings(s, accounts)
+            if any(x["synced_at"] for x in shops.values())
+            else view.ListingIndex()
+        )
+        term = keyword.strip().casefold()
+        brands = set()
+        for shop in shops.values():
             if not shop["synced_at"]:
                 continue
-            # Project only the fields used by the table, one row per variant.
-            result = s.execute(
-                sa.text("""
-                SELECT split_part(gid,'/',5) AS pid, snapshot->>'title' AS title,
-                    snapshot->>'handle' AS handle, snapshot->>'status' AS status,
-                    snapshot->'publishedOnPublication' AS published,
-                    split_part(v->>'id','/',5) AS vid, v->>'sku' AS sku, v->>'price' AS price
-                FROM dim_shopify_products
-                CROSS JOIN LATERAL jsonb_array_elements(snapshot->'variants') AS v
-                WHERE store_id=:sid AND seen_at=:stamp
-            """),
-                dict(sid=sid, stamp=shop["synced_at"]),
-            ).mappings()
-            for p in result:
-                fields = dict(name=p.title, sku=p.sku or "", id=p.pid)
-                if keyword and not any(
-                    keyword.casefold() in x.casefold()
-                    for x in (fields.values() if search_type == "all" else [fields[search_type]])
-                ):
+            for row in view.rows(s, shop, index, can_write and editable(shop)):
+                brands.update(row["brands"])
+                if brand and not set(brand).intersection(row["brands"] or ["missing"]):
                     continue
-                state = (
-                    "publish"
-                    if p.status == "ACTIVE" and p.published is True
-                    else "draft"
-                    if p.status == "DRAFT"
-                    else "other"
-                )
+                if link_status != "all" and (link_status == "linked") != bool(row["sources"]):
+                    continue
+                fields = ("name", "sku", "id") if search_type == "all" else (search_type,)
+                if term and not any(term in row[k].casefold() for k in fields):
+                    if search_type != "all" or not any(
+                        term in source[k].casefold()
+                        for source in row["sources"]
+                        for k in ("itemId", "storeName", "msku")
+                        if source[k]
+                    ):
+                        continue
                 summary["all"] += 1
-                summary[state] += 1
-                if status not in ("all", state):
-                    continue
-                items.append(
-                    dict(
-                        **fields,
-                        variantId=p.vid,
-                        platform="shopify",
-                        storeId=str(sid),
-                        store=shop["domain"],
-                        brands=[shop["brand"]],
-                        status=state,
-                        price=p.price,
-                        currency="USD",
-                        regularPrice="",
-                        lastSyncedAt=shop["synced_at"].isoformat(),
-                        url=f"https://{shop['domain']}/products/{quote(p.handle, safe='')}"
-                        if state == "publish" and p.handle
-                        else "",
-                        canEditPrice=can_write and editable(shop) and state == "publish",
-                    )
-                )
-
-        def order(r):
-            key = (
-                Decimal(r["price"])
-                if sort_key == "price"
-                else r.get(sort_key)
-                if sort_key in ("name", "sku", "store", "status")
-                else int(r["id"])
-            )
-            return key, r["storeId"], r["variantId"]
-
-        items.sort(key=order, reverse=sort_order == "descend")
+                summary[row["status"]] += 1
+                if status in ("all", row["status"]):
+                    items.append(row)
+        view.sort_rows(items, sort_key, sort_order)
         start = (page - 1) * page_size
+        selected = items[start : start + page_size]
+        for sid, shop in shops.items():
+            group = [r for r in selected if r["storeId"] == str(sid)]
+            if group:
+                details = view.descriptions(s, shop, {r["id"] for r in group})
+                for r in group:
+                    r.update(details.get(r["id"]) or view.description(None))
         return success_response(
             request,
             data=dict(
-                items=items[start : start + page_size],
+                items=selected,
                 total=len(items),
                 summary=summary,
-                stores=[],
-                brands=[],
+                stores=[dict(value=str(sid), label=shop["domain"]) for sid, shop in shops.items()],
+                brands=sorted(brands),
             ),
             meta=None,
         )
+
+
+@router.get("/description/{store_id}/{product_id}", operation_id="getShopifyProductDescription")
+def description(
+    request: Request, store_id: UUID, product_id: Number, principal: CatalogReader
+) -> SuccessEnvelope[dict, None]:
+    with get_session_factory()() as s:
+        allowed = scope(s, principal)
+        if allowed is not None and str(store_id) not in allowed:
+            deny_scope()
+        shop = (
+            s.execute(sa.select(stores.c.id, stores.c.synced_at).where(stores.c.id == store_id))
+            .mappings()
+            .first()
+        )
+        if (
+            not shop
+            or not shop["synced_at"]
+            or not (result := view.descriptions(s, shop, [product_id], False).get(product_id))
+        ):
+            raise ApiError(code="SHOPIFY_PRODUCT_NOT_FOUND", status_code=404)
+        return success_response(request, data=result, meta=None)
 
 
 def live(client, gid, vid, sku, price):

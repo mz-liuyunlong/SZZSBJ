@@ -44,6 +44,10 @@ test("independent site table edits only the selected Shopify variant", async ({p
   await page.route("/api/**", async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
+    if (path === "/api/shopify/products/description/s/123") {
+      await route.fulfill({json:{success:true,data:{points:[],shortDescription:"",longDescription:"Shopify full description"},error:null,meta:null,request_id:"local"}});
+      return;
+    }
     const shopify = path === "/api/shopify/products";
     if (req.method() === "PUT") {
       writes.push(path);
@@ -52,13 +56,18 @@ test("independent site table edits only the selected Shopify variant", async ({p
       await route.fulfill({json:{success:true,data:{price},error:null,meta:null,request_id:"local"}});
       return;
     }
-    const row = {storeId:"s",id:"123",store:"demo",name:"Pan",sku:"SKU1",status:"publish",price,currency:"USD",canEditPrice:true,brands:["LYL"],variantId:"98765432101234567"};
-    const items = shopify ? [row,{...row,variantId:"2",price:"12.00",canEditPrice:false,sku:"SKU2"}] : [{...row,sku:"WooSKU",variantId:undefined,price:"11.00",sources:[],points:[],descriptionLength:0,images:1,canEditPrice:false}];
+    const row = {storeId:"s",id:"123",store:"demo",name:"Pan",sku:"SKU1",status:"publish",price,currency:"USD",canEditPrice:true,brands:["LYL"],images:6,imageUrl:"https://cdn.shopify.com/test.jpg",manageStock:true,stockStatus:"instock",stockQuantity:17,points:["test"],longDescription:"Full text",descriptionTruncated:true,descriptionLength:900,sources:[{account:"primary",storeId:"1",storeName:"CN01",itemId:"21805216393",url:"https://www.walmart.com/ip/21805216393",msku:"SKU1-1A",brand:"Brand",salePrice:"19.99",saleCurrency:"USD"}],variantId:"98765432101234567"};
+    const items = shopify ? [row,{...row,variantId:"2",price:"12.00",canEditPrice:false,sku:"SKU2",manageStock:false,stockQuantity:null,sources:[]}] : [{...row,sku:"WooSKU",variantId:undefined,price:"11.00",sources:[],points:[],descriptionLength:0,images:1,canEditPrice:false}];
     const data = {items,total:items.length,summary:{},stores:[],brands:[]};
     await route.fulfill({json:{success:true,data,error:null,meta:null,request_id:"local"}});
   });
   await page.goto("/e2e/shopify-products.html");
   await expect(page.getByText("WooSKU").first()).toBeVisible({timeout:20000});
+  for (const label of ["17 件","未跟踪库存","6 张","长描述已填写","21805216393","SKU1-1A","19.99"]) {
+    await expect(page.getByText(label).first()).toBeVisible();
+  }
+  await page.getByLabel("查看完整商品描述").first().hover();
+  await expect(page.getByText("Shopify full description")).toBeVisible();
   await expect(page.getByText("USD 12.00").first()).toBeVisible();
   expect(writes).toEqual([]);
   await page.getByRole("button",{name:"修改价格",exact:true}).click();

@@ -13,6 +13,8 @@ from app.modules.woocommerce_config.client import (
 )
 from app.modules.woocommerce_config.service import _decrypt
 
+from .operations import DETAILS, VARIANT_FIELDS
+
 ENDPOINT = "/admin/api/2026-10/graphql.json"
 HOST_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com"
 LIMIT = 8 * 1024 * 1024
@@ -20,12 +22,25 @@ INFO = """query {shop{id myshopifyDomain primaryDomain{host} currencyCode}
  currentAppInstallation{accessScopes{handle}}}"""
 PUBS = """query($c:String){publications(first:50,after:$c){
  nodes{id autoPublish catalog{title}} pageInfo{hasNextPage endCursor}}}"""
-PRODUCTS = """query($c:String,$pub:ID!,$q:String){products(first:20,after:$c,query:$q){
- nodes{id title handle tags status publishedOnPublication(publicationId:$pub)
- variants(first:10){nodes{id sku price} pageInfo{hasNextPage endCursor}}
- media(first:1){nodes{status}}} pageInfo{hasNextPage endCursor}}}"""
-VARIANTS = """query($c:String,$id:ID!){product(id:$id){variants(first:100,after:$c){
- nodes{id sku price} pageInfo{hasNextPage endCursor}}}}"""
+PRODUCTS = (
+    """query($c:String,$pub:ID!,$q:String){products(first:10,after:$c,query:$q){
+ nodes{id title handle tags status """
+    + DETAILS
+    + """ publishedOnPublication(publicationId:$pub)
+ variants(first:5){nodes{"""
+    + VARIANT_FIELDS
+    + """} pageInfo{hasNextPage endCursor}}
+ media(first:10){nodes{id status ... on MediaImage{image{url}}} pageInfo{hasNextPage endCursor}}}
+ pageInfo{hasNextPage endCursor}}}"""
+)
+VARIANTS = (
+    """query($c:String,$id:ID!){product(id:$id){variants(first:100,after:$c){
+ nodes{"""
+    + VARIANT_FIELDS
+    + """} pageInfo{hasNextPage endCursor}}}}"""
+)
+MEDIA_PAGE = """query($c:String,$id:ID!){product(id:$id){media(first:100,after:$c){
+ nodes{id status ... on MediaImage{image{url}}} pageInfo{hasNextPage endCursor}}}}"""
 COUNTS = """query {productsCount(limit:null){count precision}
  productVariantsCount(limit:null){count precision}}"""
 
@@ -105,12 +120,11 @@ class Client:
             raise Rejected("SHOPIFY_MUTATION_REJECTED")
         return result
 
-    def pages(self, query, key, **variables):
-        cursor = None
-        seen = set()
+    def pages(self, query, key, *, cursor=None, **variables):
+        seen = {cursor}
         while True:
             data = self.api(query, c=cursor, **variables)
-            page = (data["product"] if key == "variants" else data)[key]
+            page = (data["product"] if key in ("variants", "media") else data)[key]
             yield from page["nodes"]
             info = page["pageInfo"]
             if not info["hasNextPage"]:
@@ -145,12 +159,16 @@ class Client:
 
     def products(self, q=None):
         for product in self.pages(PRODUCTS, "products", pub=self.pub, q=q):
-            vs = product["variants"]
-            product["variants"] = (
-                list(self.pages(VARIANTS, "variants", id=product["id"]))
-                if vs["pageInfo"]["hasNextPage"]
-                else vs["nodes"]
-            )
+            for field, query in (("variants", VARIANTS), ("media", MEDIA_PAGE)):
+                connection = product[field]
+                info = connection["pageInfo"]
+                if info["hasNextPage"]:
+                    check(bool(info["endCursor"]), "SHOPIFY_CURSOR_INVALID")
+                    connection["nodes"].extend(
+                        self.pages(query, field, cursor=info["endCursor"], id=product["id"])
+                    )
+                    connection["pageInfo"] = {"hasNextPage": False}
+            product["variants"] = product["variants"]["nodes"]
             yield product
 
     def counts(self):

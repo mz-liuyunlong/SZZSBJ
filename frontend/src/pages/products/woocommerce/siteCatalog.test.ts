@@ -35,3 +35,12 @@ describe("independent site table",()=>{
     expect(data.warning).toContain("Shopify");
   });
 });
+
+it("forwards brand and link filters to both platforms",async()=>{
+  vi.mocked(fetchWooProducts).mockImplementation(reader("w",1));
+  vi.mocked(fetchShopifyProducts).mockImplementation(reader("s",1));
+  const query=new URLSearchParams("page=1&page_size=5&brand=HIJUNMI&link_status=linked");
+  const data=await fetchSiteCatalog("all",query,signal);
+  expect(data.items.map(row=>row.id)).toEqual(["w0","s0"]);
+  expect(vi.mocked(fetchShopifyProducts).mock.calls.at(-1)?.[0].toString()).toBe(query.toString());
+});

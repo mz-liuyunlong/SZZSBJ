@@ -20,13 +20,24 @@ PUBLISH = """mutation($id:ID!,$pub:ID!){
  publishablePublish(id:$id,input:[{publicationId:$pub}]){
  publishable{... on Product{id}}
  userErrors{field message}}}"""
-GET = """query($id:ID!,$pub:ID!){
+DETAILS = "vendor createdAt publishedAt descriptionHtml"
+VARIANT_FIELDS = (
+    "id sku price compareAtPrice inventoryItem{tracked} "
+    "inventoryQuantity inventoryPolicy availableForSale image{url}"
+)
+GET = (
+    """query($id:ID!,$pub:ID!){
  product(id:$id){
- id title handle tags status publishedOnPublication(publicationId:$pub)
+ id title handle tags status """
+    + DETAILS
+    + """ publishedOnPublication(publicationId:$pub)
  variants(first:2){
- nodes{id sku price}}
+ nodes{"""
+    + VARIANT_FIELDS
+    + """}}
  media(first:40){
  nodes{id status ... on MediaImage{image{url}}} pageInfo{hasNextPage}}}}"""
+)
 DUP = """query($sku:String!,$title:String!,$h:ProductIdentifierInput!){
  productByIdentifier(identifier:$h){id}
  productVariants(first:50,query:$sku){nodes{sku product{id}} pageInfo{hasNextPage}}

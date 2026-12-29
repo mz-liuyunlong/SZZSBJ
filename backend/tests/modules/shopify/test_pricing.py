@@ -1,4 +1,5 @@
 import os
+from datetime import UTC, datetime
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ from starlette.requests import Request
 from app.core.api import ApiError
 from app.core.auth import Principal
 from app.core.config import get_settings, get_test_database_url
+from app.modules.data_pages.models import ListingManagementCurrentMart, WalmartListingDimension
 from app.modules.shopify import pricing, router, worker
 from app.modules.shopify.schema_0161 import stores
 from app.modules.woocommerce_products.price_edit import PriceEditRequest
@@ -41,9 +43,21 @@ def test_variant_price_only(monkeypatch):
         identity = dict(domain="example.com", shop_gid="shop", publication="online")
         gid = "gid://shopify/Product/123"
         vid = "gid://shopify/ProductVariant/98765432101234567"
-        v = dict(id=vid, sku="a", price="25.00")
+        v = dict(
+            id=vid, sku="a", price="25.00", inventoryItem={"tracked": True}, inventoryQuantity=12
+        )
         product = dict(
-            id=gid, title="Pan", handle="pan", status="ACTIVE", publishedOnPublication=True
+            id=gid,
+            title="Pan",
+            handle="pan",
+            status="ACTIVE",
+            publishedOnPublication=True,
+            vendor="Vendor",
+            descriptionHtml="<p>" + ("abc" * 1000) + "</p>",
+            media=dict(
+                nodes=[dict(status="READY", image={"url": "https://cdn.shopify.com/1"})],
+                pageInfo={"hasNextPage": False},
+            ),
         )
         with factory.begin() as s:
             s.execute(
@@ -60,6 +74,29 @@ def test_variant_price_only(monkeypatch):
                     **identity,
                 )
             )
+            for account in ("primary", "other"):
+                ident = dict(
+                    source_account_ref=account,
+                    store_id="CN01",
+                    item_id="21805216393",
+                    msku="a",
+                    local_sku="YC",
+                )
+                s.execute(
+                    WalmartListingDimension.__table__.insert().values(
+                        **ident, synced_at=datetime.now(UTC)
+                    )
+                )
+                s.execute(
+                    ListingManagementCurrentMart.__table__.insert().values(
+                        **ident,
+                        calculated_at=datetime.now(UTC),
+                        sale_price_amount=23,
+                        sale_price_currency_code="USD",
+                        strike_price_amount=29,
+                        brand="Example",
+                    )
+                )
             worker.reconcile(
                 s,
                 sid,
@@ -85,6 +122,33 @@ def test_variant_price_only(monkeypatch):
             return pricing.edit(req, sid, "123", vid.split("/")[-1], body, actor, actor)
 
         assert len(listing()) == 2
+        linked = pricing.listing(
+            req, actor, 1, 50, "pan", brand=["Vendor"], link_status="linked"
+        ).data
+        assert linked["total"] == 1
+        assert pricing.listing(req, actor, 1, 50, "21805216393").data["total"] == 1
+        row = linked["items"][0]
+        assert row["stockQuantity"] == 12 and row["images"] == 1
+        assert row["imageUrl"] == "https://cdn.shopify.com/1"
+        assert row["descriptionTruncated"]
+        assert pricing.description(req, sid, "123", actor).data["longDescription"] == "abc" * 1000
+        assert len(row["sources"]) == 2
+        assert row["sources"][0]["itemId"] == "21805216393"
+        assert row["sources"][0]["salePrice"] == "23.0000"
+        assert row["sources"][0]["strikePrice"] == "29.0000"
+        with monkeypatch.context() as mp:
+            repo = Mock()
+            mp.setattr(pricing, "RbacRepository", lambda _: repo)
+            repo.resolve_business_scope.return_value = {f"shopify:{sid}", "primary"}
+            limited = Principal("2", frozenset({pricing.LISTING_VIEW}), False)
+            result = pricing.listing(req, limited, 1, 50, "pan", link_status="linked").data
+            assert [src["account"] for src in result["items"][0]["sources"]] == ["primary"]
+            denied = Principal("3", frozenset(), False)
+            assert (
+                pricing.listing(req, denied, 1, 50, "pan", link_status="linked").data["total"] == 0
+            )
+            with pytest.raises(ApiError):
+                pricing.description(req, uuid4(), "123", limited)
         assert all(r["canEditPrice"] for r in listing())
         with engine.begin() as rival:
             rival.execute(

@@ -31,3 +31,9 @@
 | 一次性历史脚本、CSV 和 Excel | ARCHIVE_ONLY | 仅为验收背景，不导入密钥或作为商品来源 | 线上不依赖，不回放历史批次 |
 
 空 SKU、标题相似或多候选只提供冲突证据。图片、标题沿用正式 Listing 与有效监控结果。权限沿用现有配置和任务授权，凭据加密、日志不含令牌。停用目标可回退，映射可从平台重建，未决声明须保留。调查仅依据仓库和用户提供的验收输出，无生产读写。
+
+### 独立站商品表格
+
+Shopify 同步读取 vendor、createdAt、publishedAt、descriptionHtml、全部媒体页及变体页，保存变体图、库存跟踪、数量、库存策略、可售状态和对比价。沿用 dim_shopify_products.snapshot，商品描述按页读取并转纯文本。完整描述接口仅查当前授权店铺的最近完整快照。
+
+本地只读匹配使用 biz_shopify_publish_items 的已验证声明、商品标记和 dim_walmart_listings。按来源账号、店铺、商品 ID 对齐 mart_listing_management_current，复用 Woo 的监控成交价和划线价优先级。多候选不猜测，多个店铺的同一商品 ID 保留各自来源。筛选和搜索在来源权限过滤之后执行。页面读不请求外部平台。
