@@ -1,3 +1,4 @@
+import ShopifyPanel from "./ShopifyPanel";
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import {
   Alert,
@@ -400,6 +401,7 @@ function WooCommerceIntegrationPanel() {
           />
         </div>
       </Card>
+      {canManage && <ShopifyPanel stores={stores} />}
 
       <Modal
         title={editing ? "编辑 WooCommerce 店铺" : "新增 WooCommerce 店铺"}
