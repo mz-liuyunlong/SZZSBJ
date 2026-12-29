@@ -13,6 +13,8 @@ Windows 设置非敏感的 `RELEASE_HOST` 为本机受信 SSH 别名，`python i
 
 `plan` 对比前后端实际版本。仅文档不切换，纯前端仅用原子静态发布器。`blocked`、`review`、未判明的动态迁移、审批策略差异及未经审核的热修复必须走人工复核流程。历史 0159 动态函数替换仍须独立复核。后端准备会读线上容器，建立版本目录，在等待 CI 时预构建镜像并逐个执行候选容器开关检查。不会停服或执行迁移。重跑复验同一清单。若复验失败，保留原记录，由负责人审查、归档失效准备目录后再准备，禁止覆盖已使用的发布目录。
 
+正常从终端运行时，`release-prepare` 在 systemd 单元启动后立即返回。此时只代表已启动。用 `release-status` 查看 `preparation.json`，依次为 starting、building、checking-ci、staging-static、ready。前端构建在 CI 中执行，后台等待完整 CI 成功后下载同次制品。已有清单复验可直接进入 ready。失败、无状态或长时间未更新时查 `journalctl -u release-$TARGET`，尤其是站点加载或计划核对阶段的早期错误。旧版清单需先重跑准备以生成就绪回执。
+
 ## 主机契约
 
 `/etc/release-control/site.json` 及引用的可执行文件必须归 root 所有，父目录不可由其他账号写入。只在受信主机配置以下字段。
@@ -38,7 +40,7 @@ make release-status
 make release-verify
 ```
 
-没有清单时 `deploy-prod` 先准备。缺批准时停在准备完成阶段，退出码 2。通过 `journalctl -u release-$TARGET` 查看提示。清单、阶段、异常类型与耗时报告在该次状态目录，`failure.json` 为上次异常历史，最终结果以 `state.json` 和 `report.json` 为准。`approval_wait_seconds` 为清单生成到开始执行的时间，包含人工等待和再次校验。API 窗口为入口暂停到恢复的回执时间差。`release-verify` 仅复核当前服务和站点，不重新迁移或切换。
+`deploy-prod` 只消费 ready 且摘要一致的清单。缺清单或校验失败立即退出，不触发 CI、下载制品或构建镜像。缺批准时停在准备完成阶段，退出码 2。通过 `journalctl -u release-$TARGET` 查看提示。清单、阶段、异常类型与耗时报告在该次状态目录，`failure.json` 为上次异常历史，最终结果以 `state.json` 和 `report.json` 为准。`approval_wait_seconds` 为清单生成到开始执行的时间，包含人工等待和再次校验。`online_drain_seconds` 记录停派后在线排空和版本复核耗时。API 窗口为入口暂停到恢复的回执时间差。`release-verify` 仅复核当前服务和站点，不重新迁移或切换。
 
 ## 站点命令验收表
 
@@ -48,13 +50,13 @@ make release-verify
 |---|---|
 | `preflight` | 确认本次所需站点命令全部可用，审批端跟随登记，唯一调度、文件暂存、数据库备份及恢复路径健康；需要范围备份时确保已设置可执行 `DB_BACKUP_HOOK` |
 | `snapshot` / `backup-release` | 只读记录有代表性的历史账期、利润汇总、权限、队列和原件摘要；另行备份切换入口、审批历史与配置、旧版镜像和静态指针 |
-| `pause` / `idle` / `freeze-check` | 暂停 API 并核实维护响应；对所有 Worker 的 active、reserved、scheduled、broker 未确认消息、审批队列、在途业务锁和远端任务返回 `IDLE` 或 `BUSY`，缺应答应失败；最后确认财务基线和队列稳定 |
+| `pause` / `idle` / `freeze-check` | 停 Beat 后先在 API 在线时轮询 idle，最多等约 180 秒。暂停 API 并核实维护响应后再查一次 idle，非空即中止。对所有 Worker 的 active、reserved、scheduled、broker 未确认消息、审批队列、在途业务锁和远端任务返回 `IDLE` 或 `BUSY`，缺应答应失败；最后确认财务基线和队列稳定 |
 | `owner-stop` / `stopped` | 停审批端并核实旧服务与全部容器停止，队列已空，Redis 保持运行 |
 | `schema` / `schema-check` | 返回数据库当前单一版本；检查目标迁移对象、保护触发器和数据兼容性 |
 | `activate-tag 旧SHA` | 按原版本比对后原子切换 Compose 镜像指针，仅允许旧值或本次已生效的目标值 |
 | `owner-start` / `owner-health` / `health` | 幂等启动独立审批端，确认登记和暂存、无重启循环，验证 API 健康和未登录权限拒绝 |
 | `registered` / `compare-snapshot` / `verify-business` | 验证节点注册任务、吞吐配置；对比切换前的财务、权限和历史文件摘要；独立复验当前业务只读请求 |
-| `probe 店铺 操作` / `audit-pending` | 受权网关只读核对库存、报表日期、库存健康文件非空并回读，成功返回 `PASS`，限流返回 `RATE_LIMIT`，其他失败必须报错；返回审计积压数。并发时站点也必须执行共享限流 |
+| `probe 店铺 操作` / `audit-pending` | 仅 `gateway_review=true` 时通过受权网关只读核对库存、报表日期、库存健康文件非空并回读，成功返回 `PASS`，限流返回 `RATE_LIMIT`，其他失败必须报错；所有后端发布均检查本地审计积压为零。普通发布报告的 `store_probe_status` 为 `not_applicable`，不发起外部回验。并发时站点也必须执行共享限流 |
 | `activate-static` / `before-open` / `open` | 保持维护，幂等切换静态目录，核验入口、深链、权限、队列与配置，再恢复入口并确认真实响应 |
 | `cycles` | 从本次恢复时间起观察自然派发和成功消费，返回完整周期数，至少 2 次，不主动造任务 |
 | `compatible 旧SHA` / `restore 旧SHA` | 仅确定库、策略和旧镜像均兼容时返回 `SAFE`；恢复旧镜像、审批、静态指针、入口和唯一调度，验证服务健康 |

@@ -73,7 +73,7 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    bash infra/deploy/production-policy.sh preview "$NEW"
    ```
 
-4. 切入维护窗口，停派并暂停入口，先停唯一 Beat，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列，再停 Worker、API 和审批服务。首次切换对旧业务 unit（含 2026-12-22 应急新增的 `szzsbj-notification-worker.service`）执行 stop、disable，并停用其他保活入口；保留 unit 文件，禁止 mask 或删除。仓库版发布器对所列 unit 逐个要求 LoadState=loaded、ActiveState=inactive、SubState=dead 且 MainPID、ControlPID 均为 0。独立审批端按自己的恢复流程重新启动。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。在变更前运行 `bash infra/deploy/backup-if-needed.sh "$BACKEND" "$FRONTEND" "$NEW" --data-change "$DATA_CHANGE" || exit 1`。仅破坏性变更调用已审核的范围备份程序。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
+4. 获授权后先停唯一 Beat，保持入口可用，排空 broker 的 active/reserved/scheduled、业务队列与独立审批队列。排空超时则核实兼容性并恢复原调度。排空后暂停入口，立即复核队列和财务基线，若有新增任务则中止切换并按兼容性检查恢复。确认稳定后再停 Worker、API 和审批服务。首次切换对旧业务 unit（含 2026-12-22 应急新增的 `szzsbj-notification-worker.service`）执行 stop、disable，并停用其他保活入口；保留 unit 文件，禁止 mask 或删除。仓库版发布器对所列 unit 逐个要求 LoadState=loaded、ActiveState=inactive、SubState=dead 且 MainPID、ControlPID 均为 0。独立审批端按自己的恢复流程重新启动。已容器化的版本使用 `prod --profile beat stop`。复核旧 unit、审批端和 Docker 容器均停止。在变更前运行 `bash infra/deploy/backup-if-needed.sh "$BACKEND" "$FRONTEND" "$NEW" --data-change "$DATA_CHANGE" || exit 1`。仅破坏性变更调用已审核的范围备份程序。仅当目标有迁移且本次获授权时，用已构建镜像执行 Alembic，核对 current 与目标 head。保持 Redis 运行。
 5. 通过下列入口同步策略，核对 `RELEASE_POLICY_STAGE=SUCCESS`。随后以原独立身份启动同版审批服务，核对 `--follow-deployment`、状态与重启次数。确认稳定后才启动业务容器并复验。
 
    ```bash
@@ -90,6 +90,6 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    bash infra/deploy/production-policy.sh verify "$NEW"
    ```
 
-6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。逐店验库存、结算日期、大文件回读共 24 项。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
+6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。普通发布跳过外部回验。仅八店手册规定的网关专项变更逐店验库存、结算日期、大文件回读共 24 项。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
 
 **中断与回退。** 策略同步前失败，保持入口暂停，核实旧版本仍兼容库结构，停止新容器后才恢复旧服务、原 Beat 状态和静态版本。策略已写入或回执不明时保持停派，按原 SHA 核实登记状态；按八店手册修复同版或用审核后的还原提交前向发布。保留原队列、控制键、审计、迁移和文件卷。回退演练应验证旧 broker 中每笔任务的归属和历史文件回读。

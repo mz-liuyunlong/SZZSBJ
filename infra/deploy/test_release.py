@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
@@ -26,6 +27,55 @@ RUN = {
 
 
 class TestPlan(unittest.TestCase):
+    def test_only_preparation_returns_before_unit_finishes(self):
+        for action in ("prepare", "deploy", "resume"):
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("sys.argv", ["release", action, "--target", SHA]),
+                patch("subprocess.run") as launch,
+                patch("os.chdir"),
+                patch("os.umask"),
+            ):
+                release.main()
+                self.assertEqual(
+                    "--wait" in launch.call_args.args[0], action != "prepare"
+                )
+
+    def test_switch_requires_ready_manifest_and_never_builds(self):
+        scope = {"tier": "frontend", "backup_review": False, "migration_review": False}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(release, "STATE_ROOT", Path(tmp)),
+            patch.dict(os.environ, {"INVOCATION_ID": "test"}, clear=True),
+            patch("sys.argv", ["release", "deploy", "--target", SHA]),
+            patch("os.chdir"),
+            patch("os.umask"),
+            patch("release.inspect_plan", return_value=scope),
+            patch("release.trusted") as trusted,
+            patch("release.Host"),
+            patch("release.prepare") as build,
+            patch("release_switch.operate") as switch,
+        ):
+            trusted.return_value.read_bytes.return_value = b"{}"
+            folder = Path(tmp) / SHA
+            folder.mkdir()
+            with self.assertRaisesRegex(ValueError, "not prepared"):
+                release.main()
+            manifest = {"scope": scope}
+            release.save(folder / "manifest.json", manifest)
+            release.save(folder / "preparation.json", {"phase": "failed"})
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                release.main()
+            with patch("sys.argv", ["release", "prepare", "--target", SHA]):
+                build.return_value = manifest
+                release.main()
+            build.reset_mock()
+            with patch.object(Path, "is_file", return_value=True):
+                release.main()
+            build.assert_not_called()
+            switch.assert_called_once()
+            self.assertEqual(switch.call_args.args[1:], (manifest, "deploy"))
+
     def test_switches_are_service_specific(self):
         for flag in "01":
             flags = dict.fromkeys(SWITCHES, "0")

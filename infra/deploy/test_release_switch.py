@@ -32,6 +32,7 @@ class TestSwitch(unittest.TestCase):
                 "frontend": OLD,
                 "tier": "database",
                 "migration_review": True,
+                "gateway_review": False,
                 "data_change": "none",
                 "target": NEW,
             },
@@ -101,10 +102,12 @@ class TestSwitch(unittest.TestCase):
     def test_success_and_idempotency(self):
         self.s.run()
         self.assertEqual(self.s.state["phase"], "complete")
-        self.assertEqual(self.events.count("probe"), 24)
+        self.assertNotIn("probe", self.events)
+        self.assertIn("audit-pending", self.events)
         self.assertEqual(self.events.count("migration"), 1)
         ordered = [
             "stop-beat",
+            "idle",
             "pause",
             "idle",
             "owner-stop",
@@ -126,6 +129,22 @@ class TestSwitch(unittest.TestCase):
         self.m["head"] = "old"
         rs.Switch(self.h, self.m).run()
         self.assertNotIn("migration", self.events)
+        self.assertNotIn("probe", self.events)
+        self.assertIn("audit-pending", self.events)
+        self.h.policy.assert_any_call("verify", NEW)
+        self.assertIn("start-beat", self.events)
+
+    def test_audit_backlog_blocks_without_external_calls(self):
+        original = self.h.site.side_effect
+
+        def backlog(name, *args, **kwargs):
+            return "1" if name == "audit-pending" else original(name, *args, **kwargs)
+
+        self.h.site.side_effect = backlog
+        with self.assertRaisesRegex(ValueError, "audit backlog"):
+            self.s.run()
+        self.assertNotIn("probe", self.events)
+        self.assertNotIn("open", self.events)
 
     def test_unfinished_tasks_restore_old_before_writes(self):
         with (
@@ -134,6 +153,23 @@ class TestSwitch(unittest.TestCase):
         ):
             self.s.run()
         self.assertEqual(self.s.state["phase"], "restored")
+        self.assertNotIn("migration", self.events)
+        self.h.policy.assert_not_called()
+        self.assertNotIn("pause", self.events)
+
+    def test_new_work_during_pause_aborts_before_stop(self):
+        original = self.h.site.side_effect
+
+        def busy(name, *args, **kwargs):
+            if name == "idle" and "pause" in self.events:
+                return "BUSY"
+            return original(name, *args, **kwargs)
+
+        self.h.site.side_effect = busy
+        with self.assertRaisesRegex(ValueError, "queue changed"):
+            self.s.run()
+        self.assertIn("restore", self.events)
+        self.assertNotIn("owner-stop", self.events)
         self.assertNotIn("migration", self.events)
         self.h.policy.assert_not_called()
 
@@ -163,6 +199,8 @@ class TestSwitch(unittest.TestCase):
         )
 
     def test_failed_store_keeps_gate_closed(self):
+        self.m["scope"].update(tier="gateway", gateway_review=True)
+        self.s = rs.Switch(self.h, self.m)
         with (
             patch.object(rs, "probe_stores", side_effect=ValueError("probe")),
             self.assertRaisesRegex(ValueError, "probe"),
@@ -172,6 +210,8 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(self.s.state["phase"], "checking")
         rs.Switch(self.h, self.m).run(True)
         self.assertEqual(self.events.count("migration"), 1)
+        self.assertEqual(self.events.count("probe"), 24)
+        self.assertIn("start-beat", self.events)
 
     def test_probe_cap_and_backoff(self):
         self.h.config["two_stores_approved"] = True
