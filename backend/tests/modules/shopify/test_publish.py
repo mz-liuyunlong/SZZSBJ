@@ -215,6 +215,9 @@ def test_real_task_registration_store_lock_and_replay(monkeypatch):
         assert s.scalar(stmt, {"key": ref})
         with engine.connect() as rival:
             assert not rival.scalar(stmt, {"key": ref})
+            from app.modules.woocommerce_products.auto_publish_task import LOCK
+
+            assert rival.scalar(stmt, {"key": LOCK})
         worker.reconcile(s, sid, [])
         monkeypatch.setattr(
             worker,
@@ -254,6 +257,19 @@ def test_real_task_registration_store_lock_and_replay(monkeypatch):
         assert result["review"] == result["protected"] == result["verified"] == 1
         result = worker.process(s, uuid4(), sid, None, products, lambda: None)
         assert result["UNKNOWN_CREATE"] == 1 and result["protected"] == 2
+        # Both platforms may independently publish the same item. A Shopify
+        # record has no authority over the absence of that product on Woo.
+        host = "aqdmz.com"
+        assert (
+            policy.make_plan(
+                [row], {host: []}, policy.PublishPolicy(), expected_sites=frozenset({host})
+            )[0].status
+            == "READY"
+        )
+        worker.reconcile(s, sid, products)
+        worker.reconcile(s, sid, [])
+        dry = worker.process(s, uuid4(), sid, None, [], lambda: None, preview=True)
+        assert dry["protected"] == 2
         assert s.scalar(sa.select(sa.func.count()).select_from(claims).filter_by(store_id=sid)) == 2
         tx.rollback()
     engine.dispose()
@@ -367,9 +383,16 @@ def test_store_api_and_read_only_fence(monkeypatch):
             assert router.read(request, actor).data.woo_id == woo_id
             monkeypatch.setattr(repo, "_decrypt", str)
             assert repo.load_stores(s)["woo.example.com"][0] == woo_id
+            router.edit(
+                request, shop.id, router.Input(host=shop.host, version=3, enabled=False), actor
+            )
+            assert repo.load_stores(s)["woo.example.com"][0] == woo_id
+            assert not router.read(request, actor).data.shops[0].enabled
+            enable(4)
             router.bind(
                 request, router.Binding(previous=woo_id, store_id=None, store_url=None), actor
             )
             assert "woo.example.com" not in repo.load_stores(s)
+            assert router.read(request, actor).data.shops[0].enabled
         tx.rollback()
     engine.dispose()

@@ -111,7 +111,7 @@ def read(request: Request, principal: Admin) -> SuccessEnvelope[Settings, None]:
                     sa.select(claims.c.item_id, claims.c.state)
                     .where(
                         claims.c.store_id == sid,
-                        claims.c.state.notin_(["VERIFIED", "DRAFT", "SUBMITTING"]),
+                        claims.c.state.notin_(["VERIFIED", "DRAFT", "SUBMITTING", "EXISTING"]),
                     )
                     .order_by(claims.c.item_id)
                 )

@@ -20,7 +20,7 @@ INFO = """query {shop{id myshopifyDomain primaryDomain{host} currencyCode}
  currentAppInstallation{accessScopes{handle}}}"""
 PUBS = """query($c:String){publications(first:50,after:$c){
  nodes{id autoPublish catalog{title}} pageInfo{hasNextPage endCursor}}}"""
-PRODUCTS = """query($c:String,$pub:ID!,$q:String){products(first:40,after:$c,query:$q){
+PRODUCTS = """query($c:String,$pub:ID!,$q:String){products(first:20,after:$c,query:$q){
  nodes{id title handle tags status publishedOnPublication(publicationId:$pub)
  variants(first:10){nodes{id sku price} pageInfo{hasNextPage endCursor}}
  media(first:1){nodes{status}}} pageInfo{hasNextPage endCursor}}}"""

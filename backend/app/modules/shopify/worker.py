@@ -15,7 +15,7 @@ from app.modules.woocommerce_products.task_center import allowed_write_target
 
 from .client import Client, Fault, check
 from .contracts import PREFIX, PUBLISH, matches
-from .publish import candidates, identity, publish
+from .publish import aliases, candidates, identity, publish
 from .schema_0160 import catalog, claims, stores
 
 
@@ -62,19 +62,37 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
     counts = Counter()
     # A stock change can select a different item for the same SKU next time.
     # Protect submitted SKUs even before a new draft appears in the search index.
-    reserved = {r["sku"].casefold() for r in prior.values() if r["marker"] and r["sku"]}
+    reserved = set()
+    for claim in prior.values():
+        if claim["marker"]:
+            reserved.update(aliases(claim["sku"]))
+    # Keep historical identity evidence even if a product is renamed or removed.
+    history = session.scalars(sa.select(catalog.c.snapshot).where(catalog.c.store_id == sid))
+    for snapshot in history:
+        reserved.update(identity(snapshot))
+    session.commit()
     online = {p["id"] for p in products if p["status"] == "ACTIVE" and p["publishedOnPublication"]}
 
     for plan, sku, watch, conflict in candidates(sources, stock):
         item = plan.item_id
         old = prior.get(item)
         if old and old["state"] == "VERIFIED":
+            reserved.update(watch)
             counts["protected"] += 1
             continue
         hits = set().union(*(existing[k] for k in watch))
         owned = old and old["marker"]
         if not owned and ((len(hits) == 1 and hits <= online) or (not hits and reserved & watch)):
+            reserved.update(watch)
             counts["protected"] += 1
+            if not preview and old and hits and old["state"] != "EXISTING":
+                guard()
+                session.execute(
+                    claims.update()
+                    .filter_by(store_id=sid, item_id=item)
+                    .values(state="EXISTING", run_id=run_id, updated_at=datetime.now(UTC))
+                )
+                session.commit()
             continue
         reserved.update(watch)
         conflict = conflict or (bool(hits) and not owned)
@@ -99,6 +117,11 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
             check(plan.status == "READY", plan.status)
             publish(client, plan, sku, watch, old, save)
             counts["verified"] += 1
+        except sa.exc.IntegrityError:
+            session.rollback()
+            save("IDENTITY_REVIEW")
+            counts["review"] += 1
+            counts["IDENTITY_REVIEW"] += 1
         except (Stop, SoftTimeLimitExceeded, sa.exc.SQLAlchemyError):
             raise
         except Exception as exc:
@@ -168,6 +191,10 @@ def perform(service, run, interface_id, sid):
         result.update(process(s, run_id, sid, client, products, guard))
     guard()
     service._guard_managed_commit(run_id)
+    if result.get("review") and not result.get("verified"):
+        service._event(run_id, "running", "running", "SHOPIFY_REVIEW_REQUIRED", result)
+        service._fail(run, "SHOPIFY_REVIEW_REQUIRED")
+        return
     run.status, run.finished_at = "succeeded", datetime.now(UTC)
     service._event(run_id, "running", "succeeded", "SYNC_RUN_SUCCEEDED", result)
     s.commit()
