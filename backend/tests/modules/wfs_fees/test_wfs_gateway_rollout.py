@@ -471,3 +471,53 @@ def test_settlement_rate_uses_later_provider_submission(session, settings, share
     clock.now = job.next_action_at
     assert _tick(session, ctx, clock) == ["submitted"]
     assert job.request_id == "next1" and job.submit_attempts == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["match", "empty", "wrong_store", "partial", "changed", "duplicate", "wrong_count"]
+)
+def test_settlement_recovers_bounded_history_only_when_complete(session, settings, shared, case):
+    from tests.modules.wfs_fees.test_report_sync_postgresql import OCT
+
+    clock = Clock(T0)
+    job = _job(session, store_code=CODE)
+    first = _requested("failed", OCT, "ERROR", T0 - timedelta(days=1))
+    older = _requested("previous", OCT, "READY", T0 - timedelta(days=2))
+    if case == "wrong_store":
+        older["storeCode"] = "CN9902"
+    if case == "empty":
+        older["requestStatus"] = "ERROR"
+    head = {"requests": [first], "totalCount": 2, "nextCursor": "more"}
+    page = {"requests": [dict(first), older], "totalCount": 2}
+    if case == "duplicate":
+        page["requests"].append(older)
+        page["totalCount"] = 3
+    if case == "wrong_count":
+        head["totalRecords"] = 3
+    if case == "changed":
+        page["requests"][0]["requestStatus"] = "READY"
+    if case == "partial":
+        page["nextCursor"] = "more"
+    shared.call.side_effect = [
+        _Result(200, head),
+        _Result(200, page),
+        _Result(200, {"requestId": "fresh", "requestStatus": "RECEIVED"}),
+    ]
+    outcome = _tick(session, _ctx(settings, store_route.production_call(), clock), clock)
+    calls = shared.call.call_args_list
+    if case == "wrong_count":
+        assert outcome == ["failed"] and len(calls) == 1
+        return
+    assert calls[1].kwargs["params"] == {
+        "reportType": "SETTLEMENT",
+        "requestSubmissionStartDate": "2026-12-04T02:00:00Z",
+        "requestSubmissionEndDate": "2026-12-11T02:00:00Z",
+    }
+    if case == "match":
+        assert outcome == ["reused"] and job.request_id == "previous"
+        assert len(calls) == 2
+    elif case == "empty":
+        assert outcome == ["submitted"] and calls[2].args[1] == "report_request_create"
+    else:
+        assert outcome == ["failed"] and job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
+        assert len(calls) == 2
