@@ -943,3 +943,11 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 - 2026-12-28 [财务结算账单](../api/finance-settlement-bills.md) 读取授权账期，独立下载归档原件。见 [数据源决策](../data-sources/decisions/finance-settlement-bills-decision.md)。
 - 2026-12-28 [结算账单计划](../api/finance-settlement-bills.md) 从任务中心和当前应用的 Beat 配置只读投影，无新增任务、表或授权。
 - 2026-12-28 [沃尔玛原件及历史明细](../api/finance-settlement-bills.md) 使用官方 v1 原始归档与逐页核验的去敏流水，只读展示，不回写已结财务数据。
+
+## 结算利润页面的只读核对栏
+
+结算利润 stores 提供店铺与账期范围。订单审核 periods、WFS periods/reconciliation、结算利润 reconcile 分别提供订单进度、WFS 审核状态、广告扣款和花费快照。按店铺和账期键匹配。仅复用现有 GET，无新数据写入或权限键。见[操作说明](../runbooks/finance-settlement-profit-store-month.md)。
+
+## 结算利润展示字段
+
+现有 summary 增加 split_fees、income_view、platform_view、hide_zero。月表和原账期商品快照是结算利润的唯一展示依据。订单、账单、WFS、领星费用及资金汇率仅在查询时补充参考字段，不回写，不增减核算金额。资料不足时保留原核算值，新增字段待核实。见 [接口说明](../api/finance-settlement-profit.md)。
