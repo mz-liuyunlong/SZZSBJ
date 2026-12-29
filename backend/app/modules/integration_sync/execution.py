@@ -234,6 +234,17 @@ class SyncRunExecutionService:
             ):
                 self._fail(run, "ADS_TASK_CONTRACT_INVALID")
                 return
+        is_campaign = family == "ads_campaign"
+        if is_campaign:
+            from app.modules.integration_sync.ad_campaign_job import matches
+
+            if not matches(interface, run.source_account_ref) or run.trigger_type not in {
+                "manual",
+                "schedule",
+                "retry",
+            }:
+                self._fail(run, "ADS_CAMPAIGN_CONTRACT_INVALID")
+                return
         is_productlist = family == "productlist"
         is_wfs = (
             family == "wfs"
@@ -406,6 +417,7 @@ class SyncRunExecutionService:
             or is_listing
             or is_linkage
             or is_data_pages
+            or is_campaign
             or is_wfs
             or is_fx
             or is_walmart_bill
@@ -427,7 +439,9 @@ class SyncRunExecutionService:
             if config is None:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
-            if run.interface_key in AD_INTERFACES and config.interface_id != interface.id:
+            if (
+                is_campaign or run.interface_key in AD_INTERFACES
+            ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
                 return
             if not config.is_enabled:
@@ -495,6 +509,11 @@ class SyncRunExecutionService:
 
         try:
             # All task-center handlers share the durable lease and failure boundary.
+            if is_campaign:
+                from app.modules.integration_sync.ad_campaign_job import execute_campaign
+
+                execute_campaign(self, run)
+                return
             if is_feishu:
                 FeishuFinanceApprovalSyncHandler(
                     self.session,
@@ -1213,6 +1232,13 @@ class SyncRunExecutionService:
         runner._source_fact_commit_completed = True
         heartbeat()
         if interface_key in AD_INTERFACES:
+            # A missed notification is recovered from published coverage by the sweep.
+            try:
+                from app.modules.integration_sync.ad_campaign_tasks import notify_day
+
+                notify_day(runner.source_account_ref, runner.business_date)
+            except Exception as exc:
+                logger.warning("campaign_notice_failed error_type=%s", type(exc).__name__)
             # Source facts are already durable. Extension errors cannot undo them.
             try:
                 from app.modules.new_products.sku_ad_foundation_runtime import after_ad_fact_commit

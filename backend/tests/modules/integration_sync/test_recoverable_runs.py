@@ -74,6 +74,7 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         | set(PMC_WFS_HANDLERS)
         | {
             "productList",
+            "walmartCampaignSpList",
             "batchGetProductInfo",
             "wfsProfitOrder",
             "lingxingFxRate",
