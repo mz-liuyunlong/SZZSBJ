@@ -1,6 +1,6 @@
 # 待创建货件 SOP（PMC → WFS → 待创建货件）
 
-> 生产验证版本仅开放装箱修正、拆箱、地址管理、货件类型和本地分箱核对。装箱修改同步仓库，新增地址保存到本店。确认创建与重试返回 409 WFS_WRITE_PAUSED，真实分仓预览暂时返回 503 WFS_PREVIEW_UNAVAILABLE。后续开通需重新发布。
+> 「模拟分箱」只核对数量，不占箱、不建单。「预览分仓」调用 Walmart 试算。正式建单请先点「核对分箱」，再点「确认创建」提交 Walmart。成功后在「已创建货件」查看。生产沿用动作权限、店铺授权、回查任务就绪和防重复校验。仅已确认未发送的失败票可按权限重试，结果未知先回查。
 
 适用页面：`/pmc/wfs/pending-packing`（页面键 `pmc_wfs_pending_packing`）。页面帮助：`/help/pmc-wfs-pending-creation.html`。后端接口前缀：`/api/pmc/wfs/pending-packing`（保持 `/rows`、`/options`、`/creation-defaults`、`/allocation-preview`、`/creation-operations`、`/creation-operations/{id}`、`/creation-operations/{id}/actions`、`/creation-operations/{id}/labels/{shipment_id}` 及 `/print`）。
 

@@ -2832,8 +2832,11 @@ test("地址新增后选用且失效原预览，模拟不提交", async ({ page 
   await add.getByText("保存并选用").click();
   await expect(dialog.getByText(/20 Main St, Unit B/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "测试创建" }).click();
-  await expect(page.getByText(/未占箱，未推送/)).toBeVisible();
+  await dialog.getByRole("button", { name: "模拟分箱" }).click();
+  await expect(page.getByText(/本次模拟未占箱、未提交 Walmart/)).toBeVisible();
+  await page.getByRole("button", { name: "知道了" }).click();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
 
@@ -2848,7 +2851,7 @@ test("测试单无法正式提交", async ({ page }) => {
   await dialog.getByRole("button", { name: "核对分箱" }).click();
   await expect(dialog.getByText(/本次安排后剩余/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "测试创建" })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "模拟分箱" })).toBeEnabled();
   await expect(dialog.getByRole("button", { name: "预览分仓" })).toBeDisabled();
 });
 
