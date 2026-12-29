@@ -343,7 +343,7 @@ test("仅预览：rows/options 无 capabilities 也能勾选并打开弹窗，�
   await expect(dialog.getByText("创建 WFS 货件 · PK-TEST-0001")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   await expect(dialog.getByText("仅可预览，提交货件需要创建权限")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
 });
 
 test("装箱修正仅提交仓库原单并保持数量和精度", async ({ page }) => {
@@ -382,14 +382,13 @@ test("逐单拆箱限制与装箱汇总", async ({ page }) => {
   await expect(page.getByText("体积 0.03 m³")).toBeVisible();
 });
 
-test("真实端点形状：rows/options 无 capabilities 时可打开创建弹窗，defaults 能力启用后核对分箱即可确认", async ({ page }) => {
+test("真实端点形状：rows/options 无 capabilities 时可打开创建弹窗，defaults 能力启用后自动核对后即可确认", async ({ page }) => {
   await installApi(page, { permissions: [VIEW, ACT("create"), ACT("preview"), ACT("batch")] });
   await page.goto("/#/pmc/wfs/pending-packing");
   await openCreateDialog(page);
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/已按系统默认值带出/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
   await dialog.getByRole("button", { name: /取\s*消/ }).click();
   await expect(dialog).toHaveCount(0);
@@ -404,8 +403,7 @@ test("defaults create 能力关闭：弹窗禁确认并显示原因，核对分�
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText("当前已暂停创建货件/写入")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect.poll(() => requests.some((r) => r.path === "/api/pmc/wfs/pending-packing/allocation-preview" && r.method === "POST")).toBe(true);
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
 });
@@ -419,7 +417,7 @@ test("defaults 缺 capabilities：确认创建 fail-closed 禁确认并显示原
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText("后端未提供安全能力信息，请更新后端或联系管理员")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
 });
 
 test("defaults 请求失败：确认创建 fail-closed 禁确认并显示加载/错误", async ({ page }) => {
@@ -432,7 +430,7 @@ test("defaults 请求失败：确认创建 fail-closed 禁确认并显示加载/
   await expect(dialog.getByText("创建默认值加载失败，暂不能确认创建")).toBeVisible();
   await expect(dialog.getByText(/Walmart 公共网关暂不可用/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
 });
 
 test("defaults 挂起时确认创建禁用并提示读取中，核对分箱仍可用；返回后才允许继续", async ({ page }) => {
@@ -446,11 +444,10 @@ test("defaults 挂起时确认创建禁用并提示读取中，核对分箱仍�
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText("正在读取创建默认值与能力，暂不能确认创建")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   releaseDefaults();
   await expect(dialog.getByText(/已按系统默认值带出/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
 });
 
@@ -463,7 +460,7 @@ test("defaults 响应身份与当前行不匹配：确认创建禁确认且不�
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText("创建默认值与当前店铺或来源账号不一致，暂不能确认创建")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   expect(requests.some((r) => r.method === "POST" && r.path === "/api/pmc/wfs/pending-packing/creation-operations")).toBe(false);
 });
@@ -488,7 +485,7 @@ test("核对分箱：箱规与毛重固定两位小数显示，缺失/非法值�
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText(/已按系统默认值带出/)).toBeVisible();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByText(/；58\.00×40\.00×45\.00 cm \/ 3\.00 kg/)).toBeVisible();
   await expect(dialog.getByText(/；58\.50×40\.25×45\.13 cm \/ 3\.46 kg/)).toBeVisible();
   await expect(dialog.getByText(/；— \/ 2\.50 kg/)).toBeVisible();
@@ -2773,7 +2770,7 @@ for (const viewport of [
       expect(box!.y).toBeGreaterThanOrEqual(-1);
       expect(box!.y + box!.height).toBeLessThanOrEqual(viewportSize.height + 1);
       await expectNoDocumentOverflow(page, `${viewport.label} create dialog`);
-      await expectFocusableVisible(createDialog.getByRole("button", { name: "核对分箱" }), `${viewport.label} preview button`);
+      await expectFocusableVisible(createDialog.getByRole("button", { name: "模拟分箱" }), `${viewport.label} preview button`);
       await createDialog.getByRole("button", { name: /取\s*消/ }).click();
       await expect(createDialog).toHaveCount(0);
       await page.getByRole("button", { name: "创建记录" }).click();
@@ -2819,7 +2816,7 @@ test("地址新增后选用且失效原预览，模拟不提交", async ({ page 
   await openCreateDialog(page);
   const dialog = page.getByRole("dialog").first();
   await expect(dialog.getByText(/1 Main St/)).toBeVisible();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
   await dialog.getByText(/1 Main St/).click();
   await page.getByText(/新增发货地址/).click();
@@ -2831,11 +2828,11 @@ test("地址新增后选用且失效原预览，模拟不提交", async ({ page 
   await add.getByLabel("邮编").fill("90001");
   await add.getByText("保存并选用").click();
   await expect(dialog.getByText(/20 Main St, Unit B/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
   await dialog.getByRole("button", { name: "模拟分箱" }).click();
   await expect(page.getByText(/本次模拟未占箱、未提交 Walmart/)).toBeVisible();
   await page.getByRole("button", { name: "知道了" }).click();
-  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
   expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
@@ -2848,7 +2845,7 @@ test("测试单无法正式提交", async ({ page }) => {
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
   await expect(dialog.getByText(/1 Main St/)).toBeVisible();
-  await dialog.getByRole("button", { name: "核对分箱" }).click();
+  await expect(dialog.getByText("分箱已核对", { exact: true })).toBeVisible();
   await expect(dialog.getByText(/本次安排后剩余/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "模拟分箱" })).toBeEnabled();
@@ -2895,7 +2892,7 @@ test("预览分仓只展示普通和 ITS，不自动建单或允许从结果提�
 test("预览分仓多票手动请求，限流不回退，切换后不沿用上一票", async ({ page }) => {
   let calls = 0;
   const { requests } = await installApi(page, { permissions: [VIEW, ACT("create"), ACT("batch")],
-    preview: { tickets: [{ units: 5 }, { units: 5 }], preview_hash: "a".repeat(64) },
+    preview: { remaining_boxes: 0, tickets: [1, 2].map(number => ({ number, boxes: 1, units: 5, ranges: [] })), preview_hash: "a".repeat(64) },
     inbound: (n) => ++calls === 1 ? { status: 429 } : { data: { ...inboundResult(n, 5), its: { status: "unavailable", destinations: [] } } } });
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
@@ -2966,7 +2963,6 @@ test("按箱规拆箱可单选第二行或多选，预览只传所选箱规", as
   await expect(secondRow.getByRole("checkbox")).toBeChecked();
   await page.getByRole("button", { name: "创建 WFS 货件" }).click();
   await expect(page.getByText("毛重 7.00 kg", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "核对分箱" }).click();
   await expect.poll(() => requests.find(r => r.path.endsWith("/allocation-preview"))?.body)
     .toMatchObject({ selected_boxes: 2, selected_lines: [{ line_id: "l2", boxes: 2 }] });
 });
@@ -3076,4 +3072,55 @@ test("已创建货件显示领星历史明细且不提供箱唛操作", async ({
   await page.getByRole("button", { name: "HISTORY-WFS" }).click();
   await expect(page.getByRole("dialog")).toContainText("MSKU-B");
   expect(requests.some(r => r.path.includes("creation-operations") || r.path.endsWith("label-batch"))).toBe(false);
+});
+
+test("自动核对仅接受最新分箱，预览失败不阻止确认，模拟不提交", async ({ page }) => {
+  const { requests } = await installApi(page, {
+    permissions: [VIEW, ACT("create")], inbound: () => ({ status: 503 }),
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let held = false;
+  await page.route("**/pending-packing/allocation-preview", async route => {
+    const boxes = route.request().postDataJSON().shipping_boxes;
+    if (boxes === 1) { held = true; await gate; }
+    await route.fulfill({ json: { success: true, data: {
+      tickets: [{ number: 1, boxes, units: boxes * 5, ranges: [] }],
+      remaining_boxes: 2 - boxes, preview_hash: String(boxes).repeat(64),
+    }, meta: baseMeta(), error: null, request_id: "allocation-test" } });
+  });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  const confirm = dialog.getByRole("button", { name: "确认创建" });
+  await expect(confirm).toBeEnabled();
+  await dialog.getByLabel("本次发货箱数").fill("1");
+  await expect.poll(() => held).toBe(true);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel("本次发货箱数").fill("2");
+  await expect(confirm).toBeEnabled();
+  release();
+  await expect(dialog.getByText(/本次安排后剩余 0 箱/)).toBeVisible();
+  expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
+  await dialog.getByRole("button", { name: "预览分仓" }).click();
+  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
+  await expect(modal.getByText(/暂时无法获取/)).toBeVisible();
+  await modal.getByText(/关\s*闭/).last().click();
+  await expect(modal).toHaveCount(0);
+  const submits = () => requests.filter(r => r.method === "POST" && r.path.endsWith("/creation-operations"));
+  expect(submits()).toHaveLength(0);
+  await confirm.click();
+  await expect.poll(() => submits().length).toBe(1);
+  expect(submits()[0].body).toMatchObject({ shipping_boxes: 2, preview_hash: "2".repeat(64) });
+});
+
+test("自动核对失败后可重新核对，通过前不能提交", async ({ page }) => {
+  await installApi(page, { permissions: [VIEW, ACT("create")] });
+  await page.route("**/pending-packing/allocation-preview", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  const confirm = dialog.getByRole("button", { name: "确认创建" });
+  await expect(dialog.getByText("分箱核对失败，请重新核对")).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "重新核对" }).click();
+  await expect(confirm).toBeEnabled();
 });

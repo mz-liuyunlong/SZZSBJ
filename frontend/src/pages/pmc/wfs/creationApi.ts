@@ -63,8 +63,8 @@ export const getCreationDefaults = (account: string, storeId: string | null | un
   if (storeId) p.set("store_id", storeId);
   return backendRequest<CreationDefaults, BoardMeta>(`${pendingPrefix}/creation-defaults?${p}`, { signal });
 };
-export const allocationPreview = (body: AllocationInput) =>
-  backendRequest<AllocationPreview, BoardMeta>(`${pendingPrefix}/allocation-preview`, { method: "POST", body: JSON.stringify(body) });
+export const allocationPreview = (body: AllocationInput, signal?: AbortSignal) =>
+  backendRequest<AllocationPreview, BoardMeta>(`${pendingPrefix}/allocation-preview`, { method: "POST", signal, body: JSON.stringify(body) });
 export const createShipments = (body: CreationInput) =>
   backendRequest<CreationOperation, BoardMeta>(ops, { method: "POST", body: JSON.stringify(body) });
 export const listCreationOperations = (orderId: string, page = 1, signal?: AbortSignal) =>
