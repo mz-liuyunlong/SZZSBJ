@@ -58,6 +58,17 @@ def check(condition, code):
         raise Fault(code)
 
 
+def _is_online_store(publication):
+    title = ((publication.get("catalog") or {}).get("title") or "").strip().lower()
+    if title == "online store":
+        return True
+    match = re.fullmatch(r"channel catalog ([0-9]+) for online store", title)
+    if not match:
+        return False
+    check(publication["id"] == f"gid://shopify/Publication/{match[1]}", "SHOPIFY_CHANNEL_UNSAFE")
+    return True
+
+
 class Client:
     def __init__(self, row, guard=lambda: None):
         self.host = row["host"]
@@ -146,11 +157,7 @@ class Client:
         scopes = {s["handle"] for s in data["currentAppInstallation"]["accessScopes"]}
         check({"write_products", "write_publications"} <= scopes, "SHOPIFY_SCOPE_REQUIRED")
         pubs = list(self.pages(PUBS, "publications"))
-        online = [
-            p["id"]
-            for p in pubs
-            if ((p.get("catalog") or {}).get("title") or "").strip().lower() == "online store"
-        ]
+        online = [p["id"] for p in pubs if _is_online_store(p)]
         check(
             len(online) == 1 and not any(p["autoPublish"] for p in pubs), "SHOPIFY_CHANNEL_UNSAFE"
         )

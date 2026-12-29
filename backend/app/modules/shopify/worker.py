@@ -37,7 +37,8 @@ def reconcile(session, sid, products):
     session.execute(stores.update().filter_by(id=sid).values(synced_at=now))
 
 
-def process(session, run_id, sid, client, products, guard, *, preview=False):
+def process(session, run, sid, client, products, guard, *, preview=False):
+    run_id = run.id
     sources = load_sources(session)
     if not preview:
         assert_fresh_sources(session, sources)
@@ -73,7 +74,10 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
     session.commit()
     online = {p["id"] for p in products if p["status"] == "ACTIVE" and p["publishedOnPublication"]}
 
+    # Count candidates once, including protected items, not each draft transition.
+    seen = 0
     for plan, sku, watch, conflict in candidates(sources, stock):
+        seen += 1
         item = plan.item_id
         old = prior.get(item)
         if old and old["state"] == "VERIFIED":
@@ -102,7 +106,15 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
             continue
 
         def save(
-            state, marker=None, gid=None, *, snapshot=None, item=item, sku=sku, price=plan.retail
+            state,
+            marker=None,
+            gid=None,
+            *,
+            snapshot=None,
+            item=item,
+            sku=sku,
+            price=plan.retail,
+            seen=seen,
         ):
             guard()
             updates = dict(state=state, run_id=run_id, updated_at=datetime.now(UTC))
@@ -123,6 +135,10 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
                         set_=dict(snapshot=stmt.excluded.snapshot, seen_at=stamp),
                     )
                 )
+            # Persist progress atomically with the claim, even if the next item stops.
+            run.records_seen = seen
+            if state == "VERIFIED":
+                run.records_written = counts["verified"] + 1
             session.commit()
 
         try:
@@ -143,6 +159,8 @@ def process(session, run_id, sid, client, products, guard, *, preview=False):
             save(reason)
             counts["review"] += 1
             counts[reason] += 1
+    if not preview:
+        run.records_seen = seen
     return dict(counts)
 
 
@@ -190,7 +208,7 @@ def perform(service, run, interface_id, sid):
     guard()
     result = {"catalog": len(products)}
     if not creating:
-        result.update(process(s, run_id, sid, client, products, guard, preview=True))
+        result.update(process(s, run, sid, client, products, guard, preview=True))
     service._guard_managed_commit(run_id)
     check(
         s.scalar(
@@ -199,9 +217,12 @@ def perform(service, run, interface_id, sid):
         "SHOPIFY_DISABLED",
     )
     reconcile(s, sid, products)
+    if not creating:
+        # A sync upserts one snapshot per product, independent of variant count.
+        run.records_seen = run.records_written = len(products)
     s.commit()
     if creating:
-        result.update(process(s, run_id, sid, client, products, guard))
+        result.update(process(s, run, sid, client, products, guard))
     guard()
     service._guard_managed_commit(run_id)
     if result.get("review") and not result.get("verified"):
