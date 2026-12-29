@@ -20,7 +20,8 @@ from app.modules.integration_sync.models import (
     IntegrationSyncRun,
 )
 from app.modules.woocommerce_config.models import WooCommerceStore
-from app.modules.woocommerce_products.auto_publish_gateway import CreateRejected
+from app.modules.woocommerce_config.service import WooCommerceConfigError
+from app.modules.woocommerce_products.auto_publish_gateway import CreateRejected, PublishGateway
 from app.modules.woocommerce_products.auto_publish_policy import (
     SITE_BRANDS,
     Listing,
@@ -108,7 +109,14 @@ def seeded(engine, monkeypatch):
             images=("https://i5.walmartimages.com/asr/fixture.jpeg",),
         )
         plan = make_plan([listing], {h: [] for h in SITE_BRANDS}, PublishPolicy())[0]
-        gateway = MagicMock()
+        # Exercise the real preflight and POST boundary without any network I/O.
+        gateway = object.__new__(PublishGateway)
+        gateway.addresses = ["127.0.0.1"]
+        gateway.heartbeat = MagicMock()
+        gateway.before_write = MagicMock()
+        gateway._request = MagicMock()
+        gateway.lookup = MagicMock()
+        gateway.product = MagicMock()
         stores = {plan.site: (store, "fixture", "fixture")}
         gateways = {plan.site: gateway}
         yield session, plan, stores, gateways, gateway
@@ -150,7 +158,7 @@ def configure_found(gateway, plan):
 def test_rejected_can_retry_after_correction(seeded):
     session, plan, stores, gateways, gateway = seeded
     payload = claim_new(session, plan, stores)
-    gateway.create_once.side_effect = CreateRejected("WOO_CREATE_INVALID_PARAM", 400)
+    gateway._request.side_effect = CreateRejected("WOO_CREATE_INVALID_PARAM", 400)
     gateway.lookup.return_value = []
     assert submit_reserved(
         session,
@@ -167,7 +175,7 @@ def test_rejected_can_retry_after_correction(seeded):
     corrected = replace(plan, listing=replace(plan.listing, title="Corrected"))
     payload = claim_new(session, corrected, stores)
     assert get_claim(session, plan.item_id, stores[plan.site][0])["attempt_count"] == 0
-    gateway.create_once.side_effect = None
+    gateway._request.side_effect = None
     configure_found(gateway, corrected)
     assert submit_reserved(
         session,
@@ -181,13 +189,13 @@ def test_rejected_can_retry_after_correction(seeded):
         lambda: None,
     )[0]
     assert get_claim(session, plan.item_id, stores[plan.site][0])["state"] == "SUCCEEDED"
-    assert gateway.create_once.call_count == 2
+    assert gateway._request.call_count == 2
 
 
 def test_timeout_remote_created_ingests_once(seeded):
     session, plan, stores, gateways, gateway = seeded
     payload = claim_new(session, plan, stores)
-    gateway.create_once.side_effect = TimeoutError()
+    gateway._request.side_effect = TimeoutError()
     configure_found(gateway, plan)
     assert submit_reserved(
         session,
@@ -218,7 +226,7 @@ def test_timeout_remote_created_ingests_once(seeded):
         == plan.item_id
     )
     assert not reserve(session, plan, stores[plan.site][0], payload, uuid4(), 1)
-    assert gateway.create_once.call_count == 1
+    assert gateway._request.call_count == 1
 
 
 def test_retry_limit_and_disabled(seeded):
@@ -271,13 +279,37 @@ def test_crash_and_unknown_recovery_never_posts(seeded):
             lambda: None,
         )
         assert get_claim(resumed, plan.item_id, stores[plan.site][0])["state"] == "SUCCEEDED"
-    gateway.create_once.assert_not_called()
+    gateway._request.assert_not_called()
 
 
 def test_prepared_can_resume_but_sending_cannot(seeded):
-    session, plan, stores, _, gateway = seeded
+    session, plan, stores, gateways, gateway = seeded
     payload = claim_new(session, plan, stores)
     store_id = stores[plan.site][0]
+    for gate, code in (
+        (gateway.heartbeat, "WOO_PUBLISH_BACKLOG_REMAINING"),
+        (gateway.before_write, "WOO_STORE_NOT_VERIFIED"),
+    ):
+        gate.side_effect = WooCommerceConfigError(code)
+        with pytest.raises(WooCommerceConfigError, match=code):
+            submit_reserved(
+                session,
+                gateways,
+                stores,
+                gateway,
+                plan.item_id,
+                store_id,
+                payload,
+                "ci",
+                lambda: None,
+            )
+        session.rollback()
+        gate.side_effect = None
+        gateway._request.assert_not_called()
+        gateway.lookup.assert_not_called()
+        saved = get_claim(session, plan.item_id, store_id)
+        assert (saved["state"], saved["attempt_count"]) == ("PREPARED", 0)
+        session.commit()
     with Session(session.get_bind()) as resumed:
         assert get_claim(resumed, plan.item_id, store_id)["state"] == "PREPARED"
         assert reserve(resumed, plan, store_id, payload, uuid4(), 1)
@@ -285,7 +317,7 @@ def test_prepared_can_resume_but_sending_cannot(seeded):
         resumed.commit()
         assert not reserve(resumed, plan, store_id, payload, uuid4(), 1)
         assert get_claim(resumed, plan.item_id, store_id)["state"] == "SUBMITTING"
-    gateway.create_once.assert_not_called()
+    gateway._request.assert_not_called()
 
 
 def test_same_item_can_claim_two_sites_without_reopening_original(seeded):
@@ -374,12 +406,13 @@ def test_gateway_heartbeat_can_lock_real_lease_before_post(seeded, monkeypatch):
         service._heartbeat_data_pages_lock(run_id, lock_timeout_ms=1000)
         successful_heartbeats.append(True)
 
-    def create(_payload):
+    def create(method, path, address, body):
+        assert method == "POST"
         heartbeat()
         with Session(engine) as independent:
             assert get_claim(independent, plan.item_id, store_id)["state"] == "SUBMITTING"
 
-    gateway.create_once.side_effect = create
+    gateway._request.side_effect = create
     configure_found(gateway, plan)
     assert submit_reserved(
         session,

@@ -33,7 +33,17 @@ export interface ApiCostSource {
   prefill?: Record<string, string | null> | null; last_leg_prefill_cny?: string | null; note?: string | null;
   returned?: boolean;
 }
+export type AverageField = CostField | "commission" | "wfs_fulfillment_fee";
+interface FixedValueSuggestion {
+  start: string;
+  end: string;
+  amounts: Partial<Record<AverageField, {
+    unit: ApiMoney | null; total: ApiMoney | null; sample_quantity: string;
+    applicable_quantity: string; can_prefill: boolean; reason: string | null;
+  }>>;
+}
 export interface ApiLine {
+  fixed_value_suggestion?: FixedValueSuggestion | null;
   id: string; review_id: string; store_id: string; period_key: string; bill_month: string; line_key: string;
   line_kind: LineKind; fulfillment_type: "wfs" | "seller"; platform_order_no: string; order_line_no: string; purchase_order_no: string | null;
   gtin: string | null; item_id: string | null; sku: string | null; msku: string | null; owner_id: string | null;
