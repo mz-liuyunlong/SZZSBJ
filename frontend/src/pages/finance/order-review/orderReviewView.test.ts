@@ -265,7 +265,21 @@ describe("PR-B：按订单录、成本格", () => {
     for (const status of ["pending", "auto", "rejected"] as const) expect(cellEditState({ ...base, review_status: status } as ApiLine, "purchase", true)).toEqual({});
   });
 
-  it("小框预填：录过的取录入值；固定值来源留空；其他取格子当前值", () => {
+  it("固定值预填每件均价，混合段只提示，人工值优先", () => {
+    const amount = {
+      unit: { amount: "17.5000", currency_code: "CNY" }, total: { amount: "35.0000", currency_code: "CNY" },
+      can_prefill: true, sample_quantity: "4", applicable_quantity: "2", reason: null,
+    };
+    const line = { ...withSources([{ kind: "fixed_value", msku: "M1" }]),
+      fixed_value_suggestion: { start: "2026-10-01", end: "2026-12-31", amounts: { purchase: amount } },
+    };
+    expect(cellPrefill(line, "purchase")).toBe(17.5);
+    expect(cellPrefill({ ...line, cost_entry: { purchase_cny: "19" } } as ApiLine, "purchase")).toBe(19);
+    amount.can_prefill = false;
+    expect(cellPrefill(line, "purchase")).toBeNull();
+  });
+
+  it("小框预填：录过的取录入值；固定值无建议留空；其他取格子当前值", () => {
     expect(cellPrefill(base, "head")).toBe(3.5);
     expect(cellPrefill(withSources([{ kind: "fixed_value", msku: "M1" }]), "purchase")).toBeNull();
     const entered = { ...base, cost_entry: { id: "e", purchase_cny: "4.7000", head_cny: null, last_leg_cny: null, actor_id: "u", created_at: "2026-12-11T00:00:00Z" } } as ApiLine;
