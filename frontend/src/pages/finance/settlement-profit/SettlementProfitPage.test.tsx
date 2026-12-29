@@ -79,9 +79,34 @@ describe("结算利润只读页", () => {
     expect(sortProducts(rows, { key: "profit_usd", order: "descend" }, "CNY")).toEqual([rows[2], rows[1], rows[3], rows[0]]);
     expect(rows[0].settlement_profit_usd).toBeNull();
   });
+  it("明细还在读取时先展示原结算利润，不显示旧快照的利润率", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let finish!: () => void;
+    const details = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true")) await details;
+      return answer(url);
+    }) as never);
+    show();
+    expect(await screen.findByText(/已显示第 1 页入账数据/)).toBeTruthy();
+    expect(screen.getAllByTestId("profit_usd")[0].textContent).toContain("20.50");
+    expect(screen.getAllByTestId("margin")[0].textContent).toBe("…");
+    finish();
+    await waitFor(() => expect(screen.queryByText(/已显示第/)).toBeNull());
+    expect(screen.getAllByTestId("margin")[0].textContent).not.toBe("…");
+  });
+
+  it("常规整月只请求一次，排序所需的商品完整保留", async () => {
+    const items = Array.from({ length: 1177 }, (_, i) => row({ item_id: String(i) }));
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items, total: items.length, page: 1, totals: {} } } as never);
+    const result = await readSummary({ bill_month: previousMonth() }, new AbortController().signal);
+    expect(result.items).toHaveLength(1177);
+    expect(backendRequest).toHaveBeenCalledTimes(1);
+    expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toContain("page_size=2000");
+  });
   it("跨页合计变化时拒绝拼接", async () => {
-    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: Array(500).fill(row()), total: 501, page: 1, totals: { quantity: "1" } } } as never)
-      .mockResolvedValueOnce({ data: { items: [row()], total: 501, page: 2, totals: { quantity: "2" } } } as never);
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: Array(2000).fill(row()), total: 2001, page: 1, totals: { quantity: "1" } } } as never)
+      .mockResolvedValueOnce({ data: { items: [row()], total: 2001, page: 2, totals: { quantity: "2" } } } as never);
     await expect(readSummary({ bill_month: previousMonth() }, new AbortController().signal)).rejects.toThrow();
   });
   it("待核实的格子显示「待核实」，不是 0", () => {
