@@ -6,8 +6,10 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 
 from app.modules.base_data_linkage import queue as q
+from app.modules.base_data_linkage.booked_costs import preserve_bookings
 from app.modules.base_data_linkage.history import scope_ranges
 from app.modules.base_data_linkage.replay_guard import (
+    ROLLUP_AMOUNTS,
     assert_profit_rollup,
     assert_protected_daily,
     check_wfs,
@@ -395,11 +397,13 @@ def replay(db, p, day):
             rule=r["commission_rule_version_id"],
             basis=r["commission_source"],
         )
+        preserve_bookings(old, values, rates)
         lineage = json.loads(values["wfs_lineage"])
         lineage["wfs_cost_basis"] = values["wfs_source"]
         values["wfs_lineage"] = json.dumps(lineage, default=str)
         update = (
             str(stmt)
+            .replace("refund_amount=:refund_amount,refund_currency_code='USD',", "")
             .replace(
                 "set owner_ref=",
                 """set local_sku=:sku,commission_rate=:rate,
@@ -476,11 +480,15 @@ def replay(db, p, day):
         # same numbers. Restrict repairs to these exact SKU/day keys.
         unchanged = {r["local_sku"] or r["item_id"] for r in rows} - keys
         if unchanged:
+            # Share the post-write invariant. Opposing component deltas can
+            # leave both gross profit and status unchanged.
+            sums = ", ".join(f"sum(coalesce({c},0)) AS {c}" for c in ROLLUP_AMOUNTS)
+            diff = " OR ".join(f"p.{c} IS DISTINCT FROM t.{c}" for c in ROLLUP_AMOUNTS)
             keys.update(
                 db.scalars(
-                    text("""
+                    text(f"""
                 WITH totals AS (
-                    SELECT coalesce(nullif(local_sku,''),item_id) sku,
+                    SELECT coalesce(nullif(local_sku,''),item_id) sku, {sums},
                         CASE WHEN bool_and(gross_profit_amount IS NOT NULL)
                             THEN sum(gross_profit_amount) END profit,
                         CASE WHEN bool_and(cost_status='complete') THEN 'complete'
@@ -496,6 +504,10 @@ def replay(db, p, day):
                  AND p.local_sku=t.sku
                 WHERE (p.gross_profit_amount,p.cost_status)
                     IS DISTINCT FROM (t.profit,t.state)
+                   OR {diff}
+                   OR p.missing_cost_codes_json IS DISTINCT FROM
+                       CASE WHEN t.state='complete' THEN '[]'::jsonb
+                            ELSE '["daily_sales_cost_incomplete"]'::jsonb END
             """),
                     dict(bind, unchanged=sorted(unchanged)),
                 )

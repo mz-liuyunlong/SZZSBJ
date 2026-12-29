@@ -17,6 +17,10 @@ class AccountBusy(Exception):
     """Contention is not a failed business attempt."""
 
 
+def lock_timeout(exc):
+    return getattr(exc.orig, "sqlstate", None) == "55P03"
+
+
 def acquire(session, account):
     # Same transaction fence as lock_operating_mart. Yield to a normal sync
     # instead of sitting on the integration worker waiting for the writer.
@@ -86,8 +90,11 @@ def replay_group(session, claim, work):
     try:
         with session.begin_nested():
             return _run_group(session, claim, work, intent)
-    except (q.LinkageLeaseLostError, sa.exc.OperationalError):
-        raise
+    except sa.exc.OperationalError as exc:
+        # The savepoint has rolled back. A peer may be the only locked row.
+        if not lock_timeout(exc):
+            raise
+        return None
     except (ValueError, ArithmeticError, sa.exc.IntegrityError, sa.exc.DataError):
         # Retry the primary alone. Peers keep their individual retry budgets.
         return None

@@ -126,7 +126,16 @@ def drain_batch(
                 group = sku_batch.replay_group(session, owned, payload)
             if batched and owned.queue == "intent" and payload["source_kind"] == "sku_profile":
                 sku_batch.acquire(session, account)
-            complete = True if group else process(session, owned, payload)
+            try:
+                complete = True if group else process(session, owned, payload)
+            except sa.exc.OperationalError as exc:
+                if (
+                    batched
+                    and payload["source_kind"] in ("sku_detail", "sku_profile")
+                    and sku_batch.lock_timeout(exc)
+                ):
+                    raise sku_batch.AccountBusy from exc
+                raise
             if type(complete) is not bool:
                 raise ValueError("BASE_LINKAGE_PROCESSOR_CONTRACT_INVALID")
             if complete:
