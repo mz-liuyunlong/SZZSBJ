@@ -16,3 +16,9 @@ PMC 负责，范围为确认单、票和子货件。原始来源键和请求摘�
 |retry_block_code|票字符串可空|后端拒绝原因，允许才为空|
 |capabilities|店铺动作对象|create / reconcile / labels 按独立动作计算|
 |enabled / reason_code|布尔 / 可空字符串|有权且技术条件成立才启用并返回空原因|
+
+## 分仓预览与建单请求
+
+按票汇总同一卖家 SKU 的整箱商品，itemQty 为总件数，innerPackQty 为每箱件数，vendorPackQty 为箱数。件数须整除，合计箱数须等于本票分配数。来源见 [Walmart Create Inbound Shipment](https://developer.walmart.com/us-marketplace/reference/createshipment)。这里是请求字段，平台回查结果沿用上表的独立读取规则。
+
+新确认快照保存 case_count_version = 1。旧快照回查同时核验新旧两种精确请求摘要，仍须核对店铺、操作、原单号、审批引用和执行身份。旧算法仅用于匹配历史摘要，不再用于发送。

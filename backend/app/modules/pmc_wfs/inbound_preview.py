@@ -152,19 +152,6 @@ def parse(data, order, number):
         raise ApiError(code="WFS_PREVIEW_INVALID_RESPONSE", status_code=502) from None
 
 
-def set_preview_cartons(order, expected_boxes):
-    """Count cases separately from units per case for each aggregated SKU."""
-    total = 0
-    for item in order["orderItems"]:
-        units, pack = item["itemQty"], item["innerPackQty"]
-        if pack <= 0 or units <= 0 or units % pack:
-            conflict("WFS_PACK_QTY_MIXED")
-        item["vendorPackQty"] = units // pack
-        total += item["vendorPackQty"]
-    if total != expected_boxes:
-        conflict("ALLOCATION_PREVIEW_CHANGED")
-
-
 def estimate(service, cmd, uid):
     allocation = service.preview(cmd)
     if allocation.preview_hash != cmd.preview_hash:
@@ -202,6 +189,5 @@ def estimate(service, cmd, uid):
         conflict("SKU_IDENTITY_CONFLICT")
     if len(order["orderItems"]) > 20:
         raise ApiError(code="WFS_PREVIEW_ITEM_LIMIT", status_code=422)
-    set_preview_cartons(order, ticket.boxes)
     data = service.gateway.preview_destinations(snapshot, order, uid)
     return parse(data, order, cmd.ticket_number)

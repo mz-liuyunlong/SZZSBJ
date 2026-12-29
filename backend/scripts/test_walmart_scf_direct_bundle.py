@@ -109,14 +109,14 @@ os.environ["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"] = json.dumps({
     signer.kid: signer.public_key_b64()
 })
 
-def event_for(key, params):
-    req = registry.prepare(key, params=params, allow_writes=True)
+def event_for(key, params, body=None, approval_ref=None):
+    req = registry.prepare(key, params=params, body=body, allow_writes=True)
     auth = signer.sign(
         store_code=STORE, function_name=FUNCTION, contract=req.contract,
         method=req.method, path=req.path, params=req.params or {},
         body=req.body, response_kind=req.response_kind,
         actor={"kind": "system", "uid": "scf-ci"},
-        approval_ref=None, ttl_seconds=120,
+        approval_ref=approval_ref, ttl_seconds=120,
         issued_at=int(time.time()), request_id=uuid4().hex,
     )
     return {
@@ -124,7 +124,7 @@ def event_for(key, params):
         "function_name": FUNCTION, "contract": dict(req.contract),
         "method": req.method, "path": req.path, "params": dict(req.params or {}),
         "body": req.body, "accept": req.response_kind,
-        "risk": risk_for(req.method, key), "approval_ref": None,
+        "risk": risk_for(req.method, key), "approval_ref": approval_ref,
         "actor": {"kind": "system", "uid": "scf-ci"}, "auth": auth,
     }
 
@@ -191,6 +191,64 @@ with tempfile.TemporaryDirectory() as claims:
     scf_runtime._REPLAY_CACHE.clear()
     assert main_handler(read, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
     assert len(requests) == before + 2
+# The WFS UI needs the full response for both operations. A 200 acknowledgement
+# alone cannot populate destinations or identify a shipment.
+from app.integrations.walmart.wfs_write_catalog import wfs_write_registry
+from app.integrations.walmart.cloud_contracts import builtin_for
+
+keys = frozenset({"wfs_inbound_preview", "wfs_inbound_shipment_create"})
+registry = wfs_write_registry(approved_keys=keys)
+signer = ContractSigner.generate(kid="wfs-smoke", registry=registry)
+os.environ.update({
+    "SZZSBJ_WALMART_CLOUD_SECURITY_MODE": "protected-contracts",
+    "SZZSBJ_WALMART_GENERIC_POLICY": "legacy",
+    scf_runtime.CONTRACT_POLICY_SOURCE_ENV: "shared",
+    scf_runtime.PUBLIC_KEYS_ENV: json.dumps({signer.kid: signer.public_key_b64()}),
+    "SZZSBJ_WALMART_LIVE_MODE": scf_runtime.LIVE_MODE_READ_WRITE,
+    scf_runtime.MAX_RISK_ENV: "write",
+})
+os.environ.pop("SZZSBJ_WALMART_APPROVED_READ_KEYS", None)
+order = {
+    "inboundOrderId": "PMC-TEST-HK2613-123456789012",
+    "returnAddress": {"addressLine1": "1 Test St", "city": "Test", "stateCode": "CA",
+                      "countryCode": "US", "postalCode": "90001"},
+    "orderItems": [{"productId": "00012345678905", "productType": "GTIN", "sku": "TEST",
+                    "itemDesc": "Test", "itemQty": 20, "vendorPackQty": 4, "innerPackQty": 5,
+                    "expectedDeliveryDate": "2027-01-13T00:00:00.000Z"}],
+}
+shipment = {"shipmentId": "TEST123",
+            "shipmentItems": [{"itemQty": 20}]}
+preview = {"inboundOrderId": order["inboundOrderId"], "previews": [{
+    "previewType": "selfMirroring", "preview": [{"shipNode": "TEST",
+    "shipmentItems": [{"vendorSku": "TEST", "productId": "00012345678905", "itemQty": 20}]}]}]}
+
+class SyntheticGate:
+    def admit(self, request_id, *, key_id, approval_digest, contract_scope):
+        assert request_id == signed["auth"]["request_id"] and key_id == signer.kid
+        assert approval_digest == scf_runtime.sha256_hex(signed)
+        assert contract_scope == scf_runtime.shared_contract_scope(STORE, signed["contract"])
+
+class SyntheticTransport:
+    def execute(self, *, store_code, request):
+        assert store_code == STORE and request.key == key and request.body == body
+        return 200, response
+
+scf_runtime.CloudSafetyGate.from_env = lambda env: SyntheticGate()
+scf_runtime._transport_from_env = lambda **kwargs: SyntheticTransport()
+with tempfile.TemporaryDirectory() as claims:
+    os.environ["SZZSBJ_WALMART_REPLAY_DIR"] = claims
+    scf_runtime._REPLAY_CACHE.clear()
+    for key, body, record in [
+        ("wfs_inbound_preview", {"header": {"headerAttributes": {}}, "payload": order}, preview),
+        ("wfs_inbound_shipment_create", order, shipment),
+    ]:
+        signed = event_for(key, None, body, "wfs-smoke:1")
+        assert builtin_for(signed["contract"]).key == key
+        response = {"status": "OK", "payload": [record]}
+        result = main_handler(signed, None)
+        assert result.get("status_code") == 200 and result.get("data") == response, (key, result)
+        assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
+print("SCF_WFS_PREVIEW_CREATE_OK: 4 cartons, 20 units, synthetic provider")
 print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all mocked")
 """
 
