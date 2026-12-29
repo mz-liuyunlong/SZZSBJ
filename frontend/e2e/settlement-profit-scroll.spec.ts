@@ -15,17 +15,17 @@ for (const height of [600, 900]) {
       } else if (path.endsWith("/summary")) {
         data = {
           page: Number(new URL(route.request().url()).searchParams.get("page")),
-          items: Array.from({ length: 501 }, (_, i) => ({
+          items: Array.from({ length: 2001 }, (_, i) => ({
             ...store, item_id: String(i + 1), sku: "TEST-" + i, flags: [], data_gaps: ["ad_sp"],
             // 保留收入与补贴缺明细的场景，其余费用有明确金额。
-            sales_usd: i === 500 ? "120" : "0", refund_usd: "0", promotion_usd: "0", commission_usd: "0",
+            sales_usd: i === 2000 ? "120" : "0", refund_usd: "0", promotion_usd: "0", commission_usd: "0",
             wfs_fulfillment_fee_usd: "0", return_fee_usd: "0", tax_withheld_usd: "0", mcf_fee_usd: "0",
             storage_fee_usd: "0", transfer_fee_usd: "0", review_accelerator_usd: "0", other_wfs_service_usd: "0",
             disposal_loss_usd: "0", cost_total_usd: "0", cost_total_cny: "0", display_fx_rate: "7",
-            quantity: String(i + 1), settlement_profit_usd: i === 500 ? "123.45" : "0", settlement_profit_cny: i === 500 ? "850.67" : "0",
-          })).slice(...(new URL(route.request().url()).searchParams.get("page") === "1" ? [0, 500] : [500])),
+            quantity: String(i + 1), settlement_profit_usd: i === 2000 ? "123.45" : "0", settlement_profit_cny: i === 2000 ? "850.67" : "0",
+          })).slice(...(new URL(route.request().url()).searchParams.get("page") === "1" ? [0, 2000] : [2000])),
           store_profit: { profit_usd: "100.00", profit_cny: "700.00", ads_charged_usd: "13.00", ads_difference_usd: "4.00", pending_bill_usd: "-3.00", period_count: 2 },
-          bill_fx_rate: "7", bill_fx_status: "final", total: 501, store_columns: [], months: [], totals: { quantity: "125751", sales_usd: "120", sales_revenue_usd: "100", settlement_profit_usd: "123.45", settlement_profit_cny: "850.67", profit_margin: "1.2345" },
+          bill_fx_rate: "7", bill_fx_status: "final", total: 2001, store_columns: [], months: [], totals: { quantity: "2003001", sales_usd: "120", sales_revenue_usd: "100", settlement_profit_usd: "123.45", settlement_profit_cny: "850.67", profit_margin: "1.2345" },
         };
       } else if (path.endsWith("/stores")) {
         data = { items: [{ ...store, has_periods: true }] };
@@ -40,8 +40,8 @@ for (const height of [600, 900]) {
     await page.goto("/#/finance/settlement-profit");
     expect((await secondBatch).ok()).toBe(true);
     const totals = page.locator("tfoot.ant-table-summary");
-    await expect(totals).toContainText("合计（共 501 行）", { timeout: 30_000 });
-    await expect(totals).toContainText("125,751");
+    await expect(totals).toContainText("合计（共 2,001 行）", { timeout: 30_000 });
+    await expect(totals).toContainText("2,003,001");
     await expect(totals).toBeInViewport();
     await expect(totals).toContainText("123.45%");
     await expect(totals).toContainText("$123.45");
@@ -50,8 +50,8 @@ for (const height of [600, 900]) {
     await quantity.click();
     await expect(first).toContainText("TEST-0");
     await quantity.click();
-    await expect(first).toContainText("TEST-500");
-    await expect(totals).toContainText("125,751");
+    await expect(first).toContainText("TEST-2000");
+    await expect(totals).toContainText("2,003,001");
     await quantity.click();
     await expect(first).toContainText("TEST-0");
     await expect(first.getByText("缺明细", { exact: true })).toHaveCount(3);
@@ -112,4 +112,52 @@ test("重算弹窗展示中文店铺与账期数量，单期提交后按该期�
   await dialog.getByRole("button", { name: "确认重算" }).click();
   expect((await request).postDataJSON()).toMatchObject({ store_id: "123", period_key: "p2" });
   expect(new URL((await refreshed).url()).searchParams.get("store_id")).toBe("123");
+});
+
+test("先显示当前页入账利润，完整明细到达后仍停留在用户选择的页", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+  let release!: () => void;
+  const waitForDetails = new Promise<void>(resolve => { release = resolve; });
+  const store = { store_id: "123", store_name: "测试店铺", has_periods: true };
+  const items = Array.from({ length: 102 }, (_, i) => ({
+    ...store, item_id: String(i + 1), sku: "FIRST-" + (i + 1), flags: [], data_gaps: [], quantity: "1",
+    sales_usd: "10", settlement_profit_usd: "6", profit_margin: "0.6",
+  }));
+  let detailedRequests = 0;
+  await page.route("**/api/**", async route => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.fallback();
+    let data: unknown = null;
+    if (pathname.endsWith("/auth/me")) {
+      data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] };
+    } else if (pathname.endsWith("/stores")) {
+      data = { items: [store] };
+    } else if (pathname.endsWith("/summary")) {
+      const full = searchParams.get("platform_view") === "true";
+      const n = Number(searchParams.get("page"));
+      if (full) { detailedRequests++; await waitForDetails; }
+      data = {
+        page: n, total: items.length, months: [], store_columns: [],
+        items: full ? items.map(r => ({ ...r, profit_margin: "0.75", sales_revenue_usd: "8" })) : items.slice((n - 1) * 100, n * 100),
+        totals: { settlement_profit_usd: "612", sales_revenue_usd: "816", profit_margin: "0.75" },
+      };
+    }
+    await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
+  });
+  await page.goto("/#/finance/settlement-profit");
+  const first = page.locator(".ant-table-tbody .ant-table-row").first();
+  try {
+    await expect(first).toContainText("$6.00", { timeout: 15000 });
+    await expect(first).not.toContainText("60.00%");
+    await expect(page.locator("tfoot.ant-table-summary")).toHaveCount(0);
+    await page.locator(".ant-pagination-item-2").click();
+    await expect(first).toContainText("FIRST-101");
+  } finally {
+    release();
+  }
+  await expect(page.locator("tfoot.ant-table-summary")).toContainText("$612.00");
+  await expect(first).toContainText("FIRST-101");
+  await expect(first).toContainText("75.00%");
+  expect(detailedRequests).toBe(1);
 });
