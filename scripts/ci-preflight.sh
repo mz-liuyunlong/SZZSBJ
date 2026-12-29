@@ -25,6 +25,9 @@ rules() {
   python3 -B infra/deploy/test_frontend_release.py
   python3 -B infra/deploy/test_backup_scope.py
   python3 -B infra/deploy/test_queue_coverage.py
+  bash -n infra/deploy/release-control
+  python3 -B infra/deploy/test_release.py
+  python3 -B infra/deploy/test_release_switch.py
 }
 backend() {
   echo "[preflight] backend"

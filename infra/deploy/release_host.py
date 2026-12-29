@@ -107,11 +107,27 @@ class Host:
             self.compose_base.extend(["-f", trusted(path)])
         self.compose_base.extend(["--profile", "beat"])
 
+    def site_id(self):
+        raw = trusted("/etc/release-control/site.json").read_bytes()
+        require(json.loads(raw) == self.config, "site configuration changed")
+        return checksum(raw + trusted(self.hook).read_bytes())
+
     def site(self, action, *args, timeout=180):
         # No shell, secret values or raw site output in the report.
-        return command(
+        reply = command(
             self.hook, action, self.target, self.folder, *args, timeout=timeout
         )
+        if action not in (
+            "baseline",
+            "schema",
+            "idle",
+            "probe",
+            "audit-pending",
+            "compatible",
+            "cycles",
+        ):
+            require(reply == "OK", "missing site receipt: " + action)
+        return reply
 
     def compose(self, *args, tag=None, **options):
         env = dict(os.environ)
