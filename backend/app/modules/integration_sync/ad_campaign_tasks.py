@@ -54,8 +54,8 @@ def notify_day(source, day):
     if source == SOURCE and get_settings().lingxing_allow_structured_write:
         project_day.apply_async(
             args=(day.isoformat(),),
-            queue=integration_sync_execution_queue(),
-            routing_key=integration_sync_execution_queue(),
+            queue=integration_sync_execution_queue("lingxing"),
+            routing_key=integration_sync_execution_queue("lingxing"),
             retry=False,
             expires=1800,
         )

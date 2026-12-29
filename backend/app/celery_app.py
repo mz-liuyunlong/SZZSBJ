@@ -76,7 +76,25 @@ def integration_sync_execution_queue_enabled() -> bool:
     return _env_truthy(os.getenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED"))
 
 
-def integration_sync_execution_queue() -> str:
+SYNC_QUEUES = {
+    "lingxing": "sync-lingxing",
+    "walmart": "sync-walmart",
+    "internal": INTEGRATION_SYNC_QUEUE,
+    "shopify": INTEGRATION_SYNC_QUEUE,
+    "woocommerce": INTEGRATION_SYNC_QUEUE,
+    "feishu": INTEGRATION_SYNC_QUEUE,
+}
+
+
+def split_sync_enabled() -> bool:
+    return integration_sync_execution_queue_enabled() and _env_truthy(
+        os.getenv("INTEGRATION_SYNC_SPLIT_ENABLED")
+    )
+
+
+def integration_sync_execution_queue(provider: str | None = None) -> str:
+    if split_sync_enabled() and provider is not None:
+        return SYNC_QUEUES[provider]
     return (
         INTEGRATION_SYNC_QUEUE if integration_sync_execution_queue_enabled() else INTEGRATION_QUEUE
     )
@@ -171,8 +189,8 @@ def create_celery_app(
                 "task": "integration_sync.ads_campaign_reconcile",
                 "schedule": crontab(minute="7,22,37,52"),
                 "options": {
-                    "queue": integration_sync_execution_queue(),
-                    "routing_key": integration_sync_execution_queue(),
+                    "queue": integration_sync_execution_queue("lingxing"),
+                    "routing_key": integration_sync_execution_queue("lingxing"),
                     "expires": 600,
                 },
             },
@@ -264,7 +282,14 @@ def create_celery_app(
     if integration_sync_execution_queue_enabled():
         celery.conf.task_queues = (
             *celery.conf.task_queues,
-            Queue(INTEGRATION_SYNC_QUEUE, exchange, routing_key=INTEGRATION_SYNC_QUEUE),
+            *(
+                Queue(name, exchange, routing_key=name)
+                for name in (
+                    sorted(set(SYNC_QUEUES.values()))
+                    if split_sync_enabled()
+                    else [INTEGRATION_SYNC_QUEUE]
+                )
+            ),
         )
         # Exact route must precede the integration_sync.* wildcard.
         celery.conf.task_routes = {

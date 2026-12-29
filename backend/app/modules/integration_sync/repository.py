@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select, text, tuple_
 from sqlalchemy.orm import Session, aliased, load_only
 
-from app.celery_app import integration_sync_execution_queue_enabled
+from app.celery_app import SYNC_QUEUES, integration_sync_execution_queue_enabled, split_sync_enabled
 from app.modules.integration_sync.execution_registry import (
     DATA_PAGES_EXECUTABLE_INTERFACE_KEYS,
     DISPATCH_RESERVATION_SECONDS,
@@ -1145,6 +1145,8 @@ class IntegrationSyncRepository:
         if free <= 0:
             return []
         blocked = {dispatch_group(provider, key) for provider, key in occupied}
+        split = split_sync_enabled()
+        used = {SYNC_QUEUES[provider] for provider, _ in occupied} if split else set()
         # Bound the result by interface count, not by an arbitrary oldest-N
         # backlog: 100 queued SP runs must not hide an unrelated task.
         heads = (
@@ -1170,7 +1172,11 @@ class IntegrationSyncRepository:
         chosen: list[UUID] = []
         for run_id, provider, key in rows:
             group = dispatch_group(provider, key)
+            if split and SYNC_QUEUES[provider] in used:
+                continue
             if group not in blocked:
+                if split:
+                    used.add(SYNC_QUEUES[provider])
                 chosen.append(run_id)
                 blocked.add(group)
                 if len(chosen) == free:
@@ -1213,7 +1219,7 @@ class IntegrationSyncRepository:
             if not self._try_dispatch_lock():
                 return None
             candidates = self.dispatch_candidates(now)
-            if not candidates or candidates[0] != run_id:
+            if run_id not in (candidates if split_sync_enabled() else candidates[:1]):
                 return None
         return self._reserve_run(run_id, now)
 

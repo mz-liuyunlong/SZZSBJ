@@ -7,6 +7,7 @@ from app.celery_app import (
     celery_app,
     integration_sync_execution_queue,
     integration_sync_execution_queue_enabled,
+    split_sync_enabled,
 )
 from app.db.session import get_session_factory
 from app.modules.integration_sync.execution import SyncRunExecutionService
@@ -71,7 +72,10 @@ def scheduler_tick() -> None:
         dedicated = integration_sync_execution_queue_enabled()
         if dedicated:
             runs = IntegrationSyncRepository(session).reserve_scheduled_batch(utc_now())
-            reserved = {r.id: execution_time_limits(r.provider, r.interface_key) for r in runs}
+            reserved = {
+                r.id: (*execution_time_limits(r.provider, r.interface_key), r.provider)
+                for r in runs
+            }
             session.commit()
             run_ids = list(reserved)
         else:
@@ -110,16 +114,21 @@ def dispatch_sync_run(run_id: UUID) -> None:
             run = repository.reserve_dispatch(run_id, utc_now())
             if run is None:
                 return
-            soft, hard = execution_time_limits(run.provider, run.interface_key)
+            provider = run.provider
+            soft, hard = execution_time_limits(provider, run.interface_key)
             session.commit()
     except Exception:
         raise TaskDispatchError("task dispatch is unavailable") from None
-    _publish_reserved(run_id, soft, hard)
+    _publish_reserved(run_id, soft, hard, provider)
 
 
-def _publish_reserved(run_id: UUID, soft: int, hard: int) -> None:
+def _publish_reserved(run_id: UUID, soft: int, hard: int, provider: str) -> None:
     try:
-        queue = integration_sync_execution_queue()
+        queue = (
+            integration_sync_execution_queue(provider)
+            if split_sync_enabled()
+            else integration_sync_execution_queue()
+        )
         execute_sync_run.apply_async(
             args=(str(run_id),),
             queue=queue,
