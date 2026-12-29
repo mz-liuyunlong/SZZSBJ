@@ -275,3 +275,37 @@ def exercise(db: Session, bridge: daily.Bridge, worker) -> None:
     )
     assert db.scalar(text("select count(*) from fact_ads_billing_invoices")) == 5
     assert db.scalar(text("select count(*) from fact_ads_billing_invoice_items")) == 1000
+
+
+def test_history_includes_period_start_before_first_transaction():
+    from datetime import date
+
+    from sqlalchemy import create_engine
+
+    from app.core.config import Settings, get_test_database_url
+
+    if os.getenv("APP_ENV") != "test" or not os.getenv("TEST_DATABASE_URL"):
+        pytest.skip("requires isolated PostgreSQL")
+    engine = create_engine(get_test_database_url(Settings()))
+    try:
+        with Session(engine) as db:
+            db.execute(
+                text("""
+                CREATE TEMP TABLE fact_ads_billing_invoices (
+                  source_account_ref text, is_current boolean,
+                  period_start date, transaction_date date
+                ) ON COMMIT DROP
+            """)
+            )
+            db.execute(
+                text("""
+                INSERT INTO fact_ads_billing_invoices VALUES
+                ('ads:test',true,'2025-12-26','2026-01-03'),
+                ('ads:test',false,'2024-01-01','2024-01-02'),
+                ('ads:other',true,'2023-01-01','2023-01-02')
+            """)
+            )
+            assert daily._oldest_billing_date(db, "ads:test") == date(2025, 12, 26)
+            assert daily._oldest_billing_date(db, "ads:none") is None
+    finally:
+        engine.dispose()
