@@ -175,4 +175,4 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 
 ### OPS-SPLIT-1229-A · feat(sync): 隔离领星、沃尔玛与综合同步队列
 
-范围为同步路由、容量分配、相关测试、需求及任务登记，拆分默认关闭。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，feat/sync-isolation-1229，SZZSBJ-merge-sync-1229，基线 1401924b。仅合并，不发布生产。
+范围为同步路由、容量分配、相关测试、需求及任务登记，拆分默认关闭。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，feat/sync-isolation-1229，工作树后缀 merge-sync-1229，基线 1401924b。仅合并，不发布生产。
