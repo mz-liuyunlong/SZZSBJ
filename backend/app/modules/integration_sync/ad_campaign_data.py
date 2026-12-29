@@ -1,4 +1,4 @@
-"""SP configuration snapshots and published item-report rollups (0158)."""
+"""SP configuration snapshots and published item-report rollups (0159)."""
 
 import hashlib
 from datetime import date
@@ -171,6 +171,20 @@ def publish(db, aid, day, seen, pages, campaigns):
     """),
         params,
     ).scalar_one_or_none()
+    previous = {
+        cid: (kind, daily, total)
+        for cid, kind, daily, total in db.execute(
+            text("""
+            SELECT campaign_id,budget_type,daily_budget,total_budget
+            FROM biz_ads_campaign_config
+            WHERE source_account_ref=:source AND advertiser_id=:aid AND ad_type='SP'
+              AND currency_code='USD' AND config_source='queryCampaignSpList'
+              AND campaign_id = ANY(cast(:ids AS text[]))
+            ORDER BY campaign_id FOR UPDATE
+            """),
+            {**params, "ids": list(campaigns)},
+        )
+    }
     values = []
     for cid, (index, row) in campaigns.items():
         strategy = row.get("biddingStrategy") or {}
@@ -192,15 +206,35 @@ def publish(db, aid, day, seen, pages, campaigns):
         }
         if not all(str(config[k] or "").strip() for k in ("campaignName", "campaignStatus")):
             raise InvalidReport("missing campaign identity")
+        # Keep the raw response unchanged. Only carry forward compatible limits.
+        old_type, daily, total = previous.get(cid, (None, None, None))
+        kind = str(config["budgetType"] or "").strip().lower()
+        partial = not kind
+        if not kind:
+            kind = old_type or ""
+        config["budgetType"] = kind or None
+        for field, prior, modes in (
+            ("dailyBudget", daily, {"daily", "both"}),
+            ("totalBudget", total, {"total", "lifetime", "both"}),
+        ):
+            if config[field] in ("", None) and (
+                kind in modes
+                or (
+                    prior is not None
+                    and kind == old_type
+                    and kind not in {"daily", "total", "lifetime"}
+                )
+            ):
+                partial = True
+                if prior is not None and (old_type == kind or old_type in modes):
+                    config[field] = format(prior, "f")
         values.append(
             dict(
                 cid=cid,
                 blob=str(ids[index]),
                 data=config,
                 digest=hashlib.sha256(canonical_json(config).encode()).hexdigest(),
-                quality="partial"
-                if config["budgetType"] in ("daily", "both") and config["dailyBudget"] in ("", None)
-                else "observed",
+                quality="partial" if partial else "observed",
                 strategy=strategy.get("strategy"),
                 troas=strategy.get("troas"),
             )
@@ -270,7 +304,16 @@ def publish(db, aid, day, seen, pages, campaigns):
 
 
 # Materialize one LA business day per transaction. Never call Lingxing for history.
-DAY_SQL = """
+METRICS = """
+ CASE WHEN count(ad_spend_amount)=count(*) THEN sum(ad_spend_amount) END AS spend,
+ CASE WHEN count(attributed_sales_amount)=count(*) THEN sum(attributed_sales_amount) END AS sales,
+ CASE WHEN count(attributed_orders)=count(*) THEN sum(attributed_orders) END AS orders,
+ CASE WHEN count(attributed_units)=count(*) THEN sum(attributed_units) END AS units,
+ CASE WHEN count(num_ads_clicks)=count(*) THEN sum(num_ads_clicks) END AS clicks,
+ CASE WHEN count(num_ads_shown)=count(*) THEN sum(num_ads_shown) END AS impressions
+"""
+
+DAY_SQL = f"""
 WITH published AS MATERIALIZED (
  SELECT g.*,m.store_id AS mapped_store,
    (nullif(btrim(m.store_id),'') IS NOT NULL AND NOT EXISTS (
@@ -307,12 +350,7 @@ SELECT source_account_ref,advertiser_id,upper(ad_type) AS kind,campaign_id,run_i
  (array_agg(campaign_and_targeting_type ORDER BY
              source_observed_at DESC NULLS LAST,item_id))[1] AS target,
  jsonb_agg(DISTINCT jsonb_build_object('store',store_id,'item',item_id)) AS links,
- CASE WHEN count(ad_spend_amount)=count(*) THEN sum(ad_spend_amount) END AS spend,
- CASE WHEN count(attributed_sales_amount)=count(*) THEN sum(attributed_sales_amount) END AS sales,
- CASE WHEN count(attributed_orders)=count(*) THEN sum(attributed_orders) END AS orders,
- CASE WHEN count(attributed_units)=count(*) THEN sum(attributed_units) END AS units,
- CASE WHEN count(num_ads_clicks)=count(*) THEN sum(num_ads_clicks) END AS clicks,
- CASE WHEN count(num_ads_shown)=count(*) THEN sum(num_ads_shown) END AS impressions
+ {METRICS}
 FROM items GROUP BY 1,2,3,4,5,6,7,8
 """
 
@@ -355,15 +393,33 @@ FROM pg_temp.ads_day d JOIN biz_ads_campaign_config c
  USING(source_account_ref,advertiser_id,campaign_id)
 WHERE c.ad_type=d.kind AND c.store_id IS NOT DISTINCT FROM d.store_id AND c.currency_code='USD'
 ON CONFLICT(source_account_ref,campaign_ref,business_date_la,attribution_days,currency_code)
-DO UPDATE SET spend_amount=excluded.spend_amount,
+DO UPDATE SET metric_source=excluded.metric_source,spend_amount=excluded.spend_amount,
  attributed_sales_amount=excluded.attributed_sales_amount,attributed_orders=excluded.attributed_orders,
  attributed_units=excluded.attributed_units,clicks=excluded.clicks,impressions=excluded.impressions,
  run_id=excluded.run_id,published_at=excluded.published_at,revision=old.revision+1
-WHERE old.metric_source='adItems' AND
- (old.run_id,old.spend_amount,old.attributed_sales_amount,old.attributed_orders,
+WHERE old.metric_source IN ('adItems','adItemsWithdrawn') AND
+ (old.metric_source,old.run_id,old.spend_amount,old.attributed_sales_amount,old.attributed_orders,
  old.attributed_units,old.clicks,old.impressions) IS DISTINCT FROM
- (excluded.run_id,excluded.spend_amount,excluded.attributed_sales_amount,excluded.attributed_orders,
+ (excluded.metric_source,excluded.run_id,excluded.spend_amount,excluded.attributed_sales_amount,excluded.attributed_orders,
  excluded.attributed_units,excluded.clicks,excluded.impressions)
+"""
+
+
+# Only a validated, published slice may retire its own missing activities.
+WITHDRAW_SQL = """
+UPDATE mart_ads_campaign_daily m SET metric_source='adItemsWithdrawn',
+ spend_amount=0,attributed_sales_amount=NULL,attributed_orders=NULL,attributed_units=NULL,
+ clicks=NULL,impressions=NULL,revision=m.revision+1,published_at=now(),run_id=g.run_id
+FROM biz_ads_campaign_config c JOIN gov_walmart_ad_daily_coverage g
+ ON g.source_account_ref=c.source_account_ref AND g.advertiser_id=c.advertiser_id
+ AND upper(g.ad_type)=c.ad_type AND g.currency_code=c.currency_code
+WHERE m.source_account_ref=:source AND m.campaign_ref=c.id
+ AND m.source_account_ref=c.source_account_ref AND m.business_date_la=:day
+ AND g.business_date_la=:day AND g.published_at IS NOT NULL AND g.currency_code='USD'
+ AND g.ad_type IN ('sp','sv','sb') AND (cast(:aid AS text) IS NULL OR g.advertiser_id=:aid)
+ AND m.attribution_days=14 AND m.currency_code='USD' AND m.metric_source='adItems'
+ AND NOT EXISTS (SELECT 1 FROM pg_temp.ads_day d
+  WHERE d.advertiser_id=c.advertiser_id AND d.kind=c.ad_type AND d.campaign_id=c.campaign_id)
 """
 
 
@@ -417,6 +473,7 @@ def rollup(db, day, aid=None, apply=False):
     ):
         raise InvalidReport("campaign scope mismatch")
     db.execute(text(MART_SQL), p)
+    db.execute(text(WITHDRAW_SQL), p)
     # Verify the complete slice before commit; never silently accept a competing source.
     if db.scalar(
         text("""

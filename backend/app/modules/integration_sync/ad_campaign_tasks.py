@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.modules.integration_sync.ad_campaign_data import (
     MAX_ATTEMPTS,
+    METRICS,
     RETRY_SECONDS,
     SOURCE,
     rollup,
@@ -22,25 +23,30 @@ from app.modules.integration_sync.models import utc_now
 logger = logging.getLogger(__name__)
 
 # Compare campaign identities, not just dollar totals: a lost zero-spend row matters.
-MISSING = """
+MISSING = f"""
 WITH published AS MATERIALIZED (
   SELECT source_account_ref,advertiser_id,ad_type,business_date_la,run_id
   FROM gov_walmart_ad_daily_coverage
   WHERE source_account_ref=:source AND business_date_la=:day
     AND ad_type IN ('sp','sb','sv') AND currency_code='USD' AND published_at IS NOT NULL
 ), expected AS (
-  SELECT DISTINCT g.advertiser_id,upper(g.ad_type),f.campaign_id,g.run_id
+  SELECT g.advertiser_id,upper(g.ad_type),f.campaign_id,g.run_id, {METRICS}
   FROM published g JOIN fact_walmart_ad_item_sp_daily f
     USING(source_account_ref,advertiser_id,ad_type,business_date_la)
   WHERE f.business_date_la=:day AND f.source_account_ref=:source
+  GROUP BY 1,2,3,4
 ), actual AS (
-  SELECT c.advertiser_id,c.ad_type,c.campaign_id,m.run_id
+  SELECT c.advertiser_id,c.ad_type,c.campaign_id,m.run_id,m.spend_amount,
+    m.attributed_sales_amount,m.attributed_orders,m.attributed_units,m.clicks,m.impressions
   FROM mart_ads_campaign_daily m JOIN biz_ads_campaign_config c
     ON c.id=m.campaign_ref AND c.source_account_ref=m.source_account_ref
+  JOIN published g ON g.source_account_ref=c.source_account_ref
+    AND g.advertiser_id=c.advertiser_id AND upper(g.ad_type)=c.ad_type
   WHERE m.source_account_ref=:source AND m.business_date_la=:day
     AND m.attribution_days=14 AND m.currency_code='USD' AND m.metric_source='adItems'
 )
 SELECT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM actual)
+    OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM expected)
 """
 
 

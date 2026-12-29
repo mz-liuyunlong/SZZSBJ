@@ -1,4 +1,4 @@
-"""Register SP snapshots after 0158. Default to offline preview."""
+"""Register SP snapshots after 0159. Default to offline preview."""
 
 import argparse
 import os
@@ -27,6 +27,11 @@ def main() -> int:
                 text("""SELECT 1 FROM biz_ads_campaign_config,
                 gov_ads_delivery_coverage,mart_ads_campaign_daily LIMIT 0""")
             )
+            if not db.scalar(
+                text("""SELECT position('adItemsWithdrawn' in
+                pg_get_functiondef('guard_0158_mart_ads_campaign_daily()'::regprocedure))>0""")
+            ):
+                raise RuntimeError("ADS_WITHDRAW_MIGRATION_REQUIRED")
             result = register(db)
     except Exception as exc:
         print("ADS_BOOTSTRAP_FAILED", type(exc).__name__)

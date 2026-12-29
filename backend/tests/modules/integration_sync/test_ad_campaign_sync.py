@@ -78,7 +78,7 @@ def test_retry_filter(state):
 def factory():
     url = os.getenv("ADS_CAMPAIGN_TEST_URL")
     if not url:
-        pytest.skip("isolated 0158 PostgreSQL required")
+        pytest.skip("isolated 0159 PostgreSQL required")
     engine = create_engine(url)
     with engine.connect() as conn:
         tx = conn.begin()
@@ -332,3 +332,152 @@ def test_bootstrap_is_in_app_and_requires_explicit_authorization(monkeypatch):
     assert bootstrap.main() == 0
     monkeypatch.setattr(sys, "argv", ["bootstrap", "--apply"])
     assert bootstrap.main() == 2
+
+
+def test_budget_carry_forward_and_real_type_change(factory):
+    with factory.begin() as db:
+
+        def send(**changes):
+            pages, rows = data.read_pages(lambda _: page(sample() | changes), "888", DAY)
+            data.publish(db, "888", DAY, datetime.now(UTC), pages, rows)
+            return db.execute(
+                text("""
+                SELECT daily_budget,total_budget,config_quality
+                FROM biz_ads_campaign_config WHERE advertiser_id='888' AND ad_type='SP'
+            """)
+            ).one()
+
+        assert send() == (10.5, None, "observed")
+        assert send(dailyBudget=None) == (10.5, None, "partial")
+        assert send(dailyBudget="", budgetType=None) == (10.5, None, "partial")
+        assert send(dailyBudget=0) == (0, None, "observed")
+        assert send(budgetType="total", dailyBudget=None, totalBudget=99) == (None, 99, "observed")
+        assert send(budgetType="total", dailyBudget=None, totalBudget=None) == (None, 99, "partial")
+        assert send(budgetType="daily", dailyBudget=None) == (None, None, "partial")
+
+
+@pytest.mark.parametrize(
+    ("field", "metric"),
+    [
+        ("ad_spend_amount", "spend_amount"),
+        ("attributed_sales_amount", "attributed_sales_amount"),
+        ("attributed_orders", "attributed_orders"),
+        ("attributed_units", "attributed_units"),
+        ("num_ads_clicks", "clicks"),
+        ("num_ads_shown", "impressions"),
+    ],
+)
+def test_same_run_correction(factory, field, metric):
+    with factory.begin() as db:
+        data.rollup(db, DAY, apply=True)
+        db.execute(
+            text(f"UPDATE fact_walmart_ad_item_sp_daily SET {field}=31 WHERE advertiser_id='888'")
+        )
+        if field == "ad_spend_amount":
+            db.execute(
+                text(
+                    "UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=31 "
+                    "WHERE advertiser_id='888'"
+                )
+            )
+        assert tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert not tasks.needs_day(db, DAY)
+        assert db.execute(
+            text(f"""SELECT m.{metric},m.revision
+          FROM mart_ads_campaign_daily m
+           JOIN biz_ads_campaign_config c ON m.campaign_ref=c.id WHERE c.advertiser_id='888'""")
+        ).one() == (31, 2)
+
+
+def test_empty_publish_withdraw_and_restore(factory):
+    from sqlalchemy.exc import IntegrityError
+
+    with factory.begin() as db:
+        read = text("""SELECT m.metric_source,m.spend_amount,m.revision
+          FROM mart_ads_campaign_daily m
+          JOIN biz_ads_campaign_config c ON m.campaign_ref=c.id WHERE c.advertiser_id='888'
+           AND m.attribution_days=14""")
+        db.execute(
+            text(
+                "UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=12 "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        db.execute(
+            text(
+                "UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=12 "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        data.rollup(db, DAY, apply=True)
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.execute(
+                text("""UPDATE mart_ads_campaign_daily SET metric_source='adItemsWithdrawn',
+                spend_amount=0,revision=revision+1 WHERE business_date_la=:day"""),
+                {"day": DAY},
+            )
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.execute(
+                text("DELETE FROM mart_ads_campaign_daily WHERE business_date_la=:day"),
+                {"day": DAY},
+            )
+        db.execute(
+            text(
+                "CREATE TEMP TABLE saved_items ON COMMIT DROP AS "
+                "SELECT * FROM fact_walmart_ad_item_sp_daily "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        db.execute(text("DELETE FROM fact_walmart_ad_item_sp_daily WHERE advertiser_id='888'"))
+        with pytest.raises(data.InvalidReport), db.begin_nested():
+            data.rollup(db, DAY, apply=True)
+        assert db.execute(read).one() == ("adItems", 12, 1)
+        db.execute(
+            text("""UPDATE gov_walmart_ad_daily_coverage SET row_count=0,ad_spend_amount=0,
+           run_id=gen_random_uuid(),published_at=NULL WHERE advertiser_id='888'""")
+        )
+        assert not tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert db.execute(read).one() == ("adItems", 12, 1)
+        db.execute(
+            text(
+                "UPDATE gov_walmart_ad_daily_coverage SET published_at=now() "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        assert tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert not tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert db.execute(read).one() == ("adItemsWithdrawn", 0, 2)
+        db.execute(text("INSERT INTO fact_walmart_ad_item_sp_daily SELECT * FROM saved_items"))
+        db.execute(
+            text(
+                "UPDATE gov_walmart_ad_daily_coverage SET row_count=1,ad_spend_amount=12 "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        assert tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert db.execute(read).one() == ("adItems", 12, 3)
+        assert not tasks.needs_day(db, DAY)
+
+
+def test_removed_campaign_in_nonempty_same_batch(factory):
+    with factory.begin() as db:
+        data.rollup(db, DAY, apply=True)
+        db.execute(
+            text(
+                "UPDATE fact_walmart_ad_item_sp_daily SET campaign_id='456' "
+                "WHERE advertiser_id='888'"
+            )
+        )
+        assert tasks.needs_day(db, DAY)
+        data.rollup(db, DAY, apply=True)
+        assert not tasks.needs_day(db, DAY)
+        assert db.execute(
+            text("""SELECT c.campaign_id,m.metric_source FROM mart_ads_campaign_daily m
+           JOIN biz_ads_campaign_config c ON m.campaign_ref=c.id WHERE c.advertiser_id='888'
+           ORDER BY 1""")
+        ).all() == [("123", "adItemsWithdrawn"), ("456", "adItems")]
