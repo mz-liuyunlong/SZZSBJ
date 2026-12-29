@@ -64,11 +64,13 @@ export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_siz
   const pageSize = 2000;
   const read = async (page: number) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs({ ...filter, page, page_size: pageSize })}`, { signal })).data;
   const first = await read(1);
+  if (first.page !== 1 || first.items.length !== Math.min(first.total, pageSize)) throw new SummaryChanged();
   const items = [...first.items];
   for (let page = 2; items.length < first.total; page++) {
     if (items.length !== (page - 1) * pageSize) throw new SummaryChanged();
     const next = await read(page);
-    if (next.page !== page || next.total !== first.total || JSON.stringify(next.totals) !== JSON.stringify(first.totals)
+    if (next.page !== page || next.items.length !== Math.min(pageSize, first.total - items.length)
+      || next.total !== first.total || JSON.stringify(next.totals) !== JSON.stringify(first.totals)
       || next.bill_fx_status !== first.bill_fx_status || next.bill_fx_rate !== first.bill_fx_rate) throw new SummaryChanged();
     items.push(...next.items);
   }
@@ -85,8 +87,8 @@ export function useProfitSnapshot(filter: SummaryFilter, enabled: boolean, userI
   });
 }
 
-export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true) {
-  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter], queryFn: ({ signal }) => readSummary(filter, signal), enabled, retry: false, placeholderData: (previous) => previous });
+export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true, userId?: number) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter, userId], queryFn: ({ signal }) => readSummary(filter, signal), enabled, retry: false, refetchOnWindowFocus: false });
 }
 export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true, userId?: number) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter, userId], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });

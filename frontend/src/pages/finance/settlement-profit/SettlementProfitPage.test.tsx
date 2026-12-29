@@ -96,6 +96,58 @@ describe("结算利润只读页", () => {
     expect(screen.getAllByTestId("margin")[0].textContent).not.toBe("…");
   });
 
+  it("明细失败保留入账金额，重试后补齐明细", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let attempts = 0;
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true") && ++attempts === 1) throw new Error("offline");
+      return answer(url);
+    }) as never);
+    show();
+    const retry = await screen.findByText("重试明细");
+    expect(screen.getAllByTestId("profit_usd")[0].textContent).toContain("20.50");
+    expect(screen.getAllByTestId("margin")[0].textContent).toBe("…");
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getAllByTestId("margin")[0].textContent).not.toBe("…"));
+    expect(attempts).toBe(2);
+  });
+
+  it("快照成功后明细拒绝访问，立即隐藏入账金额", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let deny!: () => void;
+    const wait = new Promise<void>(resolve => { deny = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true")) { await wait; throw new BackendRequestError(403, "FORBIDDEN"); }
+      return answer(url);
+    }) as never);
+    show();
+    await screen.findByText(/已显示第 1 页入账数据/);
+    deny();
+    await screen.findByText(/无法查看结算利润/);
+    expect(screen.queryAllByTestId("profit_usd")).toHaveLength(0);
+  });
+
+  it("切换店铺取消旧明细，迟到的旧结果不覆盖新店铺", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let finish!: () => void;
+    let oldSignal: AbortSignal | undefined;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string, options: { signal: AbortSignal }) => {
+      if (url.includes("/summary") && url.includes("store_id=1")) {
+        return { data: { ...answer(url).data, items: [row({ settlement_profit_usd: "42", cost_incomplete_lines: 0 })], total: 1 } };
+      }
+      if (url.includes("platform_view=true")) { oldSignal = options.signal; await pending; }
+      return answer(url);
+    }) as never);
+    show();
+    await screen.findByText(/已显示第 1 页入账数据/);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "店铺" }));
+    fireEvent.click((await screen.findAllByText("CN2501-合成店")).at(-1)!);
+    await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+    finish();
+    await waitFor(() => expect(screen.getAllByTestId("profit_usd").map(c => c.textContent)).toEqual(["$42.00"]));
+  });
+
   it("常规整月只请求一次，排序所需的商品完整保留", async () => {
     const items = Array.from({ length: 1177 }, (_, i) => row({ item_id: String(i) }));
     vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items, total: items.length, page: 1, totals: {} } } as never);
@@ -200,7 +252,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const filter = { bill_month: previousMonth() };
-    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, platform_view: true, income_view: true, split_fees: true, hide_zero: true }], answer("/summary").data);
+    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, platform_view: true, income_view: true, split_fees: true, hide_zero: true }, undefined], answer("/summary").data);
     client.setQueryData([...SP_ROOT_KEY, "reconcile", filter], answer("/reconcile").data.items);
     let deny!: (error: BackendRequestError) => void;
     const pending = new Promise<never>((_, reject) => { deny = reject; });
