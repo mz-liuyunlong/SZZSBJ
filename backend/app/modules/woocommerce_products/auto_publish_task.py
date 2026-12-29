@@ -558,8 +558,6 @@ def _process(service, run, session, actor, heartbeat, guard):
     if not stores:
         fail("WOO_PUBLISH_NO_ELIGIBLE_SITE")
 
-    from .auto_publish_policy import SITE_BRANDS, extra_site
-
     failed = bool(errors)
     for index, host in enumerate(sorted(stores)):
         # Share remaining time so a slow destination cannot consume the whole run.
@@ -569,27 +567,22 @@ def _process(service, run, session, actor, heartbeat, guard):
             _assert_current_rules(service, session, config_id, version)
             assert_store_enabled(session, host, stores[host][0])
             session.commit()
-            # Authorize the extra verified origin only inside this site's execution.
-            token = extra_site.set(host if host not in SITE_BRANDS else None)
-            try:
-                ok = _process_site(
-                    service,
-                    run,
-                    session,
-                    actor,
-                    heartbeat,
-                    guard,
-                    host,
-                    stores,
-                    mappings[host],
-                    claims,
-                    sources,
-                    version,
-                    policy,
-                    site_deadline,
-                )
-            finally:
-                extra_site.reset(token)
+            ok = _process_site(
+                service,
+                run,
+                session,
+                actor,
+                heartbeat,
+                guard,
+                host,
+                stores,
+                mappings[host],
+                claims,
+                sources,
+                version,
+                policy,
+                site_deadline,
+            )
             if not ok:
                 failed = True
                 report(host, "WOO_PUBLISH_PARTIAL")

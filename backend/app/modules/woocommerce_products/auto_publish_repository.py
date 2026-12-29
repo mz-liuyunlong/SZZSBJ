@@ -16,15 +16,7 @@ from app.modules.woocommerce_config.models import WooCommerceStore
 from app.modules.woocommerce_config.service import WooCommerceConfigError, _decrypt
 
 from .auto_publish_images import IMAGE_REJECTIONS
-from .auto_publish_policy import (
-    BRAND,
-    SITE_BRANDS,
-    Listing,
-    PublishPolicy,
-    bindable,
-    valid_image,
-    valid_price,
-)
+from .auto_publish_policy import SITE_BRANDS, Listing, PublishPolicy, valid_image, valid_price
 from .catalog import normalize_product
 from .models import (
     biz_woo_auto_publish_items as items,
@@ -148,8 +140,7 @@ def load_stores(session, *, errors=None):
     for row in session.execute(sa.select(table)).mappings():
         host = row["store_url"].removeprefix("https://")
         if host not in SITE_BRANDS:
-            if row.get("publish_brand") != BRAND or not bindable(host):
-                continue
+            continue
         if host in seen:
             stores.pop(host, None)
             errors[host] = "WOO_DUPLICATE_STORE"
@@ -177,7 +168,6 @@ def assert_store_enabled(session, host, store_id):
         sa.select(table.c.enabled).where(
             table.c.id == store_id,
             table.c.store_url == "https://" + host,
-            True if host in SITE_BRANDS else table.c.publish_brand == BRAND,
             table.c.last_test_ok.is_(True),
         )
     ):
