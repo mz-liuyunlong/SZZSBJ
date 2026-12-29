@@ -59,6 +59,9 @@ from app.modules.integration_sync.schemas import (
     SyncConfigListQuery,
     SyncConfigRead,
     SyncConfigUpdate,
+    SyncFailureData,
+    SyncFailureQuery,
+    SyncFailureRead,
     SyncRunCreated,
     SyncRunListData,
     SyncRunListQuery,
@@ -605,6 +608,38 @@ class IntegrationSyncService:
                 for interface_id, account, runs, success, failed in counts
             ],
         )
+
+    def list_failures(
+        self, query: SyncFailureQuery, account_refs: frozenset[str]
+    ) -> tuple[SyncFailureData, int]:
+        rows, total = self.repository.list_failures(
+            account_refs, query.from_at, query.to_at, query.page, query.page_size
+        )
+        items = []
+        for row in rows:
+            category: Literal["timeout", "partial", "failed"] = "failed"
+            if row.error_code in {"SYNC_EXECUTION_TIMEOUT", "SYNC_LOCK_LEASE_EXPIRED"}:
+                category = "timeout"
+            elif (
+                row.status == "succeeded"
+                or row.work_items_succeeded > 0
+                or row.error_code == "SYNC_WFS_STORE_PARTIAL"
+            ):
+                category = "partial"
+            items.append(
+                SyncFailureRead(
+                    run_id=row.id,
+                    provider=row.provider,
+                    interface_key=row.interface_key,
+                    status=row.status,
+                    category=category,
+                    occurred_at=row.finished_at or row.created_at,
+                    time_source="finished_at" if row.finished_at else "created_at",
+                    work_items_failed=row.work_items_failed,
+                    retry_of_run_id=row.retry_of_run_id,
+                )
+            )
+        return SyncFailureData(items=items), total
 
     def list_runs(
         self, query: SyncRunListQuery, account_refs: frozenset[str], actor_ref: str | None = None
