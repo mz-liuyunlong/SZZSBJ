@@ -64,6 +64,9 @@ def recon_payout_sync_task() -> None:
 
     if os.getenv("APP_ENV") == "production":
         archive_originals_task.delay()
+    # 部分失败也要保留独立的原件归档调度，再向任务中心报告回款同步失败。
+    if result.failed or any(store.failed_periods for store in result.stores):
+        raise RuntimeError("WALMART_RECON_INCOMPLETE")
 
 
 @celery_app.task(name="walmart_bills.archive_originals", ignore_result=True)

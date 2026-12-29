@@ -951,3 +951,7 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 ## 结算利润展示字段
 
 现有 summary 增加 split_fees、income_view、platform_view、hide_zero。月表和原账期商品快照是结算利润的唯一展示依据。订单、账单、WFS、领星费用及资金汇率仅在查询时补充参考字段，不回写，不增减核算金额。资料不足时保留原核算值，新增字段待核实。见 [接口说明](../api/finance-settlement-profit.md)。
+
+## 财务回款与历史归档
+
+- 2026-12-28 财务回款对账沿用 availableReconFiles / reconFileJson，增加稀疏交易期核实和部分失败提示。见 [决策](../data-sources/decisions/finance-walmart-recon-payout-decision.md)。
