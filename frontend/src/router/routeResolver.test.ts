@@ -100,7 +100,7 @@ describe("tab workspace restoration", () => {
     expect(Object.keys(restored)).toEqual(["version", "openPaths", "activePath"]);
   });
 
-  it("restores at most twelve tabs without evicting earlier paths", () => {
+  it("restores at most twenty tabs without evicting earlier paths", () => {
     const expectedOpenPaths = [
       DEFAULT_BUSINESS_PATH,
       ...allowedPaths.filter((path) => path !== DEFAULT_BUSINESS_PATH),
