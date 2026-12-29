@@ -32,6 +32,16 @@ def changes(base, target):
 
 # Non-runtime files only. Unknown paths never qualify for a static deployment.
 TOOLS = {
+    "Makefile",
+    ".github/workflows/ci.yml",
+    ".github/workflows/preflight.yml",
+    "scripts/check-shards.py",
+    "scripts/shard-report.cjs",
+    "infra/deploy/release_ci.py",
+    "infra/deploy/release_host.py",
+    "infra/deploy/release.py",
+    "infra/deploy/test_release.py",
+    "infra/deploy/RELEASE.md",
     "AGENTS.md",
     "scripts/ci-preflight.sh",
     "frontend/build.sh",
