@@ -89,10 +89,30 @@ def prepare(host, scope):
         validate(host, manifest)
         return manifest
     number = ci.run_id(t)
-    result = {"scope": scope, "started": time.time()}
+    result = {"scope": scope, "started": time.time(), "site": host.site_id()}
     if scope["tier"] != "frontend":
         result["baseline"] = host.baseline(scope)
         result["image"] = host.build(scope)
+        heads = command(
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--pull",
+            "never",
+            result["image"],
+            "alembic",
+            "heads",
+        )
+        match = re.fullmatch(r"([A-Za-z0-9_]+) \(head\)", heads)
+        require(match, "expected a single migration head")
+        result["head"] = match[1]
+        require(
+            (result["head"] != result["baseline"]["schema"])
+            == scope["migration_review"],
+            "migration scope mismatch",
+        )
         for svc in SERVICES:
             require(
                 host.flags(svc, True) == result["baseline"]["flags"][svc],
@@ -108,15 +128,21 @@ def prepare(host, scope):
         import shutil
 
         dest = host.release / "source/frontend/dist"
-        if not dest.exists():
-            shutil.copytree(host.dist, dest)
-        retain_assets(host.root / scope["backend"] / "source/frontend/dist", dest)
-        result["site_digest"] = digest(dest)
+        import tempfile
+
+        with tempfile.TemporaryDirectory(dir=host.folder) as temp:
+            staged = Path(temp) / "site"
+            shutil.copytree(host.dist, staged)
+            retain_assets(host.root / scope["backend"] / "source/frontend/dist", staged)
+            result["site_digest"] = digest(staged)
+            if not dest.exists():
+                shutil.copytree(staged, dest)
         for folder in (host.release, host.release / "source", dest.parent):
             folder.chmod(0o711)
     require(inspect_plan(t) == scope, "baseline changed during prepare")
     result["prepare_seconds"] = round(time.monotonic() - started, 2)
     validate(host, result)
+    result["prepared_at"] = time.time()
     save(path, result)
     return result
 
@@ -127,6 +153,7 @@ def validate(host, manifest):
     t = host.target
     scope = manifest["scope"]
     supported(scope)
+    require(host.site_id() == manifest["site"], "site command or configuration drift")
     require(
         scope["target"] == t
         and ci.evidence(manifest["ci"]["run"], t) == manifest["ci"],
@@ -153,7 +180,9 @@ def validate(host, manifest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "prepare", "status"))
+    parser.add_argument(
+        "action", choices=("plan", "prepare", "status", "deploy", "resume", "verify")
+    )
     parser.add_argument("--target", default=os.getenv("TARGET"))
     args = parser.parse_args()
     t = args.target or git("rev-parse", "HEAD")
@@ -179,13 +208,50 @@ def main():
         )
     os.umask(0o077)
     os.chdir(HERE.parents[1])
+    require(
+        not os.getenv("GH_REPO")
+        and not os.getenv("DOCKER_HOST")
+        and not os.getenv("DOCKER_CONTEXT"),
+        "use default local project and daemon",
+    )
+    if args.action in ("deploy", "prepare", "resume") and not os.environ.get(
+        "INVOCATION_ID"
+    ):
+        import subprocess
+
+        print(
+            "Follow journalctl -u release-" + t + " or make release-status", flush=True
+        )
+        subprocess.run(
+            [
+                "systemd-run",
+                "--wait",
+                "--collect",
+                "--unit=release-" + t,
+                "--working-directory=" + os.getcwd(),
+                "--property=Type=exec",
+                sys.executable,
+                "-B",
+                HERE / "release.py",
+                args.action,
+                "--target",
+                t,
+            ],
+            check=True,
+        )
+        return
     folder = Path("/var/lib/release-control") / t
     if args.action == "status":
         print(
             json.dumps(
                 {
                     name: json.loads((folder / name).read_bytes())
-                    for name in ("manifest.json", "state.json", "report.json")
+                    for name in (
+                        "manifest.json",
+                        "state.json",
+                        "report.json",
+                        "failure.json",
+                    )
                     if (folder / name).exists()
                 },
                 indent=2,
@@ -206,10 +272,37 @@ def main():
     if args.action == "plan":
         print(json.dumps(host.baseline(scope), indent=2))
         return
+    if args.action in ("verify", "resume"):
+        require((folder / "manifest.json").is_file(), "no release record")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with exclusive(folder / "operation.lock"):
-        m = prepare(host, scope)
-        print("Manifest SHA256", checksum(encoded(m)), flush=True)
+        if args.action in ("prepare", "deploy"):
+            m = prepare(host, scope)
+            print("Manifest SHA256", checksum(encoded(m)), flush=True)
+            if args.action == "prepare":
+                return
+            if not (Path("/etc/release-control/approvals") / (t + ".json")).is_file():
+                print(
+                    "Prepared only. Missing owner approval bound to manifest"
+                    + (
+                        " and migration " + m["head"]
+                        if scope["migration_review"]
+                        else ""
+                    )
+                )
+                raise SystemExit(2)
+        else:
+            m = json.loads((folder / "manifest.json").read_bytes())
+        from release_switch import operate
+
+        try:
+            operate(host, m, args.action)
+        except Exception as exc:
+            save(
+                folder / "failure.json",
+                {"at": time.time(), "action": args.action, "type": type(exc).__name__},
+            )
+            raise
 
 
 if __name__ == "__main__":
