@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
@@ -51,7 +52,7 @@ ERR_MONTH: Final = "STORE_MONTH_BAD_MONTH"
 ERR_IDEMPOTENCY: Final = "IDEMPOTENCY_KEY_CONFLICT"
 STORE_ID: Final = re.compile(r"^[0-9]{1,32}$")  # 和重算请求的店铺编号格式一致
 RECALC_TIMEOUT_MS: Final = 60_000
-MAX_PAGE_SIZE: Final = 500
+MAX_PAGE_SIZE: Final = 2000
 STORE_COLUMN_KINDS: Final = (
     "discount_back",
     "mcf",
@@ -162,6 +163,11 @@ def _period_summary(
     q: str | None,
     page: int,
     page_size: int,
+    split_fees: bool = False,
+    hide_zero: bool = False,
+    income_view: bool = False,
+    platform_view: bool = False,
+    display: dict | None = None,
 ) -> SummaryData:
     selected = {k: v for k, v in index.items() if _period_option(*v[2:]).value == period}
     scoped = {k: records[k] for k in selected if k in records}
@@ -208,25 +214,27 @@ def _period_summary(
             )
             rows.append(_row(row, names, sem_confirmed=key[0] in confirmed))
     if pending:
+        platform_view = False
         rows.clear()  # 禁止把部分店铺的结果当作完整账期
-    totals = {}
-    for col in (*MONEY_COLUMNS, "settlement_profit_usd", "cost_total_usd", "cost_incomplete_lines"):
-        values_for_col = [Decimal(getattr(r, col)) for r in rows if getattr(r, col) is not None]
-        total = sum(values_for_col, Decimal(0))
-        totals[col] = (
-            str(total)
-            if col == "cost_incomplete_lines"
-            else _s(total)
-            if values_for_col or col in MONEY_COLUMNS
-            else None
-        )
+    view = _display_page(
+        rows,
+        scoped,
+        set(selected),
+        split_fees,
+        hide_zero,
+        page,
+        page_size,
+        income_view,
+        platform_view,
+        display,
+    )
+    if pending:
+        view["totals"] = {}
     paid, reason = (None, "snapshot") if pending else _paid_profit(expected, scoped, None)
     return SummaryData(
-        items=rows[(page - 1) * page_size : page * page_size],
-        total=len(rows),
+        **view,
         page=page,
         page_size=page_size,
-        totals={} if pending else totals,
         months=months(session),
         store_columns=[],
         store_profit=paid,
@@ -250,12 +258,18 @@ def _confirmed_sem_stores(
         detail = row.detail or {}
         snapshot = detail.get("store_profit") or {}
         coverage_gaps = detail.get("ad_period_coverage_gaps")
+        # 站外待核扣款也计入广告待核总数。仅排除能明确归属站外的笔数，保留未知异常。
+        unresolved = detail.get("ad_unresolved_rows")
+        offsite = detail.get("offsite_pending_debits", 0)
         if (
             snapshot.get("line_count") != expected[store, key][0]
             or detail.get("sem_pending_charges") != []
             or not isinstance(coverage_gaps, list)
             or "sem" in coverage_gaps
-            or detail.get("ad_unresolved_rows") != 0
+            or type(unresolved) is not int
+            or type(offsite) is not int
+            or unresolved < 0
+            or unresolved != offsite
         ):
             confirmed.discard(store)
             continue
@@ -321,11 +335,17 @@ def summary(
     q: str | None = None,
     page: int = 1,
     page_size: int = 100,
+    split_fees: bool = False,
+    hide_zero: bool = False,
+    income_view: bool = False,
+    platform_view: bool = False,
 ) -> SummaryData:
     if bill_month.day != 1:
         raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
     page = max(1, page)
     page_size = max(1, min(MAX_PAGE_SIZE, page_size))
+    income_view = income_view or platform_view
+    split_fees = split_fees or income_view
     index, records = _snapshots(session, bill_month, store_ids, period)
     choices = {o.value: o for o in (_period_option(*v[2:]) for v in index.values())}
     options = [choices[k] for k in sorted(choices)]
@@ -374,8 +394,41 @@ def summary(
                 totals={},
                 months=months(session),
             )
+    display = {}
+    if split_fees:
+        from .display_sources import build
+
+        # 单期展示仍使用整月权重。只在内存中构造附加字段，不修改核算记录。
+        all_records = _snapshots(session, bill_month, store_ids, None)[1] if period else records
+        for sid in {store for store, _ in records}:
+            month_records = {
+                key: all_records.get((store, key)) for store, key in index if store == sid
+            }
+            for key, detail in build(
+                session,
+                sid,
+                bill_month,
+                month_records,
+                income_view=income_view,
+                platform_view=platform_view,
+            ).items():
+                display[sid, key] = detail
     if period:
-        return _period_summary(session, period, options, index, records, q, page, page_size)
+        return _period_summary(
+            session,
+            period,
+            options,
+            index,
+            records,
+            q,
+            page,
+            page_size,
+            split_fees,
+            hide_zero,
+            income_view,
+            platform_view,
+            display,
+        )
     profit = SettlementProfitItemMonth
     query = select(profit).where(profit.bill_month == bill_month)
     if store_ids:
@@ -387,64 +440,92 @@ def summary(
                 profit.item_id == term, profit.msku == term, profit.sku == term
             )  # 精确搜索（方案 §6）
         )
-    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = session.scalars(
-        query.order_by(profit.store_id, profit.item_id.is_(None), profit.item_id, profit.msku)
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
-    sub = query.subquery()
-    agg = session.execute(
-        select(
-            *(func.coalesce(func.sum(sub.c[c]), 0).label(c) for c in MONEY_COLUMNS),
-            func.sum(sub.c.settlement_profit_usd).label("settlement_profit_usd"),
-            func.sum(sub.c.cost_total_usd).label("cost_total_usd"),
-            func.sum(sub.c.cost_incomplete_lines).label("cost_incomplete_lines"),
+    expected = {k: (v[0], v[1]) for k, v in index.items()}
+    sem_stores = _confirmed_sem_stores(expected, records)
+    if split_fees or hide_zero:
+        names = _names(
+            session,
+            {sid for sid, _ in index}
+            if platform_view
+            else set(session.scalars(query.with_only_columns(profit.store_id).distinct())),
         )
-    ).one()
-    totals: dict[str, str | None] = {c: _s(getattr(agg, c)) for c in MONEY_COLUMNS}
-    totals["settlement_profit_usd"] = _s(agg.settlement_profit_usd)
-    totals["cost_total_usd"] = _s(agg.cost_total_usd)
-    totals["cost_incomplete_lines"] = str(agg.cost_incomplete_lines or 0)
-    names = _names(session, {row.store_id for row in rows})
+        ordered = query.order_by(
+            profit.store_id, profit.item_id.is_(None), profit.item_id, profit.msku
+        )
+        stream = session.scalars(ordered.execution_options(yield_per=500))
+        view = _display_page(
+            (_row(r, names, sem_confirmed=r.store_id in sem_stores) for r in stream),
+            records,
+            set(index),
+            split_fees,
+            hide_zero,
+            page,
+            page_size,
+            income_view,
+            platform_view,
+            display,
+        )
+    else:
+        total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = session.scalars(
+            query.order_by(profit.store_id, profit.item_id.is_(None), profit.item_id, profit.msku)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        sub = query.subquery()
+        agg = session.execute(
+            select(
+                *(func.coalesce(func.sum(sub.c[c]), 0).label(c) for c in MONEY_COLUMNS),
+                func.sum(sub.c.settlement_profit_usd).label("settlement_profit_usd"),
+                func.sum(sub.c.cost_total_usd).label("cost_total_usd"),
+                func.sum(sub.c.cost_incomplete_lines).label("cost_incomplete_lines"),
+            )
+        ).one()
+        totals: dict[str, str | None] = {c: _s(getattr(agg, c)) for c in MONEY_COLUMNS}
+        totals["settlement_profit_usd"] = _s(agg.settlement_profit_usd)
+        totals["cost_total_usd"] = _s(agg.cost_total_usd)
+        totals["cost_incomplete_lines"] = str(agg.cost_incomplete_lines or 0)
+        names = _names(session, {row.store_id for row in rows})
+        view = {
+            "items": [_row(r, names, sem_confirmed=r.store_id in sem_stores) for r in rows],
+            "total": int(total),
+            "totals": totals,
+        }
     columns_query = select(SettlementStoreMonthItem).where(
         SettlementStoreMonthItem.bill_month == bill_month,
         SettlementStoreMonthItem.source_kind.in_(STORE_COLUMN_KINDS),
     )
     if store_ids:
         columns_query = columns_query.where(SettlementStoreMonthItem.store_id.in_(store_ids))
-    store_columns = [
-        StoreColumn(
-            store_id=item.store_id,
-            kind=item.source_kind,
-            period_key=item.period_key,
-            amount_usd=_s(item.amount_usd) or "0.0000",
-            assign_status=item.assign_status,
-            notes=list(item.notes or []),
+    store_columns = []
+    for item in session.scalars(
+        columns_query.order_by(
+            SettlementStoreMonthItem.store_id,
+            SettlementStoreMonthItem.source_kind,
+            SettlementStoreMonthItem.source_ref,
         )
-        for item in session.scalars(
-            columns_query.order_by(
-                SettlementStoreMonthItem.store_id,
-                SettlementStoreMonthItem.source_kind,
-                SettlementStoreMonthItem.source_ref,
+    ).all():
+        if NOT_IN_BILL in (item.reasons or []):
+            continue
+        store_columns.append(
+            StoreColumn(
+                store_id=item.store_id,
+                kind=item.source_kind,
+                period_key=item.period_key,
+                amount_usd=_s(item.amount_usd) or "0.0000",
+                assign_status=item.assign_status,
+                notes=list(item.notes or []),
             )
-        ).all()
-        # 已审、后来不在账单里的项目只为留痕保留，不再算进店铺合计单列
-        if NOT_IN_BILL not in (item.reasons or [])
-    ]
-    expected = {k: (v[0], v[1]) for k, v in index.items()}
+        )
     store_profit, reason = _paid_profit(expected, records, store_ids)
-    sem_stores = _confirmed_sem_stores(expected, records)
     return SummaryData(
         periods=options,
         store_profit=store_profit,
         store_profit_pending=reason,
-        items=[_row(row, names, sem_confirmed=row.store_id in sem_stores) for row in rows],
-        total=int(total),
+        **view,
         page=page,
         page_size=page_size,
         store_columns=store_columns,
-        totals=totals,
         months=months(session),
     )
 
@@ -512,6 +593,9 @@ def reconcile(
         detail = dict(row.detail or {})
         detail.pop("period_items_v1", None)
         detail.pop("period_rollup_v1", None)
+        detail.pop("fee_parts_v1", None)
+        detail.pop("income_v1", None)
+        detail.pop("platform_fees_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(
@@ -694,3 +778,190 @@ def recalc(
             ) from None
         raise
     return data
+
+
+def _display_page(
+    rows: Iterable[ProfitRow],
+    scoped: Records,
+    expected: set[tuple[str, str]],
+    split_fees: bool,
+    hide_zero: bool,
+    page: int,
+    page_size: int,
+    income_view: bool = False,
+    platform_view: bool = False,
+    display: dict | None = None,
+) -> dict[str, Any]:
+    """月、期使用相同的展示口径。只累计筛选后的合计和当前页。"""
+    from . import income, platform_fees
+    from .fee_parts import CHANGED, SUBSIDY, merge, project
+    from .fee_parts import key as item_key
+
+    display = display or {}
+    by_store: dict[str, list[dict[str, Any]]] = {}
+    if split_fees:
+        for store, key in sorted(expected | set(scoped)):
+            by_store.setdefault(store, []).append(display.get((store, key), {}))
+    groups = {store: merge(details) for store, details in by_store.items()}
+    incomes = {
+        store: income.merge(details)
+        for store, details in by_store.items()
+        if income_view and groups[store] is not None
+    }
+    platforms = (
+        {
+            store: platform_fees.merge(details) if incomes.get(store) else None
+            for store, details in by_store.items()
+        }
+        if platform_view
+        else {}
+    )
+    issues = {
+        issue
+        for snapshot in platforms.values()
+        for issue in (snapshot["issues"] if snapshot else ["legacy"])
+    }
+    rates = {v[0] for v in incomes.values() if v}
+    legacy = 0
+    start = (page - 1) * page_size
+    items = []
+    total = hidden = gaps = unsplit = 0
+    amounts = (*MONEY_COLUMNS[1:], *NULLABLE_MONEY)
+    # 账期内有金额而整月冲平的商品仍需保留，便于核账。
+    period_activity = set()
+    if hide_zero:
+        for scope, rec in scoped.items():
+            if scope not in expected:
+                continue
+            if platform_view and platforms.get(scope[0]):
+                period_activity.update(
+                    (scope[0], product)
+                    for product in display[scope][platform_fees.VERSION]["items"]
+                )
+            if income_view and incomes.get(scope[0]):
+                for product, parts in display[scope]["income_v1"]["items"].items():
+                    if any(Decimal(x) for group in parts.values() for x in group.values()):
+                        period_activity.add((scope[0], product))
+            for item in (rec.detail or {}).get("period_items_v1") or []:
+                if any(Decimal(item.get(col) or 0) for col in amounts):
+                    period_activity.add((scope[0], item_key(item["item_id"], item["msku"])))
+    sums: dict[str, Decimal] = dict.fromkeys(MONEY_COLUMNS, Decimal(0))
+    # 与老接口一致，过滤和分页前累计原表利润，保留 SQL SUM 的空值语义。
+    original_totals: dict[str, Decimal] = {}
+    for row in rows:
+        for field in ("settlement_profit_usd", "settlement_profit_cny", "cost_total_usd"):
+            amount = getattr(row, field)
+            if amount is not None:
+                original_totals[field] = original_totals.get(field, Decimal(0)) + Decimal(amount)
+        breakdown = income.profit_parts(row) if income_view else {}
+        if split_fees:
+            project(row, groups.get(row.store_id))
+        if platform_view:
+            snapshot = platforms.get(row.store_id)
+            if snapshot and row.fee_parts is not None:
+                product = item_key(row.item_id, row.msku)
+                entry = snapshot["items"].get(product)
+                row.platform_fee_issues = snapshot["issues"]
+                if entry:
+                    parts = entry["parts"]
+                    row.fee_parts[platform_fees.COLUMN] = parts
+                    row.other_platform_fees_usd = _s(sum(map(Decimal, parts.values()), Decimal(0)))
+            else:
+                row.platform_fee_issues = ["legacy"]
+                issues.add("legacy")
+        if income_view:
+            income.project(row, incomes.get(row.store_id))
+            if row.fee_parts is not None:
+                row.fee_parts.update(breakdown)
+        numbers = {k: Decimal(getattr(row, k)) for k in amounts if getattr(row, k) is not None}
+        if row.platform_subsidy_usd is not None:
+            numbers[SUBSIDY] = Decimal(row.platform_subsidy_usd)
+        if income_view:
+            numbers.update(
+                {c: Decimal(getattr(row, c)) for c in income.NEW if getattr(row, c) is not None}
+            )
+        if row.other_platform_fees_usd is not None:
+            numbers[platform_fees.COLUMN] = Decimal(row.other_platform_fees_usd)
+        # 同列不同费用类型也可能相抵，不能只检查净利润。
+        if (
+            hide_zero
+            and not any(numbers.values())
+            and not any(
+                Decimal(x) for group in (row.fee_parts or {}).values() for x in group.values()
+            )
+            and (row.store_id, item_key(row.item_id, row.msku)) not in period_activity
+        ):
+            hidden += 1
+            if row.data_gaps or row.cost_incomplete_lines or row.fx_status == "missing":
+                gaps += 1
+            continue
+        if split_fees and row.fee_parts is None:
+            unsplit += 1
+        if income_view:
+            legacy += int(row.income_status == "legacy")
+        if start <= total < start + page_size:
+            items.append(row)
+        total += 1
+        numbers["quantity"] = Decimal(row.quantity)
+        numbers["cost_incomplete_lines"] = Decimal(row.cost_incomplete_lines)
+        for name, amount in numbers.items():
+            sums[name] = sums.get(name, Decimal(0)) + amount
+    totals = {
+        k: _s(sums.get(k)) for k in (*MONEY_COLUMNS, "settlement_profit_usd", "cost_total_usd")
+    }
+    totals["cost_incomplete_lines"] = str(sums.get("cost_incomplete_lines", 0))
+    if split_fees:
+        totals[SUBSIDY] = _s(sums.get(SUBSIDY)) if not unsplit else None
+        if 0 < unsplit < total:
+            for col in CHANGED:
+                totals[col] = None
+    for col in ("settlement_profit_usd", "cost_total_usd"):
+        totals[col] = _s(original_totals.get(col))
+    extra = {}
+    if income_view:
+        status = (
+            "legacy"
+            if not rates
+            else "mixed"
+            if len(rates) > 1 and None not in rates
+            else "missing"
+            if None in rates
+            else "final"
+        )
+        extra = dict(
+            bill_fx_rate=next(iter(rates)) if status == "final" else None,
+            bill_fx_status=status,
+            income_pending_rows=sum(v[2] for v in incomes.values() if v),
+            income_legacy_rows=legacy,
+        )
+        for name in (*income.NEW, "settlement_profit_cny", "net_profit_cny", "cost_total_cny"):
+            totals[name] = _s(sums.get(name))
+        if platform_view:
+            extra["platform_fee_issues"] = sorted(issues)
+            totals[platform_fees.COLUMN] = (
+                None if "legacy" in issues else _s(sums.get(platform_fees.COLUMN))
+            )
+        totals["settlement_profit_cny"] = _s(original_totals.get("settlement_profit_cny"))
+        totals["net_profit_usd"] = totals["settlement_profit_usd"]
+        totals["net_profit_cny"] = totals["settlement_profit_cny"]
+        if legacy:
+            for name in (income.OTHER, income.SHIPPING, income.REVENUE, "refund_usd", SUBSIDY):
+                totals[name] = None
+        for name, col in [
+            ("profit_margin", "settlement_profit_usd"),
+            ("net_profit_margin", "net_profit_usd"),
+        ]:
+            totals[name] = (
+                format(Decimal(totals[col]) / sums[income.REVENUE], ".10f")
+                if totals[col] and not legacy and sums.get(income.REVENUE)
+                else None
+            )
+    return dict(
+        **extra,
+        items=items,
+        total=total,
+        totals=totals,
+        hidden_zero_rows=hidden,
+        hidden_gap_rows=gaps,
+        unsplit_rows=unsplit,
+    )

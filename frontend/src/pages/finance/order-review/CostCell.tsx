@@ -12,8 +12,8 @@ import { useRef, useState, type ReactNode } from "react";
 import { COST_FIELD_KEY, COST_FIELD_TEXT, ROOT_KEY, errorText, getLineCostHistory, putLineCost, type ApiCostHistoryItem, type ApiLine, type CostField } from "./orderReviewApi";
 import { cellEditState, cellPrefill, localTime, queuedText, requestKeyFor, type RequestKeySlot } from "./orderReviewView";
 
-// 和录入、格子同样四位小数（审核AI P3-2：两位会把 4.7025 显示成 4.70）
-const amountText = (value: string | null | undefined) => (value == null ? "空" : Number(value).toFixed(4));
+// 历史和提示统一显示两位；编辑和提交保留四位。
+const amountText = (value: string | null | undefined) => (value == null ? "空" : Number(value).toFixed(2));
 
 /** 「录」标记的悬停内容：谁、什么时候、这次改的哪一项、原来是多少 */
 function entryTitle(line: ApiLine): ReactNode {
@@ -116,6 +116,11 @@ export default function CostCell({ line, field, canEdit, value, onSaved }: { lin
       title={`${label}（¥ / 件，按订单录）`}
       content={(
         <Space direction="vertical" size={8}>
+          {line.fixed_value_suggestion?.amounts[field] && (
+            <Typography.Text type="secondary" className="fin-or__cell-hint">
+              {line.fixed_value_suggestion.amounts[field]?.reason ?? "已填入近三月平均单价，请核实后保存"}
+            </Typography.Text>
+          )}
           <InputNumber aria-label={COST_FIELD_TEXT[field]} min={0} precision={4} value={draft} onChange={(v) => setDraft(v == null ? null : Number(v))} autoFocus />
           <Typography.Text type="secondary" className="fin-or__cell-hint">同一订单同一 MSKU 的行一起生效；只改这一项</Typography.Text>
           <Space>

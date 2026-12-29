@@ -74,9 +74,12 @@ def db(pg, monkeypatch):
               source_account_ref text, store_id text, item_id text, msku text, launch_date_cn date);
             CREATE TABLE mart_listing_management_current (
               source_account_ref text, store_id text, item_id text, store_name text,
-              local_sku text, local_name text);
+              local_sku text, local_name text,
+              product_tags_json jsonb, listing_status text, product_tags_match_status text);
             INSERT INTO listing_wfs_first_stock VALUES ('a','s','i','m','2026-11-01');
-            INSERT INTO mart_listing_management_current VALUES ('a','s','i','store','sku1','name')
+            INSERT INTO mart_listing_management_current
+              (source_account_ref, store_id, item_id, store_name, local_sku, local_name)
+              VALUES ('a','s','i','store','sku1','name')
         """)
         )
         conn.commit()
@@ -158,6 +161,7 @@ def test_cross_day_only_new_items_for_successful_target(db, sender):
     db.execute(text("INSERT INTO listing_wfs_first_stock VALUES ('a','s','j','n','2026-11-01')"))
     db.execute(
         text("""INSERT INTO mart_listing_management_current
+        (source_account_ref, store_id, item_id, store_name, local_sku, local_name)
         VALUES ('a','s','j','store','sku2','name')""")
     )
     db.commit()
@@ -174,11 +178,15 @@ def test_daily_digest_retries_only_failed_target(db, sender, monkeypatch):
         "evaluate_prod_09",
         lambda *_: service.Evaluation("PROD-09", broadcasts={"PROD-09": "example"}),
     )
-    sender.send_notice_text.side_effect = ["ok", TimeoutError(), "ok"]
+    sender.send_group_interactive_card.side_effect = ["ok", TimeoutError(), "ok"]
     with pytest.raises(RuntimeError):
         tasks.prod_09.run()
     assert tasks.prod_09.run()["deduplicated"] == 1
-    assert [c.kwargs["chat_id"] for c in sender.send_notice_text.call_args_list] == ["A", "B", "B"]
+    assert [c.kwargs["chat_id"] for c in sender.send_group_interactive_card.call_args_list] == [
+        "A",
+        "B",
+        "B",
+    ]
 
 
 def test_running_cannot_be_claimed_twice(db, sender):
@@ -282,3 +290,32 @@ def test_recover_after_ack_write_failure(db, sender, monkeypatch, fault):
     assert tasks.wfs_no_ads.run()["status"] == "succeeded"
     assert [c.kwargs["chat_id"] for c in sender.send_notice_text.call_args_list] == ["A", "B"]
     assert marks(db) == ["ARR-05", "ARR-05-ACK", "ARR-05-ACK"]
+
+
+def test_wfs_no_ads_excludes_variant_product_tag(db, sender):
+    db.execute(
+        text(
+            """UPDATE mart_listing_management_current
+               SET product_tags_json = '[{"label":"变体产品"}]'::jsonb
+               WHERE item_id='i'"""
+        )
+    )
+    db.commit()
+    summary = tasks.wfs_no_ads.run()
+    assert summary["stats"]["variant_skipped"] == 1
+    assert summary["messages"] == 0
+    sender.send_notice_text.assert_not_called()
+
+
+def test_wfs_no_ads_excludes_listing_abnormal_status(db, sender):
+    db.execute(
+        text(
+            "UPDATE mart_listing_management_current SET listing_status='SYSTEM PROBLEM' "
+            "WHERE item_id='i'"
+        )
+    )
+    db.commit()
+    summary = tasks.wfs_no_ads.run()
+    assert summary["stats"]["listing_abnormal_skipped"] == 1
+    assert summary["messages"] == 0
+    sender.send_notice_text.assert_not_called()

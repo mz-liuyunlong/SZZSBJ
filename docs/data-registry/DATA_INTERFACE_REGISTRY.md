@@ -444,7 +444,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | `api-finance-cashflow-manual-lines-v1` | POST | `/api/finance/cashflow/manual-lines` | 手工录入一笔流水 | L1 / L2 / L3 写入 | `landing_finance_cashflow_imports`、`raw_finance_cashflow_files`、`std_finance_cashflow_lines`、`evt_finance_cash_line_reviews` | `page:finance:cash-flow:view`  + journal-manual-entry | `cash_account` | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-round3-v1.md` | #320 | 记成一次手工导入，不存原件；幂等键防重复 |
 | `api-finance-cashflow-line-events-v1` | POST | `/api/finance/cashflow/lines/{line_uid}/events` | 初审、终审、改类别、手填单号、剔除 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | `page:finance:cash-flow:view`  + 按事件授权 | `cash_account` | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-backend-v1.md` | TBD | 只追加事件；版本号 + 幂等键；审过再改自动退回待初审 |
 | `api-finance-cashflow-pair-events-v1` | POST | `/api/finance/cashflow/lines/pair-events` | 配对 / 取消配对，几笔全部成功或者都不变 | Manual layer | `evt_finance_cash_line_reviews`、`manual_finance_cash_line_state` | `page:finance:cash-flow:view`  + journal-pair / unpair | `cash_account` | 财务 → 资金流水 → 日记账 | `approved` | `PRPs/finance-journal-round3-v1.md` | TBD | 一个事务；每笔各记事件；版本号 + 幂等键 |
-| `api-finance-order-review-read-v1` | GET / POST（只读） | `/api/finance/order-review/periods`、`/lines`、`/lookup`、`/transaction-types`、`/cost-entries/{id}`；POST `/lines/query`（#387，条件放请求体）、POST `/lines/export`（第二批，导出 Excel，≤ 5 万行） | 订单审核：期列表、订单行（含最近一次审核动作和备注）、精确搜索候选、交易类型清单、录入记录、导出 | L8 FACT / L9 MART | `fact_settlement_order_lines`、`mart_settlement_order_review`、`mart_walmart_bill_periods` | `page:finance:order-review:view` | 2026-10-01 起有明细的期 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 接口文档 `docs/api/finance-order-review.md` |
+| `api-finance-order-review-read-v1` | GET / POST（只读） | `/api/finance/order-review/periods`、`/lines`、`/lookup`、`/transaction-types`、`/cost-entries/{id}`；POST `/lines/query`（#387，条件放请求体）、POST `/lines/export`（第二批，导出 Excel，≤ 5 万行） | 订单审核：期列表、订单行（含最近一次审核动作、备注和固定值近三月建议 fixed_value_suggestion，另查 manual_settlement_month_close 排除已结账月份）、精确搜索候选、交易类型清单、录入记录、导出 | L8 FACT / L9 MART | `fact_settlement_order_lines`、`mart_settlement_order_review`、`mart_walmart_bill_periods` | `page:finance:order-review:view` | 2026-10-01 起有明细的期 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 接口文档 `docs/api/finance-order-review.md` |
 | `api-finance-order-review-write-v1` | POST | `/api/finance/order-review/cost-entries`、`/cost-entries/batch`（第三批：批量 / 导入录成本，一律修正、原因必填、dry_run 预览）、`/cost-entries/{id}/revoke`、`/review`、`/recalc`；PUT `/lines/{line_key}/cost`（PR-B 成本格直接录入，按订单录，迁移 0118 加 `replaces_entry_id`、`review_hash`） | 录成本 / 确认 / 撤销、批量 / 导入录成本、成本格直接录入、初审 / 终审 / 退回 / 撤销审核、重算 | Manual layer / FACT | `manual_settlement_cost_entries`、`manual_settlement_review_actions`、`mart_settlement_order_review`、`fact_settlement_order_lines` | `action:finance:order-review:cost-entry` / `review1` / `review2` / `recalc` | 已结账的月拒绝写 | `/finance/order-review` | `in_review` | `PRPs/finance-settlement-profit-v3.md` §7 | TBD | 同一人不可既初审又终审；录入 Idempotency-Key；审核记录只增不改 |
 
 ## Storage / Table / Read Model Registry
@@ -866,6 +866,8 @@ SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下�
 
 ## 2026-12-22 WFS 费用与评价报名调用迁移（本地）
 
+WF-1（2026-12-26，candidate）沿用 [WFS 费用 PRP](../../PRPs/finance-wfs-fees-v1.md) 的评价报名接口、权限与任务记录。仅首请求明确卖家未加入时，采集记录和任务中心优先按 empty 与 WFS_REVIEW_SELLER_NOT_ENROLLED 显示未开通，从 finished_at 满 168 小时后首次适用调度复查。未开通不写快照或 RAW，其他错误沿用原策略。
+
 WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射、网关授权、任务开关和操作人数据权限筛选，无需 FINANCE_WFS_REPORT_STORES 或 SSH 主机别名。未切店仍需原财务白名单、别名和映射。评价报名保留独立开关。先应用 0131 迁移。已有 request_id 直接续查，新申请先保存 submission_ref，同店报表共用写入台账。429 等公共恢复流程核实，未决或查询不完整时禁止重发。 数据源仍为 Walmart，见[验收和回退](../runbooks/finance-wfs-fee-report-sync.md)。
 
 ## 2026-12-22 打款额对账调用迁移（本地）
@@ -933,3 +935,25 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 五个 alert_scripts 任务复用 ops_alert_script_runs.summary 保存当日已确认的投递 UUID、尝试次数、失败及去重数量。ops_alert_script_marks 中 ARR-05-ACK 记录目标和商品组合的回执，ARR-05 表示商品已获全部当前目标确认。无新表、接口或权限。见[投递与回滚说明](../delivery/alert-delivery-retry.md)。
 
 任务中心 WFS 同批进度复用现有运行查询。以 gov_integration_sync_run_events 的可见任务为起点，从 ops_walmart_wfs_report_jobs 读取同次排期同范围的自动费用任务，按同店同源关联 raw_walmart_wfs_fee_files 统计行数。仅返回授权店铺，详见 [同步任务 API](../api/integration-sync-task-api.md)。
+
+### PMC WFS 已创建货件
+
+`/pmc/wfs/created-shipments` 复用 GET `/api/pmc/wfs/pending-packing/rows` 及 POST `/api/pmc/wfs/pending-packing/label-batch`。见[数据源决策](../delivery/wfs-created-source.md)及[接口、权限和回滚](../api/pmc-wfs-pending-creation-api.md)。无新增同步或建单入口。
+
+- 2026-12-28 [财务结算账单](../api/finance-settlement-bills.md) 读取授权账期，独立下载归档原件。见 [数据源决策](../data-sources/decisions/finance-settlement-bills-decision.md)。
+- 2026-12-28 [结算账单计划](../api/finance-settlement-bills.md) 从任务中心和当前应用的 Beat 配置只读投影，无新增任务、表或授权。
+- 2026-12-28 [沃尔玛原件及历史明细](../api/finance-settlement-bills.md) 使用官方 v1 原始归档与逐页核验的去敏流水，只读展示，不回写已结财务数据。
+
+## 结算利润页面的只读核对栏
+
+结算利润 stores 提供店铺与账期范围。订单审核 periods、WFS periods/reconciliation、结算利润 reconcile 分别提供订单进度、WFS 审核状态、广告扣款和花费快照。按店铺和账期键匹配。仅复用现有 GET，无新数据写入或权限键。见[操作说明](../runbooks/finance-settlement-profit-store-month.md)。
+
+## 结算利润展示字段
+
+现有 summary 增加 split_fees、income_view、platform_view、hide_zero。月表和原账期商品快照是结算利润的唯一展示依据。订单、账单、WFS、领星费用及资金汇率仅在查询时补充参考字段，不回写，不增减核算金额。资料不足时保留原核算值，新增字段待核实。见 [接口说明](../api/finance-settlement-profit.md)。
+
+## 财务回款与历史归档
+
+- 2026-12-28 财务回款对账沿用 availableReconFiles / reconFileJson，增加稀疏交易期核实和部分失败提示。见 [决策](../data-sources/decisions/finance-walmart-recon-payout-decision.md)。
+
+- 2026-12-28 财务官方历史归档复用 availableReconFiles / reconFileJson，仅写 raw_walmart_recon_report_pages，见 [操作手册](../delivery/walmart-recon-history-1228.md)。

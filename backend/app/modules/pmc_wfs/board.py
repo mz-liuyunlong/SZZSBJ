@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import typing
 from datetime import UTC, date, datetime
+from itertools import groupby
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from sqlalchemy import select
 
 from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_schemas import Strict
+from app.modules.pmc_wfs.board_rules import is_its
 from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
-from app.modules.pmc_wfs.pending import PendingFilter, PendingReader, PendingRow
+from app.modules.pmc_wfs.history_repository import history_lines
+from app.modules.pmc_wfs.pending import BUSINESS_TZ, PendingFilter, PendingReader, PendingRow
 from app.modules.pmc_wfs.pending_shipping import Shipping, attach_shipping
 
 POLL_MAX_ATTEMPTS = 10  # Rocky 2026-11-04: read back every 3 minutes, at most 10 times
@@ -73,7 +76,27 @@ class TicketRow(Strict):
     created_by_name: str | None = None  # 显示用姓名（Rocky 2026-11-05：页面显示姓名）
 
 
+DispatchFilter = Literal["unlinked", "linked", "shipped"]
+LabelFilter = Literal["attention", "printed", "ready"]
+
+
+class HistoryItem(Strict):
+    sku: str | None
+    msku: str
+    gtin: str
+    product_name: str | None
+    declared_qty: int | None
+
+
 class BoardRow(Strict):
+    source: Literal["system", "lingxing"] = "system"
+    platform_status: str | None = None
+    history_items: list[HistoryItem] = Field(default_factory=list)
+    _history_account: str | None = PrivateAttr(default=None)
+    shipment_type: Literal["normal", "its"] | None = None
+    shipment_boxes: int | None = None
+    shipment_units: int | None = None
+    group_count: int | None = None
     key: str
     kind: Literal["pending", "shipment"]
     status: RowStatus
@@ -110,17 +133,62 @@ class BoardRowCounts(Strict):
     overdue: int = 0  # 待创建里打包完成满 N 天的
 
 
+class CreatedCounts(Strict):
+    all: int
+    linked: int
+    unlinked: int
+    shipped: int
+    attention: int
+
+
 class BoardRowList(Strict):
+    created_counts: CreatedCounts | None = None
+    destinations: list[str] = Field(default_factory=list)
     items: list[BoardRow]
     total: int
     counts: BoardRowCounts
 
 
 class RowQuery(PendingFilter):
+    created_only: bool = False
+    created_from: date | None = None
+    created_to: date | None = None
+    shipment_type: Literal["normal", "its"] | None = None
+    destination: str | None = Field(default=None, max_length=128)
+    dispatch_filter: DispatchFilter | None = None
+    label_filter: LabelFilter | None = None
     statuses: list[RowStatus] = Field(default_factory=list)
     only_overdue: bool = False
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=200)
+
+
+def shipment_quantities(info: TicketRow, allocation: dict, record: dict, count: int):
+    boxes, units = record.get("cartons"), record.get("units")
+    if type(boxes) is not int or boxes <= 0:
+        boxes = info.boxes if count == 1 and info.boxes > 0 else None
+    if type(units) is not int or units <= 0:
+        units = info.units if count == 1 and info.units > 0 else None
+        packs = {r.get("units_per_box") for r in allocation.get("ranges", [])}
+        if not units and boxes and len(packs) == 1:
+            pack = packs.pop()
+            if type(pack) is int and pack > 0 and info.boxes * pack == info.units:
+                units = boxes * pack
+    return boxes, units
+
+
+def dispatch_group(row: BoardRow) -> DispatchFilter:
+    if row.status == "shipped":
+        return "shipped"
+    return "linked" if row.shipping and row.shipping.dispatches else "unlinked"
+
+
+def label_group(row: BoardRow) -> LabelFilter | None:
+    if row.source == "lingxing":
+        return None
+    if row.label_state != "READY":
+        return "attention"
+    return "printed" if row.print_count else "ready"
 
 
 def ticket_label(ticket) -> str:
@@ -249,22 +317,42 @@ class CreationRows:
             )
         return rows
 
-    def _pairs(self, query: RowQuery):
+    def _pairs(self, query: RowQuery, owned: set[tuple[str, str, str]]):
         stmt = (
             select(WfsCreation, WfsCreationTicket)
             .join(WfsCreationTicket, WfsCreationTicket.operation_id == WfsCreation.id)
             .where(WfsCreation.source_account_ref.in_(self.accounts))
-            .order_by(WfsCreation.created_at.desc(), WfsCreationTicket.number)
+            .order_by(WfsCreation.created_at.desc(), WfsCreation.id, WfsCreationTicket.number)
         )
+        if query.created_only:
+            stmt = stmt.where(WfsCreationTicket.state == "SUCCEEDED")
         if self.stores is not None:
             stmt = stmt.where(WfsCreation.store_id.in_(self.stores))
         if query.store_id:
             stmt = stmt.where(WfsCreation.store_id == query.store_id)
         pairs = []
         for op, ticket in self.s.execute(stmt).all():
+            # Reserve successful local keys before filters, even if the historical date differs.
+            if query.created_only:
+                result = ticket.result or {}
+                for field in ("shipments", "labels"):
+                    owned.update(
+                        (op.source_account_ref, op.store_id, sid) for sid in result.get(field) or {}
+                    )
             order = op.snapshot.get("order") or {}
             if query.only_test and not order.get("is_test"):
                 continue
+            if query.created_only:
+                moment = _aware(op.created_at)
+                created = moment.astimezone(BUSINESS_TZ).date() if moment else None
+                if query.created_from and (not created or created < query.created_from):
+                    continue
+                if query.created_to and (not created or created > query.created_to):
+                    continue
+                if query.shipment_type and query.shipment_type != (
+                    "its" if op.snapshot.get("its") else "normal"
+                ):
+                    continue
             day = _completed_on(order)
             if query.completed_from and (day is None or day < query.completed_from):
                 continue
@@ -275,7 +363,8 @@ class CreationRows:
 
     def _shipments(self, query: RowQuery) -> list[BoardRow]:
         rows = []
-        pairs = self._pairs(query)
+        owned: set[tuple[str, str, str]] = set()
+        pairs = self._pairs(query, owned)
         names = user_names(self.s, (op.actor_uid for op, _ticket in pairs))
         for op, ticket in pairs:
             status = ticket_status(ticket)
@@ -300,6 +389,7 @@ class CreationRows:
                 msku=order.get("msku"),
                 business_test=bool(order.get("is_test")),
                 ticket=info,
+                shipment_type="its" if op.snapshot.get("its") else "normal",
             )
             result = ticket.result or {}
             sids = (
@@ -324,7 +414,9 @@ class CreationRows:
             labels = result.get("labels") or {}
             for sid in sids:
                 label = labels.get(sid) or {}
-                fc = (shipments.get(sid) or {}).get("fc")
+                record = shipments.get(sid) or {}
+                fc = record.get("fc")
+                boxes, units = shipment_quantities(info, ticket.allocation, record, len(sids))
                 rows.append(
                     BoardRow(
                         key=f"ticket:{ticket.id}:{sid}",
@@ -332,6 +424,8 @@ class CreationRows:
                         status_label=STATUS_TEXT["created"],
                         detail=None if fc else "FC 待返回",
                         shipment_id=sid,
+                        shipment_boxes=boxes,
+                        shipment_units=units,
                         fc=fc,
                         label_state=label.get("state"),
                         print_count=int(label.get("prints", 0)),
@@ -340,6 +434,73 @@ class CreationRows:
                         **common,
                     )
                 )
+        if query.created_only and not (
+            query.only_test or query.completed_from or query.completed_to
+        ):
+            rows.extend(self._history(query, owned))
+        return rows
+
+    def _history(self, query: RowQuery, owned: set[tuple[str, str, str]]) -> list[BoardRow]:
+        names = {opt.value: opt.label for opt in self.reader.options().stores}
+        lines = history_lines(self.s, self.accounts, self.stores, query.store_id)
+        rows = []
+        for ident, group in groupby(lines, key=lambda line: line.id):
+            records = list(group)
+            cargo = records[0]
+            key = (cargo.source_account_ref, cargo.store_id, cargo.shipment_id)
+            if key in owned:
+                continue
+            owned.add(key)
+            created = cargo.lx_created_at
+            day = created.astimezone(BUSINESS_TZ).date() if created else None
+            if query.created_from and (not day or day < query.created_from):
+                continue
+            if query.created_to and (not day or day > query.created_to):
+                continue
+            kind = "its" if is_its(cargo.fc_code) else "normal"
+            if query.shipment_type and query.shipment_type != kind:
+                continue
+            items = [
+                HistoryItem(
+                    sku=r.local_sku,
+                    msku=r.msku,
+                    gtin=r.gtin,
+                    product_name=r.product_name,
+                    declared_qty=r.declared_qty,
+                )
+                for r in records
+                if r.line_id
+            ]
+            units = None
+            if items and all(i.declared_qty is not None for i in items):
+                units = sum(i.declared_qty for i in items if i.declared_qty is not None)
+            row = BoardRow(
+                key=f"lingxing:{ident}",
+                order_id=f"lingxing:{ident}",
+                pk="",
+                kind="shipment",
+                source="lingxing",
+                platform_status=cargo.shipment_status or cargo.lingxing_status_name,
+                status="created",
+                status_label=STATUS_TEXT["created"],
+                sort_at=created,
+                store_id=cargo.store_id,
+                store_name=names.get(cargo.store_id),
+                shipment_id=cargo.shipment_id,
+                shipment_type=kind,
+                fc=cargo.fc_code,
+                shipment_units=units,
+                history_items=items,
+                sku=", ".join(dict.fromkeys(i.sku or i.msku for i in items)) or None,
+                product_name=", ".join(
+                    dict.fromkeys(i.product_name for i in items if i.product_name)
+                )
+                or None,
+                msku=", ".join(dict.fromkeys(i.msku for i in items)) or None,
+                gtin=", ".join(dict.fromkeys(i.gtin for i in items)) or None,
+            )
+            row._history_account = cargo.source_account_ref
+            rows.append(row)
         return rows
 
     @staticmethod
@@ -370,9 +531,34 @@ class CreationRows:
         return any(needle in value.lower() for value in values)
 
     def list(self, query: RowQuery) -> BoardRowList:
-        rows = [*self._pending(query), *self._shipments(query)]
+        rows = self._shipments(query)
+        if not query.created_only:
+            rows = [*self._pending(query), *rows]
         attach_shipping(self.s, rows)
+        destinations = []
+        created_counts = None
+        if query.created_only:
+            from collections import Counter
+
+            groups = Counter(r.order_id for r in rows)
+            for row in rows:
+                row.group_count = groups[row.order_id]
+            destinations = sorted({r.fc for r in rows if r.fc})
+            if query.destination:
+                rows = [r for r in rows if r.fc == query.destination]
         rows = [r for r in rows if self._matches(r, query.keyword)]
+        if query.created_only:
+            created_counts = CreatedCounts(
+                all=len(rows),
+                unlinked=sum(dispatch_group(r) == "unlinked" for r in rows),
+                linked=sum(dispatch_group(r) == "linked" for r in rows),
+                shipped=sum(r.status == "shipped" for r in rows),
+                attention=sum(label_group(r) == "attention" for r in rows),
+            )
+            if query.dispatch_filter:
+                rows = [r for r in rows if dispatch_group(r) == query.dispatch_filter]
+            if query.label_filter:
+                rows = [r for r in rows if label_group(r) == query.label_filter]
         counts = BoardRowCounts(
             **{k: sum(r.status == k for r in rows) for k in ROW_STATUSES},
             overdue=sum(bool(r.pending and r.pending.overdue) for r in rows),
@@ -383,7 +569,17 @@ class CreationRows:
             rows = [r for r in rows if r.pending and r.pending.overdue]
         floor = datetime.min.replace(tzinfo=UTC)
         rows.sort(key=lambda r: _aware(r.sort_at) or floor, reverse=True)
+        if query.created_only:
+            # Keep each packing order together, newest operation first.
+            grouped: dict[str, list[BoardRow]] = {}
+            for row in rows:
+                grouped.setdefault(row.order_id, []).append(row)
+            rows = [r for group in grouped.values() for r in group]
         start = (query.page - 1) * query.page_size
         return BoardRowList(
-            items=rows[start : start + query.page_size], total=len(rows), counts=counts
+            created_counts=created_counts,
+            destinations=destinations,
+            items=rows[start : start + query.page_size],
+            total=len(rows),
+            counts=counts,
         )

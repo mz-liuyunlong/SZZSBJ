@@ -68,3 +68,17 @@
 .fin-or__entry-tag[role="button"] {
   cursor: pointer;
 }
+
+.fin-or__average {
+  display: block;
+  color: var(--ant-color-primary, #1668bc);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+
+.fin-or__average small {
+  display: block;
+  font-size: 11px;
+  white-space: nowrap;
+}

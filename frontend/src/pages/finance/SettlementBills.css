@@ -1,0 +1,9 @@
+.sb-page{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr);padding:12px;font-variant-numeric:tabular-nums}
+.sb-metric{padding:4px 12px;color:#596a81;font-size:13px}
+.sb-metric strong{display:block;font-size:23px;line-height:1.5;color:#182e4a;font-weight:600}
+.sb-page .sb-warn{color:#b75008}
+.sb-table .ant-card-body>.ant-flex{margin:4px 0 14px}
+.sb-detail{padding:8px 24px 16px;line-height:2}
+.sb-detail h4{margin:0 0 6px;color:#1e4776}
+.sb-detail .ant-flex{border-bottom:1px solid #e6ecf2}
+.sb-detail .ant-alert{margin-top:10px}

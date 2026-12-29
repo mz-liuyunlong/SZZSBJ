@@ -94,7 +94,13 @@ def baseline(folder, adv):
 
 def refresh(fetch, adv, previous, today):
     # Confirm the complete list against two smaller, independent date queries.
-    lo = date.fromisoformat(min(i["transaction_date"] for i in previous))
+    # Walmart may filter by billing period even when the transaction is newer.
+    lo = min(
+        date.fromisoformat(day)
+        for i in previous
+        for day in (i["transaction_date"], i.get("period_start"))
+        if day
+    )
     lo = min(lo, today - timedelta(days=366))
     hi = today + timedelta(days=1)
     if os.getenv("ADS_DATE_END"):

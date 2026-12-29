@@ -10,6 +10,14 @@ const BASE = "/api/finance/settlement-profit";
 export const SP_ROOT_KEY = ["finance-settlement-profit"] as const;
 
 export interface ApiProfitRow {
+  other_platform_fees_usd?: string | null;
+  platform_fee_issues?: string[];
+  display_fx_rate?: string | null;
+  income_status?: "legacy" | "current";
+  sales_revenue_usd?: string | null; shipping_usd?: string | null; other_income_usd?: string | null;
+  company_cost_usd?: string | null; net_profit_usd?: string | null; net_profit_margin?: string | null;
+  platform_subsidy_usd?: string | null;
+  fee_parts?: Record<string, Record<string, string>> | null;
   store_id: string; store_name: string | null; item_id: string | null; msku: string | null; sku: string | null; owner_id: string | null;
   bill_month: string; period_start: string | null; period_end: string | null; quantity: string;
   sales_usd: string; refund_usd: string; promotion_usd: string; commission_usd: string; return_fee_usd: string; tax_withheld_usd: string;
@@ -28,7 +36,11 @@ export interface StoreProfit {
   pending_bill_usd: string;
   period_count: number;
 }
-export interface ApiSummary { periods?: { value: string; label: string }[]; period_pending?: string[]; store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
+export interface ApiSummary {
+  platform_fee_issues?: string[];
+  bill_fx_rate?: string | null; bill_fx_status?: "final" | "mixed" | "missing" | "legacy";
+  income_pending_rows?: number; income_legacy_rows?: number;
+  hidden_zero_rows?: number; hidden_gap_rows?: number; unsplit_rows?: number; periods?: { value: string; label: string }[]; period_pending?: string[]; store_profit?: StoreProfit | null; store_profit_pending?: string | null; items: ApiProfitRow[]; total: number; page: number; page_size: number; store_columns: ApiStoreColumn[]; totals: Record<string, string | null>; months: string[] }
 export interface ApiReconcileRow {
   store_id: string; store_name: string | null; period_key: string; bill_month: string; bill_total_usd: string; order_lines_usd: string; item_allocated_usd: string;
   store_items_usd: string; store_columns_usd: string; pending_usd: string; diff_usd: string; wfs_detail_vs_bill_usd: string; inbound_vs_bill_usd: string;
@@ -37,7 +49,7 @@ export interface ApiReconcileRow {
 /** 重算弹窗的店铺选项：店铺维表全部有效店铺，和这个月算没算过无关（#442 终审 P1-01） */
 export interface ApiStoreOption { periods: { period_key: string; value: string; label: string }[]; store_id: string; store_name: string | null; has_periods: boolean }
 export interface ApiRecalcResult { status: string; items_written: number; elapsed_ms: number; warnings: string[]; replayed: boolean }
-export interface SummaryFilter { period?: string; bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
+export interface SummaryFilter { platform_view?: boolean; income_view?: boolean; split_fees?: boolean; hide_zero?: boolean; period?: string; bill_month: string; store_id?: string; q?: string; page: number; page_size: number }
 
 const qs = (params: object) => {
   const search = new URLSearchParams();
@@ -45,11 +57,41 @@ const qs = (params: object) => {
   return search.toString() ? `?${search.toString()}` : "";
 };
 
-export function useSummary(filter: SummaryFilter, enabled = true) {
-  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter], queryFn: async () => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(filter)}`)).data, enabled, retry: false, placeholderData: (previous) => previous });
+class SummaryChanged extends Error {}
+
+// 接口按默认顺序分页。全部读完再排序，不能把某一页当成整个月。
+export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_size">, signal: AbortSignal) {
+  const pageSize = 2000;
+  const read = async (page: number) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs({ ...filter, page, page_size: pageSize })}`, { signal })).data;
+  const first = await read(1);
+  if (first.page !== 1 || first.items.length !== Math.min(first.total, pageSize)) throw new SummaryChanged();
+  const items = [...first.items];
+  for (let page = 2; items.length < first.total; page++) {
+    if (items.length !== (page - 1) * pageSize) throw new SummaryChanged();
+    const next = await read(page);
+    if (next.page !== page || next.items.length !== Math.min(pageSize, first.total - items.length)
+      || next.total !== first.total || JSON.stringify(next.totals) !== JSON.stringify(first.totals)
+      || next.bill_fx_status !== first.bill_fx_status || next.bill_fx_rate !== first.bill_fx_rate) throw new SummaryChanged();
+    items.push(...next.items);
+  }
+  if (items.length !== first.total) throw new SummaryChanged();
+  return { ...first, items };
 }
-export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true) {
-  return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });
+
+// 先取已有快照，关闭费用拆分，避免首屏等待全月账单与推广费明细。
+export function useProfitSnapshot(filter: SummaryFilter, enabled: boolean, userId?: number) {
+  return useQuery({
+    queryKey: [...SP_ROOT_KEY, "snapshot", userId, filter],
+    queryFn: async ({ signal }) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs(filter)}`, { signal })).data,
+    enabled, retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+}
+
+export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true, userId?: number) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter, userId], queryFn: ({ signal }) => readSummary(filter, signal), enabled, retry: false, refetchOnWindowFocus: false });
+}
+export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true, userId?: number) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter, userId], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });
 }
 export function useStores(billMonth: string, enabled = true) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "stores", billMonth], queryFn: async () => (await backendRequest<{ items: ApiStoreOption[] }>(`${BASE}/stores${qs({ bill_month: billMonth })}`)).data.items, enabled, retry: false });
@@ -122,6 +164,7 @@ const CODE_TEXT: Record<string, string> = {
   VALIDATION_ERROR: "填写不完整（原因必填）",
 };
 export function spErrorText(error: unknown): string {
+  if (error instanceof SummaryChanged) return "读取期间商品或合计发生变化，请刷新后重试。";
   if (!(error instanceof BackendRequestError)) return "操作失败，请稍后重试";
   if (error.code && CODE_TEXT[error.code]) return CODE_TEXT[error.code];
   if (error.status === 401) return "登录已过期，请重新登录";

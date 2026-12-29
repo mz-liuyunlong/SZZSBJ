@@ -8,6 +8,7 @@ import FinancePlaceholderPage from "@/pages/finance/FinancePlaceholderPage";
 import AccountsAdminPage from "@/pages/finance/cash-flow/AccountsAdminPage";
 import FxRatesPage from "@/pages/finance/cash-flow/FxRatesPage";
 import FinanceOrderReviewPage from "@/pages/finance/order-review/FinanceOrderReviewPage";
+import SettlementBills from "@/pages/finance/SettlementBills";
 import FinancePayoutReconPage from "@/pages/finance/payout-recon/FinancePayoutReconPage";
 import FinanceWfsFeesPage from "@/pages/finance/wfs-fees/FinanceWfsFeesPage";
 import SettlementProfitPage from "@/pages/finance/settlement-profit/SettlementProfitPage";
@@ -27,6 +28,7 @@ function FinancePageSwitch({ page, permissions }: { page: NavigationPage; permis
     const view = CASH_VIEWS[page.key as keyof typeof CASH_VIEWS] ?? "accounts";
     return <FinanceCashFlowPage page={page} view={view} permissions={permissions} />;
   }
+  if (page.key === "finance_settlement_bills") return <SettlementBills page={page} />;
   const Page = PAGES[page.key] ?? FinancePlaceholderPage;
   return <Page page={page} />;
 }

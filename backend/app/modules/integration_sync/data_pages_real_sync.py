@@ -53,6 +53,26 @@ CHINA_TZ = ZoneInfo("Asia/Shanghai")
 LA_TZ = ZoneInfo("America/Los_Angeles")
 SP_CAMPAIGN_TYPES = REPORTS["SP"].filters
 
+
+def notify_listing_inventory_synced(session: Session, listing_rows: int) -> None:
+    """W-04: after a listing snapshot commits, wake the ARR-03 alert task.
+
+    Must be called only after the transaction commit so the evaluator reads the
+    new snapshot.  The ARR-03 claim key is the snapshot date.  Best effort: an
+    alert trigger failure must never fail the successful data sync.
+    """
+    if listing_rows <= 0:
+        return
+    try:
+        from app.modules.alert_scripts.tasks import notify_listing_snapshot_committed
+
+        notify_listing_snapshot_committed(session)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "alert_scripts_wfs_arrival_trigger_failed", exc_info=True
+        )
+
+
 # Listing refresh owns only provider-sourced attributes and derived metrics.  Fields
 # maintained by operators or other business modules deliberately do not appear here.
 # The target-first expression for listing_start_at_utc preserves an existing/manual
@@ -566,6 +586,7 @@ class DataPagesRealSyncRunner:
             self.summary.mart_order_profit_rows = self._refresh_order_profit_mart()
             self.summary.mart_listing_rows = self._refresh_listing_mart()
             self.session.commit()
+            notify_listing_inventory_synced(self.session, self.summary.listing_rows)
             return self.summary
         except Exception:
             self.session.rollback()
@@ -1591,6 +1612,7 @@ class DataPagesRealSyncRunner:
 
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import booked
+
         if booked(self.session, self.source_account_ref, self.business_date):
             raise ValueError("WFS_RATE_REQUIRES_V4")
         # These retired writers cannot reproduce sale-day rate history.
@@ -1711,6 +1733,7 @@ class DataPagesRealSyncRunner:
 
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import booked
+
         if booked(self.session, self.source_account_ref, self.business_date):
             raise ValueError("WFS_RATE_REQUIRES_V4")
         now = _now()

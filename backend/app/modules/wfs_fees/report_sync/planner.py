@@ -28,6 +28,7 @@ SETTLEMENT: Final = "SETTLEMENT"
 STORAGE: Final = "WFS_STORAGE_FEE"
 SETTLEMENT_LOOKBACK_DAYS: Final = 45  # 默认；环境变量可在 14～45 之间调（switches）
 REVIEW_ACCELERATOR_EVERY_DAYS: Final = 7
+SELLER_NOT_ENROLLED: Final = "WFS_REVIEW_SELLER_NOT_ENROLLED"
 DONE_OK: Final = frozenset({"imported", "empty"})
 NEEDS_PERSON: Final = frozenset({"WFS_STORAGE_DAYS_MISMATCH", "WFS_REPORT_PII_BLOCKED"})
 
@@ -48,6 +49,7 @@ class ExistingJob:
     status: str
     created_on: date  # 任务行创建的上海日期
     error_code: str | None = None
+    finished_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,7 @@ def plan(
     existing: Iterable[ExistingJob],
     *,
     storage_windows: Iterable[PlannedJob] = (),
+    now: datetime | None = None,
     review_accelerator_enabled: bool = False,
     settlement_lookback_days: int = SETTLEMENT_LOOKBACK_DAYS,
 ) -> list[PlannedJob]:
@@ -110,6 +113,18 @@ def plan(
 
         if review_accelerator_enabled and not active(REVIEW_ACCELERATOR):
             snaps = [j for j in mine if j.report_type == REVIEW_ACCELERATOR]
+            # 积压任务可能在建单数天后才检测，不能用建单日期提前解禁。
+            if any(
+                j.status == "empty"
+                and j.error_code == SELLER_NOT_ENROLLED
+                and j.finished_at is not None
+                and (
+                    now is None
+                    or now - j.finished_at < timedelta(days=REVIEW_ACCELERATOR_EVERY_DAYS)
+                )
+                for j in snaps
+            ):
+                continue
             last = max((j.created_on for j in snaps), default=None)
             if last is None or (today - last).days >= REVIEW_ACCELERATOR_EVERY_DAYS:
                 out.append(PlannedJob(store_id, REVIEW_ACCELERATOR, today, today))

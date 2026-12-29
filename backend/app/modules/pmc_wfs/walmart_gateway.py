@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from app.core.api import ApiError
 from app.integrations.walmart.client import WriteLeaseLost
-from app.modules.pmc_wfs.creation_config import verification_only
 
 CREATE = "wfs_inbound_shipment_create"
 LABEL = "wfs_shipment_label"
@@ -80,14 +79,21 @@ def inbound_order(order_id: str, snapshot: Mapping[str, Any], allocation: Mappin
                 "sku": seller_sku,
                 "itemDesc": (order.get("product_name") or order["sku"])[:500],
                 "itemQty": int(box_range["units"]),
-                "vendorPackQty": pack,
                 "innerPackQty": pack,
                 "expectedDeliveryDate": walmart_date(snapshot["expected_delivery_at"]),
             }
-        elif item["vendorPackQty"] != pack:
+        elif item["innerPackQty"] != pack:
             raise NotSent("WFS_PACK_QTY_MIXED", f"{seller_sku} 同一票里箱规不一致，请分开建票")
         else:
             item["itemQty"] += int(box_range["units"])
+    # Walmart expects the number of cases after aggregation, not units per case.
+    for item in items.values():
+        units, pack = item["itemQty"], item["innerPackQty"]
+        if pack <= 0 or units <= 0 or units % pack:
+            raise NotSent("WFS_PACK_QTY_MIXED")
+        item["vendorPackQty"] = units // pack
+    if not items or sum(i["vendorPackQty"] for i in items.values()) != allocation["boxes"]:
+        raise NotSent("ALLOCATION_PREVIEW_CHANGED")
     address = snapshot["return_address"]
     body: dict[str, Any] = {
         "inboundOrderId": str(order_id),
@@ -146,7 +152,7 @@ def shipments_from(data, inbound_order_id=None):
         address = row.get("shipToAddress") or {}
         if not isinstance(address, dict):
             raise ResultUnknown()
-        cartons = 0
+        cartons = units = 0
         for item in row.get("shipmentItems") or []:
             if not isinstance(item, dict):
                 raise ResultUnknown()
@@ -155,6 +161,7 @@ def shipments_from(data, inbound_order_id=None):
                 cartons = 0
                 break
             cartons += qty // pack
+            units += qty
         status = row.get("status")
         fc = address.get("fcName") or row.get("shipNodeName")
         if any(v is not None and not isinstance(v, str) for v in (fc, status)):
@@ -165,6 +172,7 @@ def shipments_from(data, inbound_order_id=None):
                 "status": status,
                 "fc": fc,
                 "cartons": cartons or None,
+                **({"units": units} if cartons else {}),
                 "ship_to": {
                     k: address[k]
                     for k in ("addressLine1", "city", "stateCode", "postalCode")
@@ -173,6 +181,26 @@ def shipments_from(data, inbound_order_id=None):
             }
         )
     return records
+
+
+def _creation_digests(order, snapshot, allocation):
+    """Allow exact historical ledger reconciliation only. Never send the old mapping."""
+    from app.integrations.walmart.gateway import sha256_hex
+
+    body = inbound_order(order, snapshot, allocation)
+    request = {
+        "method": "POST",
+        "path": "/v3/fulfillment/inbound-shipments",
+        "params": {},
+        "body": body,
+    }
+    digests = {sha256_hex(request)}
+    if "case_count_version" not in snapshot:
+        # A pre-upgrade ticket may already have been sent, or still be queued.
+        for item in body["orderItems"]:
+            item["vendorPackQty"] = item["innerPackQty"]
+        digests.add(sha256_hex(request))
+    return digests
 
 
 class WalmartCreationGateway:
@@ -219,8 +247,6 @@ class WalmartCreationGateway:
         return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
 
     def check(self, snapshot, action):
-        if action == "create" and verification_only():
-            raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
         key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
         try:
             store = self.store_code(snapshot)
@@ -322,6 +348,8 @@ class WalmartCreationGateway:
         except NotSent as exc:
             raise ApiError(code=exc.code, status_code=409) from None
         except GatewayError as exc:
+            if exc.code == "WALMART_WRITE_VERIFICATION_REQUIRED":
+                raise ApiError(code="WFS_PREVIEW_RECEIPT_ONLY", status_code=502) from None
             if exc.status_code == 429 or "RATE_LIMIT" in exc.code:
                 raise ApiError(code="WFS_PREVIEW_THROTTLED", status_code=429) from None
             raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503) from None
@@ -329,7 +357,9 @@ class WalmartCreationGateway:
             raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503) from None
         if result.status_code == 429:
             raise ApiError(code="WFS_PREVIEW_THROTTLED", status_code=429)
-        if result.status_code != 200 or result.verification_required:
+        if result.verification_required:
+            raise ApiError(code="WFS_PREVIEW_RECEIPT_ONLY", status_code=502)
+        if result.status_code != 200:
             raise ApiError(code="WFS_PREVIEW_FAILED", status_code=502)
         return result.data
 
@@ -353,6 +383,14 @@ class WalmartCreationGateway:
             for row in rows
         ):
             raise ResultUnknown()
+        # Create can return only shipment IDs. Bind them via an authoritative
+        # read by our original order ID before reporting any shipment as created.
+        if rows and all("inboundOrderId" not in row for row in rows):
+            ids = {record["shipment_id"] for record in shipments_from(rows)}
+            found = self.reconcile(order_id, snapshot)
+            if not found or {record["shipment_id"] for record in found} != ids:
+                raise ResultUnknown()
+            return found
         records = shipments_from(rows, order_id)
         if not records:
             raise ResultUnknown()
@@ -429,33 +467,28 @@ class WalmartCreationGateway:
     def resolve(self, order, snapshot, allocation):
         from sqlalchemy import select
 
-        from app.integrations.walmart.gateway import sha256_hex
         from app.modules.walmart_scf.persistence import WalmartWriteLedgerEntry as Entry
 
         key = "create:" + order
         if self.factory:
-            expected = sha256_hex(
-                {
-                    "method": "POST",
-                    "path": "/v3/fulfillment/inbound-shipments",
-                    "params": {},
-                    "body": inbound_order(order, snapshot, allocation),
-                }
-            )
+            digests = _creation_digests(order, snapshot, allocation)
             with self.factory() as session:
                 entry = session.scalar(select(Entry).where(Entry.idempotency_key == key))
-                if not entry or (
-                    entry.store_code,
-                    entry.operation_key,
-                    entry.request_sha256,
-                    entry.approval_ref,
-                    entry.actor_uid,
-                ) != (
-                    self.store_code(snapshot),
-                    CREATE,
-                    expected,
-                    snapshot["approval_ref"],
-                    ACTOR_UID,
+                if (
+                    not entry
+                    or entry.request_sha256 not in digests
+                    or (
+                        entry.store_code,
+                        entry.operation_key,
+                        entry.approval_ref,
+                        entry.actor_uid,
+                    )
+                    != (
+                        self.store_code(snapshot),
+                        CREATE,
+                        snapshot["approval_ref"],
+                        ACTOR_UID,
+                    )
                 ):
                     raise ResultUnknown()
         if self._walmart.ledger.status(key) in ("attempting", "unknown"):

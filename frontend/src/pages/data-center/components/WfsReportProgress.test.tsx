@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { integrationRunDisplayStatus } from "../integrationSyncTaskApi";
@@ -72,4 +74,54 @@ it("separates batch counts, zero new rows and pending downloads", () => {
   expect(reportEvents(rows).map(e => e.label)).toEqual([
     "CN9901 · 结算 · 已提交", "HK9902 · 结算 · 已提交", "CN9901 · 结算 · 已入库",
   ]);
+});
+
+const notEnrolledReport = (patch: Record<string, unknown> = {}) => ({
+  store_code: "HK2612", report_type: "REVIEW_ACCELERATOR",
+  period_start: "2026-11-01", period_end: "2026-11-30",
+  status: "empty", error_code: "WFS_REVIEW_SELLER_NOT_ENROLLED", next_action_at: null, ...patch,
+});
+
+it("shows a not-enrolled review accelerator report with Chinese note and no raw code", () => {
+  const html = renderToStaticMarkup(<WfsProgress reports={[notEnrolledReport()]} />);
+  expect(html).toContain("未开通");
+  const batch = renderToStaticMarkup(<WfsBatch rows={[notEnrolledReport()]} />);
+  expect(batch).toContain("未开通");
+  expect(batch).not.toContain("WFS_REVIEW_SELLER_NOT_ENROLLED");
+  expect(html).toContain("该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。");
+  expect(html).not.toContain("空报表");
+  expect(html).not.toContain("拉取失败");
+  expect(html).not.toContain("WFS_REVIEW_SELLER_NOT_ENROLLED");
+});
+
+it.each([
+  ["普通空结果", "空报表", notEnrolledReport({ error_code: null })],
+  ["其他报表同状态", "空报表", notEnrolledReport({ report_type: "SETTLEMENT" })],
+  ["其他错误码", "空报表", notEnrolledReport({ error_code: "WFS_REPORT_HTTP_400" })],
+  ["失败状态同码", "拉取失败", notEnrolledReport({ status: "failed" })],
+] as const)("only three conditions together mean not-enrolled: %s", (_name, label, report) => {
+  const html = renderToStaticMarkup(<WfsProgress reports={[report]} />);
+  expect(html).toContain(label);
+  expect(html).not.toContain("未开通");
+  expect(html).not.toContain("该店铺尚未开通评论加速器");
+});
+
+it("counts not-enrolled separately in compact mode and shows the Chinese note on hover", async () => {
+  const { container } = render(<WfsProgress compact reports={[
+    notEnrolledReport(),
+    notEnrolledReport({ store_code: "HK2613", error_code: null }),
+    notEnrolledReport({ store_code: "HK2614", status: "failed", error_code: "WFS_REPORT_HTTP_400" }),
+  ]} />);
+  const text = container.textContent ?? "";
+  expect(text).toContain("未开通 1");
+  expect(text).toContain("空报表 1");
+  expect(text).toContain("拉取失败 1");
+  expect(text).not.toContain("WFS_REVIEW_SELLER_NOT_ENROLLED");
+  fireEvent.mouseEnter(container.firstElementChild!);
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip.textContent).toContain("未开通");
+  expect(tooltip.textContent).toContain("该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。");
+  expect(tooltip.textContent).toContain("空报表");
+  expect(tooltip.textContent).toContain("拉取失败");
+  expect(tooltip.textContent).not.toContain("WFS_REVIEW_SELLER_NOT_ENROLLED");
 });

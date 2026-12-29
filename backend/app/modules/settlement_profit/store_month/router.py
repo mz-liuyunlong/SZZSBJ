@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import gzip
+import re
 from datetime import date
 from typing import Annotated, Any, Final
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
@@ -60,8 +62,21 @@ def _stores(value: str | None) -> list[str] | None:
     return [part for part in value.split(",") if part] if value else None
 
 
+def _accepts_gzip(header: str) -> bool:
+    for entry in header.lower().split(","):
+        name, _, params = entry.strip().partition(";")
+        if name.strip() != "gzip":
+            continue
+        if not params:
+            return True
+        match = re.fullmatch(r"\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", params)
+        return bool(match and float(match[1]) > 0)
+    return False
+
+
 @router.get(
     "/summary",
+    response_model=SuccessEnvelope[SummaryData, None],
     responses=ERRORS,
     operation_id="getFinanceSettlementProfitSummary",
     summary="结算利润：店铺 × ItemID × 账单月（只读），附店铺合计单列项和筛选范围合计",
@@ -76,7 +91,11 @@ def get_summary(
     q: Annotated[str | None, Query(max_length=128)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)] = 100,
-) -> SuccessEnvelope[SummaryData, None]:
+    split_fees: bool = False,
+    hide_zero: bool = False,
+    income_view: bool = False,
+    platform_view: bool = False,
+) -> Response:
     try:
         data = service.summary(
             session,
@@ -84,12 +103,22 @@ def get_summary(
             store_ids=_stores(store_id),
             period=period,
             q=q,
+            split_fees=split_fees,
+            hide_zero=hide_zero,
+            income_view=income_view,
+            platform_view=platform_view,
             page=page,
             page_size=page_size,
         )
     except service.StoreMonthError as exc:
         raise _api_error(exc) from exc
-    return success_response(request, data=data)
+    envelope = SuccessEnvelope[SummaryData, None](data=data, request_id=get_request_id(request))
+    body = envelope.model_dump_json().encode()
+    headers = {"Vary": "Accept-Encoding", "Cache-Control": "private, no-store"}
+    if len(body) >= 4096 and _accepts_gzip(request.headers.get("accept-encoding", "")):
+        body = gzip.compress(body, compresslevel=4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.get(

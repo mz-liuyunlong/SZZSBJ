@@ -294,6 +294,28 @@ def test_success_assigns_our_order_id_reads_fc_and_fetches_labels(factory):
     assert [(r.status, r.shipment_id, r.fc) for r in rows.items] == [("created", "SHIP001", "ATL1")]
 
 
+def test_batch_print_is_atomic_and_does_not_call_walmart(factory):
+    from app.modules.pmc_wfs.creation_schemas import LabelRef
+
+    gateway = FakeWalmart(create=[shipped()], reconcile=[None, shipped()])
+    account, _, _, op, _ = _confirm(factory, gateway)
+    run_operation(factory, gateway, op.id, "execute")
+    gateway.calls.clear()
+    valid = LabelRef(operation_id=op.id, shipment_id="SHIP001")
+    absent = LabelRef(operation_id=op.id, shipment_id="MISSING")
+    with factory() as session:
+        svc = _service(session, account, gateway, [])
+        with pytest.raises(ApiError):
+            svc.batch_labels([valid, absent], "7")
+        assert svc.read(op.id).tickets[0].shipments[0].prints == 0
+        assert svc.batch_labels([valid], "7").startswith(b"%PDF")
+    with factory() as session:
+        assert (
+            _service(session, account, gateway, []).read(op.id).tickets[0].shipments[0].prints == 1
+        )
+    assert not gateway.calls
+
+
 def _key(factory, ident):
     with factory() as s:
         return s.get(WfsCreation, ident).idempotency_key

@@ -48,3 +48,17 @@ def test_recon_operations_are_in_the_reviewed_registry_as_reads() -> None:
         operation = registry.get(key)
         assert operation.family == "recon" and operation.permission == "action:walmart:recon:read"
         assert operation.risk == "read"
+
+
+def test_original_report_version_is_optional_and_only_accepts_v1() -> None:
+    registry = reviewed_registry()
+    key = "recon_legacy_file"
+    for extra in ({}, {"reportVersion": "v1"}):
+        params = {"reportDate": "12152026", **extra}
+        req = registry.prepare(key, params=params)
+        assert req.method == "GET" and not req.is_write
+        assert req.path == "/v3/report/reconreport/reconFile"
+        assert req.response_kind == "file" and dict(req.query) == params
+    for bad in ({"reportVersion": "v1"}, {"reportDate": "12152026", "reportVersion": "v2"}):
+        with pytest.raises(ContractError):
+            registry.prepare(key, params=bad)

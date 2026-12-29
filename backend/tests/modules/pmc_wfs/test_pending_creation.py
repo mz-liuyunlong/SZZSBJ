@@ -428,12 +428,39 @@ def _verify_sp(db, monkeypatch):
         lx.LingxingWfsShippingListSyncHandler,
         [lx.sp_page([sp1, sp2], total=3), lx.sp_page([void], total=3, no=2)],
     )
+    reader = CreationRows(PendingReader(db, frozenset({account}), None))
+    historical = reader.list(RowQuery(created_only=True, keyword="T1", page_size=1))
+    assert historical.total == 2 and historical.created_counts.attention == 0
+    row = reader.list(RowQuery(created_only=True, keyword="S1")).items[0]
+    assert row.source == "lingxing" and row.ticket is None and row.label_state is None
+    assert row.status == "shipped" and row.shipping.dispatches[0].numbers == ["L1", "T1"]
+    assert row.fc == "SYNFC1" and row.shipment_units == 10 and row.shipment_boxes is None
+    assert row.history_items[0].msku == "SYN-A" and row.sku == "SYN-A-LOCAL"
+    assert "_history_account" not in row.model_dump()
+    assert reader.list(RowQuery(created_only=True, label_filter="attention")).total == 0
+    assert reader.list(RowQuery(created_only=True, keyword="VOIDTRACK")).total == 0
+    assert reader.list(RowQuery(created_only=True, created_to="2026-10-04")).total == 0
+    assert reader.list(RowQuery(statuses=["created", "shipped"])).total == 0
     _ticket(db, order, "SUCCEEDED")
     ticket = db.scalar(sa.select(WfsCreationTicket))
     ticket.result = {"shipments": {"S1": {}, "S2": {}, "S3": {}}}
     db.flush()
     reader = CreationRows(PendingReader(db, frozenset({account}), None))
     result = reader.list(RowQuery(statuses=["shipped"]))
+    created = reader.list(RowQuery(created_only=True, dispatch_filter="linked"))
+    assert created.created_counts.model_dump() == {
+        "all": 3,
+        "shipped": 1,
+        "linked": 1,
+        "unlinked": 1,
+        "attention": 3,
+    }
+    assert [r.shipment_id for r in created.items] == ["S2"]
+    assert created.items[0].source == "system"
+    assert all(
+        r.source == "system"
+        for r in reader.list(RowQuery(created_only=True, created_to="2026-10-05")).items
+    )
     assert result.counts.shipped == 1 and result.counts.created == 2
     assert [r.shipment_id for r in result.items] == ["S1"]
     assert result.items[0].shipping.dispatches[0].numbers == ["L1", "T1"]
@@ -445,6 +472,7 @@ def _verify_sp(db, monkeypatch):
     for accounts, stores in (({account}, frozenset({"other"})), ({"other"}, None)):
         hidden = CreationRows(PendingReader(db, frozenset(accounts), stores))
         assert hidden.list(RowQuery(keyword="SP1")).total == 0
+        assert hidden.list(RowQuery(created_only=True)).created_counts.all == 0
     assert reader.list(RowQuery(keyword="S2")).items[0].shipping.message == "部分发货"
     assert reader.list(RowQuery(keyword="S3")).items[0].shipping.message == "等待领星同步"
     db.scalar(

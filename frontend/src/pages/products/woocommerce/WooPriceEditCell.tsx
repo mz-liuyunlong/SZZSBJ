@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Button, Input, Typography } from "antd";
 import { CheckOutlined, CloseOutlined, EditOutlined } from "@ant-design/icons";
 import { BackendRequestError } from "@/api/backendApi";
-import { updateWooProductPrice } from "./wooCommerceProductsApi";
+import { updateShopifyPrice, updateWooProductPrice } from "./wooCommerceProductsApi";
 import type { WooProductRow } from "./wooCommerceProductTypes";
 
 const { Text } = Typography;
@@ -16,6 +16,11 @@ const messages: Record<string, string> = {
   WOO_CREDENTIAL_UNAVAILABLE: "店铺密钥无法解密，未修改独立站价格",
   WOO_PRICE_WRITE_UNVERIFIED: "写入结果待核验，请先刷新确认实际价格后再提交",
   WOO_PRICE_CURRENCY_CHANGED: "独立站币种已变化，请先同步",
+  SHOPIFY_PRICE_CHANGED_REFRESH: "线上价格或商品信息已变化，请先同步 Shopify 商品",
+  SHOPIFY_BUSY: "Shopify 正在同步、上架或改价，请稍后再试",
+  SHOPIFY_PRICE_UNVERIFIED: "改价结果待核验，请先同步 Shopify 商品再确认",
+  SHOPIFY_PRICE_REJECTED: "Shopify 拒绝改价，请核对商品设置",
+  SHOPIFY_DISABLED: "请先核对店铺启用状态和同步结果",
   FORBIDDEN: "没有修改价格的权限",
 };
 const format = (v: string) => Number.isFinite(Number(v)) && v !== "" ? Number(v).toFixed(2) : "—";
@@ -35,7 +40,9 @@ export default function WooPriceEditCell({ row, onSaved }: { row: WooProductRow;
     if (Number(draft) === Number(current)) { setEditing(false); return; }
     sending.current = true; setBusy(true); setError("");
     try {
-      const result = await updateWooProductPrice(row.storeId, row.id, draft, current, row.currency);
+      const result = row.platform === "shopify"
+        ? await updateShopifyPrice(row, draft, current)
+        : await updateWooProductPrice(row.storeId, row.id, draft, current, row.currency);
       setCurrent(result.price); setEditing(false); onSaved();
     } catch (e) {
       const code = e instanceof BackendRequestError ? e.code ?? "" : "";

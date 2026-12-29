@@ -32,6 +32,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     **{("lingxing", key): "data_pages" for key in sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)},
     **{("lingxing", key): "purchase" for key in PMC_PURCHASE_SPECS_BY_INTERFACE_KEY},
     **{("lingxing", key): "domestic" for key in PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY},
+    ("lingxing", "walmartCampaignSpList"): "ads_campaign",
     ("lingxing", "productList"): "productlist",
     ("lingxing", "batchGetProductInfo"): "productinfo",
     ("lingxing", "wfsProfitOrder"): "wfs",
@@ -43,6 +44,8 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("lingxing", "wfsCostValuationFlow"): "wfs_cost_flow",
     # PMC · WFS 货件看板 PR-1：领星货件列表 / 发货单，按创建时间整窗重拉、按键覆盖写
     **{("lingxing", key): "pmc_wfs" for key in PMC_WFS_SPECS_BY_INTERFACE_KEY},
+    ("shopify", "shopifyProducts"): "shopify",
+    ("shopify", "shopifyAutoPublish"): "shopify",
     ("woocommerce", "woocommerceProducts"): "woo",
     ("woocommerce", "woocommerceAutoPublish"): "woo_publish",
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
@@ -69,6 +72,7 @@ def execution_time_limits(provider: str, interface_key: str) -> tuple[int, int]:
     """Conservative worker-level bounds; backfills retain the longer default."""
     family = EXECUTION_FAMILIES.get((provider, interface_key))
     hard = {
+        "ads_campaign": 60 * 60,
         "fx": 60 * 60,
         "wfs": 12 * 60 * 60,
         "walmart_sem": 2 * 60 * 60,

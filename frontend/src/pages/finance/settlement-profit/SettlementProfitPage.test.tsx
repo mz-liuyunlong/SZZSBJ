@@ -7,6 +7,8 @@ import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import type { NavigationPage } from "@/config/navigation";
 import SettlementProfitPage from "./SettlementProfitPage";
+import { sortProducts } from "./profitSort";
+import { readSummary } from "./settlementProfitApi";
 import { SP_ROOT_KEY, hasAdGaps, isGap, previousMonth, reconcileText, type ApiProfitRow, type ApiReconcileRow } from "./settlementProfitApi";
 
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
@@ -71,7 +73,95 @@ const answer = (url: string) => {
 };
 
 describe("结算利润只读页", () => {
-  it("待数据的格子显示「待数据」，不是 0", () => {
+  it("数字按实际币种排序，缺数始终排最后，不改变默认顺序", () => {
+    const rows = [row({ settlement_profit_usd: null }), row({ settlement_profit_usd: "10", settlement_profit_cny: "60" }), row({ settlement_profit_usd: "9", settlement_profit_cny: "70" }), row({ settlement_profit_usd: "-1", settlement_profit_cny: "-7" })];
+    expect(sortProducts(rows, { key: "profit_usd", order: "ascend" }, "USD")).toEqual([rows[3], rows[2], rows[1], rows[0]]);
+    expect(sortProducts(rows, { key: "profit_usd", order: "descend" }, "CNY")).toEqual([rows[2], rows[1], rows[3], rows[0]]);
+    expect(rows[0].settlement_profit_usd).toBeNull();
+  });
+  it("明细还在读取时先展示原结算利润，不显示旧快照的利润率", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let finish!: () => void;
+    const details = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true")) await details;
+      return answer(url);
+    }) as never);
+    show();
+    expect(await screen.findByText(/已显示第 1 页入账数据/)).toBeTruthy();
+    expect(screen.getAllByTestId("profit_usd")[0].textContent).toContain("20.50");
+    expect(screen.getAllByTestId("margin")[0].textContent).toBe("…");
+    finish();
+    await waitFor(() => expect(screen.queryByText(/已显示第/)).toBeNull());
+    expect(screen.getAllByTestId("margin")[0].textContent).not.toBe("…");
+  });
+
+  it("明细失败保留入账金额，重试后补齐明细", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let attempts = 0;
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true") && ++attempts === 1) throw new Error("offline");
+      return answer(url);
+    }) as never);
+    show();
+    const retry = await screen.findByText("重试明细");
+    expect(screen.getAllByTestId("profit_usd")[0].textContent).toContain("20.50");
+    expect(screen.getAllByTestId("margin")[0].textContent).toBe("…");
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getAllByTestId("margin")[0].textContent).not.toBe("…"));
+    expect(attempts).toBe(2);
+  });
+
+  it("快照成功后明细拒绝访问，立即隐藏入账金额", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let deny!: () => void;
+    const wait = new Promise<void>(resolve => { deny = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string) => {
+      if (url.includes("platform_view=true")) { await wait; throw new BackendRequestError(403, "FORBIDDEN"); }
+      return answer(url);
+    }) as never);
+    show();
+    await screen.findByText(/已显示第 1 页入账数据/);
+    deny();
+    await screen.findByText(/无法查看结算利润/);
+    expect(screen.queryAllByTestId("profit_usd")).toHaveLength(0);
+  });
+
+  it("切换店铺取消旧明细，迟到的旧结果不覆盖新店铺", async () => {
+    vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
+    let finish!: () => void;
+    let oldSignal: AbortSignal | undefined;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(backendRequest).mockImplementation((async (url: string, options: { signal: AbortSignal }) => {
+      if (url.includes("/summary") && url.includes("store_id=1")) {
+        return { data: { ...answer(url).data, items: [row({ settlement_profit_usd: "42", cost_incomplete_lines: 0 })], total: 1 } };
+      }
+      if (url.includes("platform_view=true")) { oldSignal = options.signal; await pending; }
+      return answer(url);
+    }) as never);
+    show();
+    await screen.findByText(/已显示第 1 页入账数据/);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "店铺" }));
+    fireEvent.click((await screen.findAllByText("CN2501-合成店")).at(-1)!);
+    await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+    finish();
+    await waitFor(() => expect(screen.getAllByTestId("profit_usd").map(c => c.textContent)).toEqual(["$42.00"]));
+  });
+
+  it("常规整月只请求一次，排序所需的商品完整保留", async () => {
+    const items = Array.from({ length: 1177 }, (_, i) => row({ item_id: String(i) }));
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items, total: items.length, page: 1, totals: {} } } as never);
+    const result = await readSummary({ bill_month: previousMonth() }, new AbortController().signal);
+    expect(result.items).toHaveLength(1177);
+    expect(backendRequest).toHaveBeenCalledTimes(1);
+    expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toContain("page_size=2000");
+  });
+  it("跨页合计变化时拒绝拼接", async () => {
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: Array(2000).fill(row()), total: 2001, page: 1, totals: { quantity: "1" } } } as never)
+      .mockResolvedValueOnce({ data: { items: [row()], total: 2001, page: 2, totals: { quantity: "2" } } } as never);
+    await expect(readSummary({ bill_month: previousMonth() }, new AbortController().signal)).rejects.toThrow();
+  });
+  it("待核实的格子显示「待核实」，不是 0", () => {
     expect(isGap(row(), "ad_sp_usd")).toBe(true);
     expect(isGap(row(), "sem_usd")).toBe(false);
     expect(isGap(row({ data_gaps: ["ad_sb_no_source"] }), "ad_sb_usd")).toBe(true);
@@ -84,7 +174,7 @@ describe("结算利润只读页", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
     expect(await screen.findByText(/未匹配 ItemID · SYN-X/)).toBeTruthy();
-    expect(screen.getAllByText("待数据").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("（部分缺数）").length).toBeGreaterThan(0);
     expect(screen.getAllByText("货本不全").length).toBeGreaterThan(0);
     expect(screen.queryByText("WFS 费用返还")).toBeNull();
     expect(screen.queryByText("待指定未清")).toBeNull();
@@ -125,19 +215,18 @@ describe("结算利润只读页", () => {
     expect(vi.mocked(backendRequest).mock.calls.every(([url]) => /\/(summary|stores)\?/.test(String(url)))).toBe(true);
   });
 
-  it("广告缺数时保留 SB 和已确认零，SEM 等待数据", async () => {
+  it("广告缺数时保留 SB 和已确认零，SEM 等待核实", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (!url.includes("/summary")) return answer(url);
       const item = row({ ad_sb_usd: "32.4500", data_gaps: ["sem", "ad_sv", "ad_coverage_incomplete"] });
-      return { data: { ...answer(url).data, items: [item] } };
+      return { data: { ...answer(url).data, items: [item], total: 1 } };
     }) as never);
     show();
-    await screen.findByTestId("ad_sb");
-    expect(screen.getByTestId("ad_sb").textContent).toContain("32.45");
-    expect(screen.getByTestId("sem").textContent).toBe("待数据");
-    expect(screen.getByTestId("ad_sv").textContent).toBe("待数据");
-    expect(screen.getByTestId("ad_sp").textContent).toContain("0.00");
+    await screen.findByTestId("offsite");
+    expect(screen.getByTestId("offsite").textContent).toContain("32.45");
+    expect(screen.getByTestId("sem").textContent).toBe("缺数据");
+    expect(screen.getByTestId("offsite").textContent).toContain("部分缺数");
   });
 
   it("缺少查看权限时不请求财务数据", async () => {
@@ -163,7 +252,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const filter = { bill_month: previousMonth() };
-    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, page: 1, page_size: 100 }], answer("/summary").data);
+    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, platform_view: true, income_view: true, split_fees: true, hide_zero: true }, undefined], answer("/summary").data);
     client.setQueryData([...SP_ROOT_KEY, "reconcile", filter], answer("/reconcile").data.items);
     let deny!: (error: BackendRequestError) => void;
     const pending = new Promise<never>((_, reject) => { deny = reject; });
@@ -187,10 +276,9 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
-    fireEvent.click(await screen.findByRole("button", { name: /帮助/ }));
-    expect(await screen.findByText("按账期查看")).toBeTruthy();
-    expect(screen.getByText(/去订单审核把成本补上/)).toBeTruthy();
-    expect(screen.getByText(/退货中心弃置费/)).toBeTruthy();
+    const help = await screen.findByRole("link", { name: /帮助/ });
+    expect(help.getAttribute("target")).toBe("_blank");
+    expect(help.getAttribute("href")).toBe("/help/settlement-profit.html");
   });
 
   it("重算的店铺选项来自店铺接口：本月没算过的店也能选，没有账单期提示不用算", async () => {

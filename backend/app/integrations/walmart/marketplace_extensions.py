@@ -1366,9 +1366,12 @@ def _operations() -> tuple[Operation, ...]:
             "GET",
             "/v3/report/reconreport/reconFile",
             "recon",
-            "getreconreport-1",
+            "getreconreportv1-1",
             100,
-            fields=(Field("reportDate", "query", required=True),),
+            fields=(
+                Field("reportDate", "query", required=True),
+                Field("reportVersion", "query", enum=("v1",)),
+            ),
             download=True,
         ),
         _route(

@@ -1,4 +1,4 @@
-"""Create-only WooCommerce transport for the eight-site publisher.
+"""Create-only WooCommerce transport for the per-site publisher.
 
 All requests remain HTTPS pinned to validated public IPs. Only reads retry;
 an uncertain POST must be reconciled, never automatically repeated.
@@ -24,8 +24,8 @@ from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .auto_publish_policy import (
     LEGACY_MARKERS,
-    SITE_BRANDS,
     RemoteProduct,
+    authorized_sites,
     normalize,
     valid_item_id,
 )
@@ -80,7 +80,7 @@ def rejection_code(status, value):
 
 class PublishGateway:
     def __init__(self, host: str, key: str, secret: str, heartbeat=lambda: None, *, retries=3):
-        if host not in SITE_BRANDS:
+        if host not in authorized_sites():
             fail("WOO_PUBLISH_HOST_NOT_ALLOWED")
         self.host = host
         try:
@@ -91,6 +91,7 @@ class PublishGateway:
         self._secret = secret
         self._authorization = base64.b64encode(f"{key}:{secret}".encode()).decode()
         self.heartbeat = heartbeat
+        self.before_write = lambda: None
         self.retries = max(0, min(20, int(retries)))
 
     def _request(self, method, path, address, body=None):
@@ -153,12 +154,16 @@ class PublishGateway:
                 sleep(min(2**attempt, 30))
         fail(last_code)
 
-    def post_once(self, path, body):
+    def post_once(self, path, body, *, before_send=None):
         # No update/delete endpoints, no cross-host credential use.
         if path not in (BASE, BASE + "/brands", BASE + "/categories"):
             fail("WOO_PUBLISH_WRITE_SCOPE")
+        address = self.addresses[0]
         self.heartbeat()
-        return self._request("POST", path, self.addresses[0], body)[0]
+        self.before_write()
+        if before_send is not None:
+            before_send()
+        return self._request("POST", path, address, body)[0]
 
     def pages(self, path, params):
         seen = {}
@@ -263,7 +268,7 @@ class PublishGateway:
 
     def _term(self, kind):
         path = BASE + "/" + kind
-        name = SITE_BRANDS[self.host]
+        name = authorized_sites()[self.host]
 
         def find():
             rows = self.pages(path, {"hide_empty": "false", "_fields": "id,name,parent"})
@@ -280,11 +285,23 @@ class PublishGateway:
         existing = find()
         if existing is not None:
             return existing
+        sending = False
+
+        def mark_sending():
+            nonlocal sending
+            sending = True
+
         try:
-            self.post_once(path, {"name": name, **({"parent": 0} if kind == "categories" else {})})
+            self.post_once(
+                path,
+                {"name": name, **({"parent": 0} if kind == "categories" else {})},
+                before_send=mark_sending,
+            )
         except (PublishLeaseError, SoftTimeLimitExceeded):
             raise
         except Exception:
+            if not sending:
+                raise
             # Term creation may have succeeded despite a transport failure.
             # Never repeat the POST in this attempt; require readback.
             pass
@@ -297,8 +314,8 @@ class PublishGateway:
         self.currency()
         return self._term("brands"), self._term("categories")
 
-    def create_once(self, payload):
-        return self.post_once(BASE, payload)
+    def create_once(self, payload, *, before_send=None):
+        return self.post_once(BASE, payload, before_send=before_send)
 
     def product(self, product_id: int):
         if type(product_id) is not int or product_id <= 0:

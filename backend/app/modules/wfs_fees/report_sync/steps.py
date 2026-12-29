@@ -50,7 +50,12 @@ from app.modules.wfs_fees.report_models import (
 )
 from app.modules.wfs_fees.report_sync import pii, receipt, store_route
 from app.modules.wfs_fees.report_sync import walmart as wm
-from app.modules.wfs_fees.report_sync.planner import SETTLEMENT, STORAGE, submission_ready_at
+from app.modules.wfs_fees.report_sync.planner import (
+    SELLER_NOT_ENROLLED,
+    SETTLEMENT,
+    STORAGE,
+    submission_ready_at,
+)
 
 logger = logging.getLogger("app.wfs_fees.report_sync")
 
@@ -510,6 +515,89 @@ def _last_post(session: Session, job: WalmartWfsReportJob) -> datetime | None:
     )
 
 
+def _complete_settlement_list(
+    session: Session, ctx: StepContext, job: WalmartWfsReportJob, data: dict[str, Any]
+) -> list[Mapping[str, Any]] | None:
+    """The gateway supports submission dates, but not Walmart's nextCursor."""
+    first = data["requests"]
+    total = data.get("totalCount")
+    if (
+        job.report_type != SETTLEMENT
+        or not data.get("nextCursor")
+        or not first
+        or not str(total).isascii()
+        or not str(total).isdigit()
+        or len(str(total)) > 3
+        or not len(first) < int(total) <= 100
+    ):
+        return None
+    expected = int(total)
+    if any(
+        k in meta and str(meta[k]) != str(expected)
+        for meta in (data, data.get("meta"), data.get("pagination"))
+        if isinstance(meta, Mapping)
+        for k in ("totalCount", "totalRecords")
+    ) or any(r.get("reportType", SETTLEMENT) != SETTLEMENT for r in first):
+        return None
+    seen = {r["requestId"]: r for r in first}
+    times = [_parse_time(r.get("requestSubmissionDate")) for r in first]
+    if len(seen) != len(first) or None in times:
+        return None
+    # Include the oldest second again: multiple receipts may share a timestamp.
+    end = min(t for t in times if t is not None).astimezone(UTC).replace(microsecond=0)
+    floor = ctx.now().astimezone(UTC) - timedelta(days=REUSE_DAYS)
+    for _ in range(10):
+        if end <= floor:
+            break
+        start = max(floor, end - timedelta(days=7))
+        params = {
+            "reportType": SETTLEMENT,
+            "requestSubmissionStartDate": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "requestSubmissionEndDate": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        page = _data(_call(session, ctx, job, "report_requests_list", params=params))
+        rows = page.get("requests")
+        if not isinstance(rows, list) or str(page.get("totalCount")) != str(len(rows)):
+            return None
+        if any(
+            meta.get("nextCursor")
+            or meta.get("nextPageToken")
+            or meta.get("hasMore")
+            or any(
+                k in meta and str(meta[k]) != str(len(rows)) for k in ("totalCount", "totalRecords")
+            )
+            for meta in (page, page.get("meta"), page.get("pagination"))
+            if isinstance(meta, Mapping)
+        ):
+            return None
+        page_ids: set[str] = set()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                return None
+            key = row.get("requestId")
+            submitted = _parse_time(row.get("requestSubmissionDate"))
+            if (
+                not isinstance(key, str)
+                or not wm.REQUEST_ID_RE.fullmatch(key)
+                or row.get("storeCode", job.store_code) != job.store_code
+                or str(row.get("storeId", job.store_id)) != job.store_id
+                or row.get("reportType", SETTLEMENT) != SETTLEMENT
+                or submitted is None
+                or not start.replace(microsecond=0) <= submitted <= end
+                or key in page_ids
+                or (key in seen and seen[key] != row)
+            ):
+                return None
+            page_ids.add(key)
+            seen[key] = row
+        if len(seen) == expected:
+            return list(seen.values())
+        if len(seen) > expected:
+            return None
+        end = start
+    return None
+
+
 def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     # 1. 先列已有请求：同范围就复用，不下新单（也兜住「下单发出、请求号没存上就被杀」）
     now = ctx.now()
@@ -549,6 +637,10 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
                 for k in ("totalCount", "totalRecords")
             )
         ):
+            completed = _complete_settlement_list(session, ctx, job, data)
+            if completed is not None:
+                requests = completed
+                break
             _finish(job, "failed", now, "WFS_REPORT_LIST_INCOMPLETE")
             return "failed"
     # Keep the ledger reference through deferrals. Dropping it before the
@@ -859,7 +951,11 @@ REVIEW_MAX_PAGES: Final = 20
 def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
     from app.modules.wfs_fees.report_sync.review_accelerator import collect, write_snapshots
 
+    requests_made = 0
+
     def page(status: str, scroll_id: str) -> Any:
+        nonlocal requests_made
+        requests_made += 1
         return _call(
             session,
             ctx,
@@ -871,6 +967,12 @@ def _review(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
 
     try:
         items = collect(page, ctx.review_statuses, max_pages=REVIEW_MAX_PAGES)
+    except wm.SellerNotEnrolled:
+        # 后续状态也会重置游标为 *，不得把部分成功的响应当作整店未开通。
+        if requests_made != 1:
+            raise
+        _finish(job, "empty", ctx.now(), SELLER_NOT_ENROLLED)
+        return "empty"
     except wm.RateLimited:
         job.next_action_at = ctx.now() + RATE_WAIT
         return "rate_limited"

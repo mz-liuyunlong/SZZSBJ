@@ -62,7 +62,10 @@ from app.modules.review_accelerator.router import router as review_accelerator_r
 from app.modules.sem_ads.router import router as sem_ads_router
 from app.modules.settlement_profit.order_review.router import router as order_review_router
 from app.modules.settlement_profit.store_month.router import router as settlement_profit_router
+from app.modules.shopify.pricing import router as shopify_products_router
+from app.modules.shopify.router import router as shopify_router
 from app.modules.sku_detail.router import router as sku_detail_router
+from app.modules.walmart_bills.bills_router import router as settlement_bills_router
 from app.modules.walmart_bills.payout_router import router as payout_recon_router
 from app.modules.walmart_bills.router import router as walmart_bills_router
 from app.modules.walmart_monitor.router import router as walmart_monitor_router
@@ -108,6 +111,8 @@ def create_app() -> FastAPI:
     application.include_router(studio_router)
     application.include_router(business_connectors_router)
     application.include_router(woocommerce_config_router)
+    application.include_router(shopify_router)
+    application.include_router(shopify_products_router)
     application.include_router(woocommerce_products_router)
     application.include_router(decodo_settings_router)
     application.include_router(decodo_research_router)
@@ -130,6 +135,7 @@ def create_app() -> FastAPI:
     application.include_router(order_review_router)
     application.include_router(settlement_profit_router)
     application.include_router(payout_recon_router)
+    application.include_router(settlement_bills_router)
     application.include_router(wfs_fees_router)
     application.include_router(sem_ads_router)
     from app.modules.ads_billing.router import router as ads_billing_router

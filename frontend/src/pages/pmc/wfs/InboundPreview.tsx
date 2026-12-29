@@ -1,7 +1,7 @@
 import { Alert, Button, Card, Col, Modal, Row, Select, Space, Spin, Table, Tag, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
-import { allocationPreview, type AllocationInput } from "./creationApi";
+import type { AllocationPreview, AllocationInput } from "./creationApi";
 import { pendingPrefix } from "./pendingCreationApi";
 import type { Candidate } from "./ShippingAddressSelect";
 
@@ -10,7 +10,7 @@ type Item = { sku: string; gtin: string; units: number; fee: Charge | null };
 type Destination = { node: string; fc: string; address: string; items: Item[]; fee: Charge | null };
 type Plan = { status: "available" | "unavailable"; destinations: Destination[]; total_fee: Charge | null };
 type Result = { ticket_number: number; units: number; ordinary: Plan; its: Plan };
-type Props = { allocation: AllocationInput; disabled: boolean; account: string; selected?: Candidate;
+type Props = { allocation: AllocationInput; preview?: AllocationPreview; disabled: boolean; account: string; selected?: Candidate;
   deliveryDate?: string; storeName: string };
 
 function money(fee: Charge | null) {
@@ -46,12 +46,13 @@ function failure(error: unknown) {
     if (error.code === "WFS_PREVIEW_ITEM_LIMIT") return "单票最多预览 20 个商品，请先分票。";
     if (error.status === 422) return "请核对商品、每箱件数、地址及预计到仓日期。";
     if (error.status === 429) return "预览请求过于频繁，请稍后重试。";
+    if (error.code === "WFS_PREVIEW_RECEIPT_ONLY") return "网关只返回了回执，未收到分仓方案。请联系管理员核对店铺的 Walmart 云函数版本。本次预览未建单。";
     if (error.status === 502) return "Walmart 预览结果不完整或与本票不符，请稍后重试。";
   }
   return "暂时无法获取 Walmart 分仓预览，请稍后再试。";
 }
 
-export default function InboundPreview({ allocation, account, disabled, selected, deliveryDate, storeName }: Props) {
+export default function InboundPreview({ allocation, preview, account, disabled, selected, deliveryDate, storeName }: Props) {
   const [open, setOpen] = useState(false);
   const [ticket, setTicket] = useState(1);
   const [result, setResult] = useState<Result>();
@@ -62,23 +63,21 @@ export default function InboundPreview({ allocation, account, disabled, selected
   const many = allocation.shipment_count > 1;
 
   async function request() {
-    if (disabled || !deliveryDate || !selected || active.current) return;
+    if (disabled || !preview || !deliveryDate || !selected || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setLoading(true);
     setError("");
     setResult(undefined);
     try {
-      const local = (await allocationPreview(allocation)).data;
-      if (controller.signal.aborted) return;
-      const body = { ...allocation, preview_hash: local.preview_hash, ticket_number: ticket,
+      const body = { ...allocation, preview_hash: preview.preview_hash, ticket_number: ticket,
         source_account_ref: account, address_id: selected.address_id, return_address: selected.address,
         expected_delivery_at: new Date(deliveryDate + "T00:00:00+08:00").toISOString(),
         idempotency_key: crypto.randomUUID() };
       const { data } = await backendRequest<Result>(pendingPrefix + "/inbound-preview", {
         method: "POST", body: JSON.stringify(body), signal: controller.signal,
       });
-      if (data.ticket_number !== ticket || data.units !== local.tickets[ticket - 1]?.units) throw new Error("票号或件数不符");
+      if (data.ticket_number !== ticket || data.units !== preview.tickets[ticket - 1]?.units) throw new Error("票号或件数不符");
       if (!controller.signal.aborted) setResult(data);
     } catch (e) {
       if (!controller.signal.aborted) setError(failure(e));

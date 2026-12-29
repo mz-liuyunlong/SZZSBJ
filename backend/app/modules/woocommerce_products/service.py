@@ -146,6 +146,32 @@ def _woo_reason_candidates(session, rows, linked, listing_accounts=None):
 # from RAW; no provider payload is returned, and no live calls are made.
 def _linked_listing_statement(ids, wm, identity):
     from app.modules.data_pages.models import ListingManagementCurrentMart
+
+    mart = ListingManagementCurrentMart.__table__
+    mart_identity = sa.and_(
+        links.c.source_account_ref == mart.c.source_account_ref,
+        links.c.source_store_id == mart.c.store_id,
+        links.c.source_item_id == mart.c.item_id,
+    )
+    return (
+        listing_projection(
+            links.join(wm, identity),
+            mart_identity,
+            links.c.woo_store_id,
+            links.c.woo_product_id,
+            links.c.source_account_ref,
+            links.c.source_store_id,
+            links.c.source_item_id,
+            wm.c.store_name,
+        )
+        .where(sa.tuple_(links.c.woo_store_id, links.c.woo_product_id).in_(ids))
+        .order_by(links.c.source_account_ref, links.c.source_store_id, links.c.source_item_id)
+    )
+
+
+def listing_projection(base, mart_identity, *columns):
+    """Use one current Listing and monitor price policy for both storefronts."""
+    from app.modules.data_pages.models import ListingManagementCurrentMart
     from app.modules.walmart_monitor.models import (
         RawWalmartMonitorEvent,
         WalmartMonitorListingCurrent,
@@ -154,11 +180,6 @@ def _linked_listing_statement(ids, wm, identity):
     mart = ListingManagementCurrentMart.__table__
     monitor = WalmartMonitorListingCurrent.__table__
     raw = RawWalmartMonitorEvent.__table__
-    mart_identity = sa.and_(
-        links.c.source_account_ref == mart.c.source_account_ref,
-        links.c.source_store_id == mart.c.store_id,
-        links.c.source_item_id == mart.c.item_id,
-    )
     monitor_identity = sa.and_(
         mart.c.source_account_ref == monitor.c.source_account_ref,
         mart.c.store_id == monitor.c.store_id,
@@ -167,41 +188,30 @@ def _linked_listing_statement(ids, wm, identity):
     raw_strike_flag = sa.func.jsonb_extract_path_text(
         raw.c.payload_json["final_observation"]["parsed_result"], "hasStrikethrough"
     )
-    return (
-        sa.select(
-            links.c.woo_store_id,
-            links.c.woo_product_id,
-            links.c.source_account_ref,
-            links.c.source_store_id,
-            links.c.source_item_id,
-            wm.c.store_name,
-            mart.c.msku.label("listing_msku"),
-            sa.func.coalesce(monitor.c.brand, mart.c.brand).label("listing_brand"),
-            sa.func.coalesce(monitor.c.sale_price_amount, mart.c.sale_price_amount).label(
-                "listing_sale_price"
+    return sa.select(
+        *columns,
+        mart.c.msku.label("listing_msku"),
+        sa.func.coalesce(monitor.c.brand, mart.c.brand).label("listing_brand"),
+        sa.func.coalesce(monitor.c.sale_price_amount, mart.c.sale_price_amount).label(
+            "listing_sale_price"
+        ),
+        sa.func.coalesce(monitor.c.sale_price_currency_code, mart.c.sale_price_currency_code).label(
+            "listing_sale_currency"
+        ),
+        sa.case(
+            (raw_strike_flag == "false", None),
+            else_=sa.func.coalesce(monitor.c.strike_price_amount, mart.c.strike_price_amount),
+        ).label("listing_strike_price"),
+        sa.case(
+            (raw_strike_flag == "false", None),
+            else_=sa.func.coalesce(
+                monitor.c.strike_price_currency_code, mart.c.strike_price_currency_code
             ),
-            sa.func.coalesce(
-                monitor.c.sale_price_currency_code, mart.c.sale_price_currency_code
-            ).label("listing_sale_currency"),
-            sa.case(
-                (raw_strike_flag == "false", None),
-                else_=sa.func.coalesce(monitor.c.strike_price_amount, mart.c.strike_price_amount),
-            ).label("listing_strike_price"),
-            sa.case(
-                (raw_strike_flag == "false", None),
-                else_=sa.func.coalesce(
-                    monitor.c.strike_price_currency_code, mart.c.strike_price_currency_code
-                ),
-            ).label("listing_strike_currency"),
-        )
-        .select_from(
-            links.join(wm, identity)
-            .outerjoin(mart, mart_identity)
-            .outerjoin(monitor, monitor_identity)
-            .outerjoin(raw, raw.c.id == monitor.c.source_raw_event_id)
-        )
-        .where(sa.tuple_(links.c.woo_store_id, links.c.woo_product_id).in_(ids))
-        .order_by(links.c.source_account_ref, links.c.source_store_id, links.c.source_item_id)
+        ).label("listing_strike_currency"),
+    ).select_from(
+        base.outerjoin(mart, mart_identity)
+        .outerjoin(monitor, monitor_identity)
+        .outerjoin(raw, raw.c.id == monitor.c.source_raw_event_id)
     )
 
 

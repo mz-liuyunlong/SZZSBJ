@@ -153,6 +153,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
             _page("finance", "settlement_profit", "结算利润", 25),
             _page("finance", "walmart_settlement", "沃尔玛返还明细", 30),
             _page("finance", "settlement_reconciliation", "回款对账", 40),
+            _page("finance", "settlement_bills", "结算账单", 42),
             _page("finance", "wfs_fees", "WFS 费用明细", 45),
             _page("finance", "ad_cost", "广告费用", 50),
             _page("finance", "ad_bill", "广告账单", 60),
@@ -259,6 +260,7 @@ MODULES: tuple[ModuleDefinition, ...] = (
 )
 
 ACTIONS: tuple[ActionDefinition, ...] = (
+    ActionDefinition("finance_settlement_bills", "download", "下载结算原件", 10, "high"),
     ActionDefinition("ai_center_keyword_launch", "manage", "维护关键词来源与分析", 10),
     ActionDefinition("ai_center_keyword_rules", "submit", "提交关键词规则裁决", 10, "high"),
     ActionDefinition("ai_center_keyword_rules", "review", "复核关键词规则裁决", 20, "high"),
@@ -414,6 +416,9 @@ ACTIONS: tuple[ActionDefinition, ...] = (
 )
 
 FIELDS: tuple[FieldDefinition, ...] = (
+    FieldDefinition(
+        "finance_settlement_bills", "original", "结算原件中的订单与收货信息", 10, "high"
+    ),
     FieldDefinition("products_product_management", "purchase_cost", "采购成本", 10, "high"),
     FieldDefinition("products_product_management", "logistics_cost", "物流费用", 20, "high"),
     FieldDefinition("sales_order_profit", "gross_profit", "毛利润", 10, "high"),

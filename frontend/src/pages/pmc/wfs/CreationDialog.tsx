@@ -3,7 +3,7 @@ import { Alert, Button, Col, Radio, Row, Form, Input, InputNumber, Modal, Space,
 import { useEffect, useRef, useState } from "react";
 import {
   allocationPreview, createShipments, creationError, getCreationDefaults,
-  type AllocationInput, type AllocationPreview, type BoxRange, type CreationInput, type CreationOperation,
+  type AllocationInput, type BoxRange, type CreationInput, type CreationOperation,
 } from "./creationApi";
 import InboundPreview from "./InboundPreview";
 import SelectedProducts from "./SelectedProducts";
@@ -53,7 +53,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
   const [form] = Form.useForm<Values>();
   const [boxes, setBoxes] = useState(initialBoxes);
   const [counts, setCounts] = useState([initialBoxes]);
-  const [preview, setPreview] = useState<AllocationPreview>();
+  const its = Form.useWatch("its", form);
   const deliveryDate = Form.useWatch("delivery_date", form);
   const [choice, setChoice] = useState<Candidate>();
   const account = row.order.source_account_ref;
@@ -102,7 +102,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
   const capabilityAlert = capabilityReason && !(!canSubmit && capabilityReason === previewOnlyText)
     ? capabilityReason
     : undefined;
-  const verificationOnly = defaults.data?.meta?.creation_reason === "WFS_WRITE_PAUSED";
   const createEnabled = defaultsReady && createCap?.enabled === true;
   useEffect(() => {
     if (rowsIdentityRef.current === rowsSignature) return;
@@ -111,7 +110,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     key.current = undefined;
     setBoxes(initialBoxes);
     setCounts([initialBoxes]);
-    setPreview(undefined);
     setError(undefined);
     setBusy(false);
     setChoice(undefined);
@@ -140,6 +138,24 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     additional_selections: rows.slice(1).map(selection),
     shipping_boxes: boxes, shipment_count: counts.length, shipment_boxes: counts,
   });
+  const allocation = input();
+  // Each selection/version owns its result. Switching keys cancels the timer or in-flight request.
+  const check = useQuery({
+    queryKey: ["wfs-allocation-check", scope, account, store, allocation, selected?.address_id, deliveryDate, its],
+    enabled: valid, retry: false, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(resolve, 250);
+        signal.addEventListener("abort", () => { window.clearTimeout(timer); reject(signal.reason); }, { once: true });
+      });
+      const { data } = await allocationPreview(allocation, signal);
+      if (!data.preview_hash || data.tickets.length !== allocation.shipment_count) {
+        throw new Error("分箱结果不完整");
+      }
+      return data;
+    },
+  });
+  const preview = valid && check.isSuccess && !check.isFetching ? check.data : undefined;
   const perform = async (kind: "preview" | "create", action: () => Promise<void>) => {
     setBusy(true); setError(undefined);
     try { await action(); } catch (e) { if (!(e && typeof e === "object" && "errorFields" in e)) setError(creationError(e, kind)); }
@@ -165,24 +181,26 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
       footer: { flexShrink: 0 },
     }}
     title={<Space wrap style={{ display: "flex", lineHeight: 1.4, overflowWrap: "anywhere" }}><span>{rows.length === 1 ? "创建 WFS 货件 · " + row.order.pk : "创建 WFS 货件"}</span>
-      <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Typography.Text type="secondary">测试创建仅在本地模拟，确认创建会提交 Walmart。</Typography.Text><Space wrap>
+      <Typography.Text type="secondary">{row.order.store_name ?? row.order.store_id} · {rows.length} 张系统打包单</Typography.Text></Space>} onCancel={onCancel} closable={!busy} maskClosable={!busy} footer={<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}><Space wrap><Typography.Text role="status" type={preview ? "success" : "secondary"}>
+      {!valid ? "请检查分配箱数" : check.isError ? "分箱核对失败，请重新核对" : preview ? "分箱已核对" : "正在核对分箱…"}
+    </Typography.Text><Typography.Text type="secondary">模拟分箱不建单，确认创建会提交 Walmart。</Typography.Text></Space><Space wrap>
     <Button disabled={busy} onClick={onCancel}>取消</Button>
-    <Button disabled={busy || !valid || !selected} onClick={() => void perform("preview", async () => {
+    <Button disabled={busy || !preview || !selected} onClick={() => void perform("preview", async () => {
       await form.validateFields();
-      const result = (await allocationPreview(input())).data;
-      modal.info({ title: "测试创建 · 仅本地模拟", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
-        <p>仅核对分箱，未占箱，未推送到店铺。</p></> });
-    })}>测试创建</Button>
-      <Button disabled={!valid || busy} onClick={() => void perform("preview", async () => { if (selected) setChoice(selected); setPreview((await allocationPreview(input())).data); })}>核对分箱</Button>
+      const result = preview!;
+      modal.info({ title: "模拟分箱结果", okText: "知道了", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
+        <p>本次模拟未占箱、未提交 Walmart，不会出现在「已创建货件」。正式建单请点击「确认创建」。</p></> });
+    })}>模拟分箱</Button>
+    {valid && check.isError && <Button disabled={busy} onClick={() => void check.refetch()}>重新核对</Button>}
     <InboundPreview key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}
-      disabled={verificationOnly || busy || !valid || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
-      allocation={input()} account={account} selected={selected} deliveryDate={deliveryDate}
+      disabled={busy || !preview || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
+      allocation={allocation} preview={preview} account={account} selected={selected} deliveryDate={deliveryDate}
       storeName={row.order.store_name ?? store} />
-    <Button aria-label="确认创建" type="primary" disabled={busy || !choice || rows.some((r) => r.business_test) || !valid || !preview || !selected || !createEnabled || !canSubmit || (!canBatch && preview.tickets.length > 1)} loading={busy}
+    <Button aria-label="确认创建" type="primary" disabled={busy || !deliveryDate || rows.some((r) => r.business_test) || !valid || !preview || !selected || !createEnabled || !canSubmit || (!canBatch && preview.tickets.length > 1)} loading={busy}
       onClick={() => void perform("create", async () => onCreated((await createShipments(await body())).data))}>确认创建</Button>
   </Space></div>}>
     {context}
-    <Form form={form} layout="vertical" initialValues={{ its: false }} disabled={busy} onValuesChange={() => { key.current = undefined; setPreview(undefined); }}>
+    <Form form={form} layout="vertical" initialValues={{ its: false }} disabled={busy} onValuesChange={() => { key.current = undefined; }}>
       <Row gutter={20}>
         <Col xs={24} md={14}><Form.Item label="货件类型" name="its" required><Radio.Group>
           <Radio value={false}>普通货件（由 Walmart 分仓）</Radio><Radio value={true}>ITS（中转仓，含转运费）</Radio>
@@ -191,27 +209,27 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
         <Col xs={24} md={14}><Form.Item label="发货地址" required>
           <ShippingAddressSelect account={account} store={store} allowAdd={!!store && canSubmit} data={addresses.data} failed={addresses.isError}
             loading={addresses.isFetching} selected={selected} reload={() => void addresses.refetch()}
-            onSelect={(c) => { setChoice(c); setPreview(undefined); key.current = undefined; }} />
+            onSelect={(c) => { setChoice(c); key.current = undefined; }} />
         </Form.Item></Col>
         <Col xs={24} md={10}><Form.Item name="delivery_date" label="预计到仓日期" rules={[{ required: true }]}><Input type="date" /></Form.Item></Col>
       </Row>
     </Form>
     {rows.some((r) => r.business_test) && <Alert type="info" message="测试单仅可模拟，不推送到店铺。" />}
     {capabilityAlert && <Alert type={defaultsFetching ? "info" : "warning"} showIcon message={capabilityAlert} />}
-    {verificationOnly && <Alert type="info" message="验证期间可核对分箱，真实分仓预览和提交 Walmart 暂未开放。" />}
     {!canSubmit && <Alert type="info" showIcon message={previewOnlyText} />}
     {createEnabled && canSubmit && !canBatch && <Alert type="info" showIcon message="创建多票货件需要批量权限" />}
     {defaultsReady && defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。`} />}
+    {valid && check.isError && <Alert type="error" showIcon message={creationError(check.error, "preview")} />}
     {(error || defaults.error) && <Alert type="error" showIcon message={error ?? creationError(defaults.error, "defaults")} />}
     {selectedTotal > 9999 && split && <Alert type="warning" message="本次超过 9999 箱，请返回列表减少所选箱数。" />}
     <SelectedProducts rows={rows} boxes={boxes} />
     <Space wrap style={{ marginBlock: 16 }}>
-      <label>本次发货箱数 <InputNumber aria-label="本次发货箱数" min={1} max={Math.min(availableBoxes, 9999)} precision={0} value={boxes} disabled={busy || split} onChange={(v) => { setBoxes(v ?? 0); if (counts.length === 1) setCounts([v ?? 0]); setPreview(undefined); }} /></label>
-      <label>计划货件数量 <InputNumber aria-label="计划货件数量" min={1} max={Math.max(boxes, 1)} precision={0} value={counts.length} disabled={busy} onChange={(v) => { if (v && Number.isInteger(v) && v <= boxes) { setCounts(Array.from({ length: v }, (_, i) => Math.floor(boxes / v) + (i < boxes % v ? 1 : 0))); setPreview(undefined); } }} /></label>
+      <label>本次发货箱数 <InputNumber aria-label="本次发货箱数" min={1} max={Math.min(availableBoxes, 9999)} precision={0} value={boxes} disabled={busy || split} onChange={(v) => { setBoxes(v ?? 0); if (counts.length === 1) setCounts([v ?? 0]); }} /></label>
+      <label>计划货件数量 <InputNumber aria-label="计划货件数量" min={1} max={Math.max(boxes, 1)} precision={0} value={counts.length} disabled={busy} onChange={(v) => { if (v && Number.isInteger(v) && v <= boxes) { setCounts(Array.from({ length: v }, (_, i) => Math.floor(boxes / v) + (i < boxes % v ? 1 : 0))); } }} /></label>
     </Space>
     {(counts.length > 1 || preview) && <Table size="small" pagination={false} rowKey="number" scroll={{ x: "max-content" }} dataSource={counts.map((n, i) => ({ number: i + 1, boxes: n }))} columns={[
       { title: "计划货件", dataIndex: "number" },
-      { title: "箱数", render: (_, r) => <InputNumber aria-label={`货件${r.number}箱数`} min={1} precision={0} value={r.boxes} disabled={busy} onChange={(v) => { setCounts((old) => old.map((n, i) => i === r.number - 1 ? v ?? 0 : n)); setPreview(undefined); }} /> },
+      { title: "箱数", render: (_, r) => counts.length === 1 ? r.boxes : <InputNumber aria-label={`货件${r.number}箱数`} min={1} precision={0} value={r.boxes} disabled={busy} onChange={(v) => { setCounts((old) => old.map((n, i) => i === r.number - 1 ? v ?? 0 : n)); }} /> },
       { title: "商品件数", render: (_, r) => preview?.tickets[r.number - 1]?.units ?? "待核对" },
       { title: "实际箱子及箱规", render: (_, r) => preview?.tickets[r.number - 1]?.ranges.map((x) => <div key={`${x.line_id}-${x.start}`}>{x.pk} · {x.sku} · 第{x.line_no}行第{x.start}–{x.end}箱：{x.boxes}箱 × {x.units_per_box}件；{formatBoxDimensions(x)} / {formatBoxWeight(x)}</div>) ?? "待核对" },
     ]} />}

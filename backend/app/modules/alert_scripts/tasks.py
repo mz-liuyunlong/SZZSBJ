@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from celery import Task
@@ -17,7 +18,7 @@ from app.celery_app import celery_app
 from app.db.session import get_session_factory
 from app.modules.iam.feishu_service import FeishuDeliveryError, FeishuService
 
-from . import recipients, service
+from . import performance_broadcast, recipients, service
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,23 @@ def _deliver(
             targets = audience
         for target in audience:
             messages.append(service.AlertMessage(code, target, f"{code}:broadcast", body))
+    # W-05 SALE-01/02/03 extra configured groups/people (same candidate set,
+    # one group-style digest per extra target; owner DMs are unchanged).
+    extra_targets = recipients.extra_targets_for_rule(evaluation.rule_code)
+    if extra_targets and evaluation.extra_body:
+        already = {message.target for message in messages}
+        for target in dict.fromkeys(extra_targets):
+            if target in already:
+                continue
+            messages.append(
+                service.AlertMessage(
+                    evaluation.rule_code,
+                    target,
+                    f"{evaluation.rule_code}:extra",
+                    evaluation.extra_body,
+                )
+            )
+    summary["extra_targets"] = len(extra_targets)
     # PROD-09 includes unmatched rows in the group text, unlike owner DMs.
     summary["missing_owners"] = (
         0
@@ -147,7 +165,12 @@ def _deliver(
             summary["failed"] += 1
             continue
         try:
-            sender.send_notice_text(chat_id=target, message=body, delivery_id=delivery_id)
+            if code == "PROD-09":
+                sender.send_group_interactive_card(
+                    chat_id=target, card=_prod09_card(body), delivery_id=delivery_id
+                )
+            else:
+                sender.send_notice_text(chat_id=target, message=body, delivery_id=delivery_id)
         except (FeishuDeliveryError, TimeoutError):
             summary["failed"] += 1
             logger.warning("alert_script_delivery_failed rule=%s", code)
@@ -175,9 +198,56 @@ def _deliver(
         _mark(session, "ARR-05", complete, evaluation.data_date)
 
 
-def _run(rule_code: str, evaluator: RunFn, task: Task, retry_day: str | None = None) -> dict:
+def _prod09_card(body: str) -> dict[str, Any]:
+    """W-06: display-only interactive card for PROD-09 (no buttons/callback)."""
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {
+            "template": "orange",
+            "title": {"tag": "plain_text", "content": "【下架待归档清理提醒】"},
+        },
+        "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}}],
+    }
+
+
+def notify_listing_snapshot_committed(session: Session) -> bool:
+    """W-04: queue ARR-03 for the latest committed listing snapshot date.
+
+    Called only after the sync transaction committed.  The ARR-03 claim key is
+    the snapshot date (not the caller's calendar date), so a second sync on the
+    same day can still evaluate a newer snapshot, while the same snapshot is
+    never evaluated twice.
+    """
+    try:
+        snapshot_date = session.scalar(
+            text("SELECT max(snapshot_date_la) FROM fact_walmart_listing_inventory_daily")
+        )
+        if snapshot_date is None:
+            return False
+        wfs_arrival.delay(snapshot_date=snapshot_date.isoformat())
+        return True
+    except Exception:
+        logger.warning("alert_script_arr03_trigger_failed", exc_info=True)
+        return False
+
+
+def _run(
+    rule_code: str,
+    evaluator: RunFn,
+    task: Task,
+    retry_day: str | None = None,
+    *,
+    claim_date: str | None = None,
+) -> dict:
     now = datetime.now(UTC)
-    run_date = now.astimezone(service.SHANGHAI).date().isoformat()
+    run_date = claim_date or now.astimezone(service.SHANGHAI).date().isoformat()
+    if rule_code == "ARR-03" and claim_date is None:
+        with get_session_factory()() as snapshot_session:
+            latest = snapshot_session.scalar(
+                text("SELECT max(snapshot_date_la) FROM fact_walmart_listing_inventory_daily")
+            )
+        if latest is not None:
+            run_date = latest.isoformat()
     if retry_day and retry_day != run_date:
         return {"status": "expired", "rule_code": rule_code, "run_date": retry_day}
     with get_session_factory()() as session:
@@ -193,6 +263,7 @@ def _run(rule_code: str, evaluator: RunFn, task: Task, retry_day: str | None = N
             dry_run=0,
             deduplicated=0,
             broadcast_unconfigured=[],
+            extra_targets=0,
             attempt=previous.get("attempt", 0) + 1,
         )
         try:
@@ -257,8 +328,10 @@ def sale_low_margin(self: Task, retry_day: str | None = None) -> dict[str, objec
 
 
 @celery_app.task(name="alert_scripts.wfs_arrival", bind=True, ignore_result=True)
-def wfs_arrival(self: Task, retry_day: str | None = None) -> dict[str, object]:
-    return _run("ARR-03", service.evaluate_wfs_arrival, self, retry_day)
+def wfs_arrival(
+    self: Task, retry_day: str | None = None, snapshot_date: str | None = None
+) -> dict[str, object]:
+    return _run("ARR-03", service.evaluate_wfs_arrival, self, retry_day, claim_date=snapshot_date)
 
 
 @celery_app.task(name="alert_scripts.wfs_no_ads", bind=True, ignore_result=True)
@@ -269,3 +342,30 @@ def wfs_no_ads(self: Task, retry_day: str | None = None) -> dict[str, object]:
 @celery_app.task(name="alert_scripts.prod_09", bind=True, ignore_result=True)
 def prod_09(self: Task, retry_day: str | None = None) -> dict[str, object]:
     return _run("PROD-09", service.evaluate_prod_09, self, retry_day)
+
+
+def _evaluate_report_03(session: Session, now: datetime) -> service.Evaluation:
+    return performance_broadcast.evaluate_performance_broadcast(session, "REPORT-03", now)
+
+
+def _evaluate_report_04(session: Session, now: datetime) -> service.Evaluation:
+    return performance_broadcast.evaluate_performance_broadcast(session, "REPORT-04", now)
+
+
+def _evaluate_report_05(session: Session, now: datetime) -> service.Evaluation:
+    return performance_broadcast.evaluate_performance_broadcast(session, "REPORT-05", now)
+
+
+@celery_app.task(name="alert_scripts.report_03", bind=True, ignore_result=True)
+def report_03(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("REPORT-03", _evaluate_report_03, self, retry_day)
+
+
+@celery_app.task(name="alert_scripts.report_04", bind=True, ignore_result=True)
+def report_04(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("REPORT-04", _evaluate_report_04, self, retry_day)
+
+
+@celery_app.task(name="alert_scripts.report_05", bind=True, ignore_result=True)
+def report_05(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("REPORT-05", _evaluate_report_05, self, retry_day)

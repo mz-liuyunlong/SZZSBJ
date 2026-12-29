@@ -742,3 +742,700 @@ def test_reserve_from_period_only_explains_payout_and_preserves_its(session):
     assert Decimal(paid["reserve_delta_usd"]) == -4
     assert Decimal(paid["profit_usd"]) == Decimal("13.50")
     assert rows(session)[0].transfer_fee_usd == -2
+
+
+def test_classification_preserves_totals_filters_before_paging_and_keeps_old_snapshot(session):
+    from app.modules.settlement_profit.store_month.service import reconcile, summary
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    bills = [
+        ("Sale", "Purchase", "Product Price", "0", "A"),
+        ("Sale", "Purchase", "Promo Code", "-2.0001", "B"),
+        ("Sale", "Purchase", "Total Walmart Funded Savings", "2.0001", "B"),
+        ("Sale", "Purchase", "Commission on Product", "-3", "C"),
+        ("Refund", "Return Refund", "Commission on Product", "1", "C"),
+        ("Refund", "Return Refund", "Extra Savings", "-0.50", "C"),
+        ("Sale", "Purchase", "Extra Savings", "0.50", "C"),
+    ]
+    seed_bill(session, P1, P1_DATE, bills)
+    for item in ("A", "B", "C"):
+        seed_line(session, P1, item, item, "0", "-2" if item == "C" else "0", cost="0")
+    session.flush()
+    report = session.get(WalmartBillPeriod, (ACCOUNT, STORE, P1))
+    report.line_count = len(bills)
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kw):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], **kw)
+
+    legacy = read()
+    assert legacy.total == 3
+    assert legacy.items[1].promotion_usd == "0.0000"
+    assert legacy.items[1].platform_subsidy_usd is None
+    for period in (None, legacy.periods[0].value):
+        opts = dict(split_fees=True, hide_zero=True, period=period, page_size=1)
+        first = read(**opts)
+        assert first.total == 2
+        assert first.hidden_zero_rows == first.hidden_gap_rows == 1
+        assert first.unsplit_rows == 0
+        assert first.items[0].item_id == "B"
+        assert first.items[0].platform_subsidy_usd == "2.0001"
+        assert first.items[0].promotion_usd == "-2.0001"
+        assert first.items[0].settlement_profit_usd == "0.0000"
+        other = read(**opts, page=2)
+        assert other.totals == first.totals
+        assert other.totals["platform_subsidy_usd"] == "2.5001"
+        assert other.totals["settlement_profit_usd"] == legacy.totals["settlement_profit_usd"]
+        assert other.items[0].commission_usd == "-3.0000"
+        assert other.items[0].refund_usd == "0.5000"
+        assert other.items[0].platform_subsidy_usd == "0.5000"
+        assert read(**opts, q="A").hidden_zero_rows == 1
+    assert read(split_fees=True).total == 3
+    assert (
+        "fee_parts_v1"
+        not in reconcile(session, bill_month=MONTH, store_ids=[STORE]).items[0].detail
+    )
+    rec = session.scalar(select(SettlementReconcileStorePeriod).filter_by(store_id=STORE))
+    assert "fee_parts_v1" not in rec.detail
+    rec.detail = {k: v for k, v in rec.detail.items() if k != "period_items_v1"}
+    session.flush()
+    old = read(split_fees=True)
+    assert old.unsplit_rows == 3
+    assert old.items[2].commission_usd == "-2.0000"
+    assert old.items[2].platform_subsidy_usd is None
+
+
+def test_split_wfs_parent_children_and_found_inventory_count_once(session, monkeypatch):
+    from app.modules.settlement_profit.store_month.compute import WfsLineIn
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    seed_bill(session, P1, P1_DATE, [("Adjustment", "WFS FoundInventory", "Item Fees", "-8", None)])
+    session.flush()
+    real_loader = calc_module.load_inputs
+
+    def load(*args, **kwargs):
+        data = real_loader(*args, **kwargs)
+        data.settlement_wfs = [
+            WfsLineIn("p", None, P1, "InventoryRemovalOrder", "", None, Decimal("-4")),
+            WfsLineIn("a", "p", P1, "InventoryRemovalOrder", "111", None, Decimal("-3")),
+            WfsLineIn("b", "p", P1, "InventoryRemovalOrder", "222", None, Decimal("-1")),
+            WfsLineIn("f", None, P1, "FoundInventory", "111", None, Decimal("-8")),
+            WfsLineIn("r", None, P1, "ReturnProcessingFee", "111", None, Decimal("-2")),
+            WfsLineIn("l", None, P1, "LostInventory", "111", None, Decimal("8")),
+            WfsLineIn("d", None, P1, "InventoryDisposalOrder", "111", None, Decimal("-1")),
+            WfsLineIn("i", None, P1, "InboundTransportationFee", "111", None, Decimal("-5")),
+            WfsLineIn("c", None, P1, "Charge", "333", None, Decimal("-1")),
+            WfsLineIn("v", None, P1, "Refund", "333", None, Decimal("1")),
+        ]
+        return data
+
+    from app.modules.settlement_profit.store_month import display_sources
+
+    monkeypatch.setattr(calc_module, "load_inputs", load)
+    monkeypatch.setattr(
+        display_sources,
+        "settlement_lines",
+        lambda *_: load(session, store_id=STORE, bill_month=MONTH).settlement_wfs,
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    old = summary(session, bill_month=MONTH, store_ids=[STORE])
+    data = summary(session, bill_month=MONTH, store_ids=[STORE], split_fees=True, hide_zero=True)
+    assert data.total == 3
+    assert data.unsplit_rows == 0
+    a, b, c = data.items
+    assert a.fee_parts["other_wfs_service_usd"] == {
+        "FoundInventory": "-8.0000",
+        "LostInventory": "8.0000",
+    }
+    assert a.disposal_loss_usd == "-4.0000"
+    assert a.return_fee_usd == "-2.0000"
+    assert a.settlement_profit_usd == "-6.0000"
+    assert b.disposal_loss_usd == "-1.0000"
+    assert c.other_wfs_service_usd == "0.0000"
+    assert data.totals["settlement_profit_usd"] == old.totals["settlement_profit_usd"] == "-7.0000"
+
+
+def test_cross_period_reversal_retained_and_missing_sibling_falls_back(session, monkeypatch):
+    from app.modules.settlement_profit.store_month.compute import WfsLineIn
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_month(session)
+    real_loader = calc_module.load_inputs
+
+    def load(*args, **kwargs):
+        data = real_loader(*args, **kwargs)
+        data.settlement_wfs = [
+            WfsLineIn("f1", None, P1, "Charge", "444", None, Decimal("-1.23")),
+            WfsLineIn("f2", None, P2, "Charge", "444", None, Decimal("1.23")),
+        ]
+        return data
+
+    from app.modules.settlement_profit.store_month import display_sources
+
+    monkeypatch.setattr(calc_module, "load_inputs", load)
+    monkeypatch.setattr(
+        display_sources,
+        "settlement_lines",
+        lambda *_: load(session, store_id=STORE, bill_month=MONTH).settlement_wfs,
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read():
+        return summary(
+            session, bill_month=MONTH, store_ids=[STORE], q="444", split_fees=True, hide_zero=True
+        )
+
+    view = read()
+    assert view.total == 1 and view.hidden_zero_rows == 0
+    assert view.items[0].other_wfs_service_usd == "0.0000"
+    assert view.unsplit_rows == 0
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).filter_by(store_id=STORE, period_key=P2)
+    )
+    assert "fee_parts_v1" not in rec.detail
+    rec.detail = {k: v for k, v in rec.detail.items() if k != "period_items_v1"}
+    session.flush()
+    assert read().unsplit_rows == 1
+
+
+def test_tax_parts_keep_offsetting_activity_and_original_profit(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    bills = [
+        ("Sale", "Purchase", "Product tax", "6", "order"),
+        ("Sale", "Purchase", "Product tax withheld", "-6", "order"),
+        ("Refund", "Return Refund", "Product tax", "-1", "order"),
+        ("Refund", "Return Refund", "Product tax withheld", "1", "order"),
+    ]
+    seed_bill(session, P1, P1_DATE, bills)
+    seed_line(session, P1, "order", "101", "0", "0", cost="0")
+    session.flush()
+    session.get(WalmartBillPeriod, (ACCOUNT, STORE, P1)).line_count = len(bills)
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    data = summary(session, bill_month=MONTH, store_ids=[STORE], split_fees=True, hide_zero=True)
+    assert data.total == 1
+    row = data.items[0]
+    assert row.tax_withheld_usd == row.settlement_profit_usd == "0.0000"
+    assert row.fee_parts["tax_withheld_usd"] == {"买家支付税费": "5.0000", "平台扣税": "-5.0000"}
+
+
+def test_legacy_tax_parts_do_not_block_other_columns(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    bills = [
+        ("Sale", "Purchase", "Product tax", "2", "order"),
+        ("Sale", "Purchase", "Product tax withheld", "-3", "order"),
+    ]
+    seed_bill(session, P1, P1_DATE, bills)
+    seed_line(session, P1, "order", "101", "0", "0", cost="0")
+    session.flush()
+    session.get(WalmartBillPeriod, (ACCOUNT, STORE, P1)).line_count = len(bills)
+    line = session.scalar(select(SettlementOrderLine).filter_by(store_id=STORE))
+    line.tax_withheld_usd = line.settlement_amount_usd = Decimal("-1")
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    rec = session.scalar(select(SettlementReconcileStorePeriod).filter_by(store_id=STORE))
+    rec.detail = {**rec.detail, "fee_parts_v1": {"i:101": {}}}
+    session.flush()
+    data = summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True)
+    row = data.items[0]
+    assert row.income_status == "current"
+    assert row.tax_withheld_usd == row.settlement_profit_usd == "-1.0000"
+    assert row.fee_parts["tax_withheld_usd"] == {"买家支付税费": "2.0000", "平台扣税": "-3.0000"}
+
+
+def test_income_projection_and_month_fx(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-10", currency_code="USD", my_rate=Decimal("7"), source="seed"
+        )
+    )
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-11", currency_code="USD", my_rate=Decimal("8"), source="seed"
+        )
+    )
+    seed_period(session, P2, P2_DATE, date(2026, 10, 20), date(2026, 11, 2))
+    rows = [
+        ("Sale", "Purchase", "Product Price", "100", "o"),
+        ("Sale", "Purchase", "Promo Code", "-10", "o"),
+        ("Sale", "Purchase", "Shipping", "3", "o"),
+        ("Sale", "Purchase", "Extra Discount", "4", "o"),
+        ("Dispute Settlement", "Customer Return Reversal", "Product Price", "2", "o"),
+        ("Refund", "Return Refund", "Product Price", "-10", "o"),
+        ("Rewards", "Walmart Sales Rewards", "Reward", "1", None),
+    ]
+    seed_bill(session, P2, P2_DATE, rows)
+    seed_line(session, P2, "o", "101", "100", "0", cost="10")
+    session.flush()
+    session.scalar(
+        select(WalmartBillPeriod).filter_by(store_id=STORE, report_key=P2)
+    ).line_count = len(rows)
+    line = session.scalar(select(SettlementOrderLine).filter_by(store_id=STORE, period_key=P2))
+    line.promotion_usd = Decimal("-10")
+    line.refund_usd = Decimal("-8")
+    line.settlement_amount_usd = Decimal("82")
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kwargs):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True, **kwargs)
+
+    data = read()
+    assert Decimal(data.bill_fx_rate) == 7
+    baseline = summary(session, bill_month=MONTH, store_ids=[STORE])
+    assert data.store_columns == baseline.store_columns
+    assert any(c.kind == "unassigned_bill" for c in data.store_columns)
+    for view in [data, read(period=data.periods[0].value)]:
+        row = view.items[0]
+        assert row.other_income_usd == "3.0000"
+        assert row.refund_usd == "-10.0000"
+        assert row.sales_revenue_usd == "100.0000"
+        assert row.net_profit_usd == row.settlement_profit_usd == "72.0000"
+        assert row.net_profit_cny == row.settlement_profit_cny == "586.0000"
+        for currency, expected in (("usd", "72"), ("cny", "586")):
+            parts = row.fee_parts[f"settlement_profit_{currency}"]
+            assert set(parts) == {"sales_usd", "promotion_usd", "refund_usd", "cost"}
+            assert sum(map(Decimal, parts.values())) == Decimal(expected)
+        assert Decimal(row.profit_margin) == Decimal(row.net_profit_margin) == Decimal("0.72")
+    assert summary(session, bill_month=MONTH, store_ids=[STORE]).items[0].refund_usd == "-8.0000"
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).filter_by(store_id=STORE, period_key=P2)
+    )
+    assert "income_v1" not in rec.detail
+    rec.detail = {k: v for k, v in rec.detail.items() if k != "period_items_v1"}
+    session.flush()
+    assert read().items[0].profit_margin is None
+    assert read().income_legacy_rows == 1
+
+
+def test_income_reward_and_missing_rate(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    for period, day, orders in [(P1, P1_DATE, ["101", "102"]), (P2, P2_DATE, ["103"])]:
+        seed_period(session, period, day, day, day)
+        rows = [("Sale", "Purchase", "Product Price", "10", o) for o in orders]
+        if period == P1:
+            rows.append(("Rewards", "Walmart Sales Rewards", "Reward", "1", None))
+        seed_bill(session, period, day, rows)
+        for o in orders:
+            seed_line(session, period, o, o, "10", "0")
+        session.flush()
+        session.scalar(
+            select(WalmartBillPeriod).filter_by(store_id=STORE, report_key=period)
+        ).line_count = len(rows)
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kwargs):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True, **kwargs)
+
+    data = read()
+    assert data.bill_fx_status == "missing"
+    assert [r.other_income_usd for r in data.items] == ["0.3300", "0.3300", "0.3400"]
+    assert read(q="103").items[0].sales_revenue_usd == "10.3400"
+    assert all(r.settlement_profit_usd == "7.0000" for r in data.items)
+    assert data.totals["settlement_profit_usd"] == "21.0000"
+    assert sum(Decimal(read(period=p.value).totals["other_income_usd"]) for p in data.periods) == 1
+
+
+def test_income_zero_revenue_and_no_sales_basis(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, P1_DATE, P1_DATE)
+    seed_bill(
+        session,
+        P1,
+        P1_DATE,
+        [
+            ("Rewards", "Walmart Sales Rewards", "Reward", "10", None),
+            ("Adjustment", "Unmapped", "Unknown", "-1", None),
+            ("Sale", "Purchase", "Shipping", "2", None),
+            ("Refund", "Return Refund", "Product Price", "-2", "a"),
+        ],
+    )
+    seed_line(session, P1, "a", "101", "0", "0", cost="0")
+    session.flush()
+    line = session.scalar(select(SettlementOrderLine).filter_by(store_id=STORE, period_key=P1))
+    line.refund_usd = line.settlement_amount_usd = Decimal("-2")
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    data = summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True, hide_zero=True)
+    assert data.income_pending_rows == 2
+    assert data.items[0].sales_revenue_usd == "0.0000"
+    assert data.items[0].settlement_profit_usd == "-2.0000"
+    assert data.items[0].profit_margin is data.items[0].net_profit_margin is None
+    assert data.totals["profit_margin"] is data.totals["net_profit_margin"] is None
+    assert (
+        sum(Decimal(c.amount_usd) for c in data.store_columns if c.kind == "unassigned_bill") == 11
+    )
+
+
+def test_platform_fee_archive_overlap_lookup_and_fee_only_product(session):
+    import json
+    from uuid import uuid4
+
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, date(2026, 10, 6), date(2026, 10, 19))
+    seed_bill(session, P1, P1_DATE, [("Sale", "Purchase", "Product Price", "30", "o")])
+    seed_line(session, P1, "o", "101", "30", "0", cost="0", msku="A")
+    session.flush()
+    # 隔离同名临时表，执行实际 JSONB 读取和去重查询，无需触发真实采集。
+    for table in [
+        "gov_integration_sync_runs",
+        "gov_wfs_settlement_collections",
+        "gov_integration_sync_run_work_items",
+        "ods_api_raw_request_refs",
+        "ods_api_raw_blobs",
+    ]:
+        session.execute(
+            text(
+                f"create temp table {table} on commit drop "
+                f"as select * from public.{table} with no data"
+            )
+        )
+    for day, amount in [(20, "-12"), (21, "-5")]:
+        run = uuid4()
+        session.execute(
+            text("""insert into gov_integration_sync_runs (id,source_account_ref,interface_key)
+                values (:r,'primary','wfsProfitOrder')"""),
+            {"r": run},
+        )
+        session.execute(
+            text("""insert into gov_wfs_settlement_collections
+        (id,run_id,store_id,source_account_ref,window_start,window_end,collection_status,finished_at,expected_total,captured_count,wfs_scope_status)
+        values (:id,:r,:s,'primary','2026-10-06','2026-10-19',
+        'verified',:at,2,2,'verified_wfs')"""),
+            dict(id=uuid4(), r=run, s=STORE, at=NOW.replace(day=day)),
+        )
+        for lookup in (0, 1):
+            work, blob = uuid4(), uuid4()
+            params = {
+                "endpoint": "/basicOpen/finance/settlement/profitList",
+                "store_id": STORE,
+                "order_lookup_count": lookup,
+                "start_date": "2026-10-06",
+                "end_date": "2026-10-19",
+            }
+            session.execute(
+                text("""insert into gov_integration_sync_run_work_items
+            (id,run_id,scope_key,offset_value,response_count,request_safe_params,status)
+            values (:w,:r,'scope',0,2,cast(:p as jsonb),'succeeded')"""),
+                dict(w=work, r=run, p=json.dumps(params)),
+            )
+            session.execute(
+                text("""insert into ods_api_raw_request_refs
+                    (work_item_id,run_id,raw_blob_id,is_success)
+            values (:w,:r,:b,true)"""),
+                dict(w=work, r=run, b=blob),
+            )
+            rows = [
+                dict(
+                    uniqueId=m,
+                    storeId=STORE,
+                    platformCode="10008",
+                    currency="USD",
+                    settlementTime="2026-10-07",
+                    platformOrderNo=o,
+                    msku=m,
+                    localSku="sku-" + m,
+                    profitItems=dict(
+                        customPromotionFee=amount,
+                        otherPromotionFee="-100",
+                        walmartPlatformReviewInvitationFee="-100",
+                        walmartSemPromotionFee="-100",
+                    ),
+                )
+                for m, o in [("A", "o"), ("B", "fee-only")]
+            ]
+            session.execute(
+                text("""insert into ods_api_raw_blobs (id,storage_mode,payload_json)
+                values (:id,'database',cast(:p as jsonb))"""),
+                dict(id=blob, p=json.dumps({"data": {"totalCount": 2, "dataList": rows}})),
+            )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kwargs):
+        return summary(
+            session,
+            bill_month=MONTH,
+            store_ids=[STORE],
+            platform_view=True,
+            hide_zero=True,
+            **kwargs,
+        )
+
+    data = read()
+    assert data.total == 1
+    assert data.platform_fee_issues == ["unlisted"]
+    assert data.totals["other_platform_fees_usd"] == "-5.0000"
+    assert data.totals["settlement_profit_usd"] == "30.0000"
+    assert data.items[0].sales_revenue_usd == "30.0000"
+    assert data.items[0].settlement_profit_usd == "30.0000"
+    assert data.items[0].fee_parts["other_platform_fees_usd"] == {"customPromotionFee": "-5.0000"}
+    assert read(q="B").total == read(period=data.periods[0].value, q="sku-B").total == 0
+    old = summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True)
+    assert old.total == 1 and old.items[0].settlement_profit_usd == "30.0000"
+
+
+def test_platform_fee_allocation_and_refund(session, monkeypatch):
+    from app.modules.settlement_profit.store_month import platform_sources
+    from app.modules.settlement_profit.store_month.service import summary
+
+    for pk, day, orders in [(P1, P1_DATE, ["101", "102"]), (P2, P2_DATE, ["103"])]:
+        seed_period(session, pk, day, day, day)
+        seed_bill(
+            session, pk, day, [("Sale", "Purchase", "Product Price", "10", o) for o in orders]
+        )
+        for o in orders:
+            seed_line(session, pk, o, o, "10", "0", cost="0", msku=o)
+        session.flush()
+        session.scalar(
+            select(WalmartBillPeriod).filter_by(store_id=STORE, report_key=pk)
+        ).line_count = len(orders)
+    session.flush()
+    monkeypatch.setattr(
+        platform_sources,
+        "promotions",
+        lambda *_: (
+            [
+                (P1_DATE, "", "", None, Decimal("-0.02"), "x1"),
+                (P1_DATE, "", "", None, Decimal("-0.98"), "x2"),
+                (P2_DATE, "103", "103", None, Decimal("0.10"), "y"),
+            ],
+            set(),
+        ),
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read(**kwargs):
+        return summary(session, bill_month=MONTH, store_ids=[STORE], platform_view=True, **kwargs)
+
+    assert [r.other_platform_fees_usd for r in read().items] == ["-0.3300", "-0.3300", "-0.2400"]
+    assert read(q="103").totals["other_platform_fees_usd"] == "-0.2400"
+    assert sum(
+        Decimal(read(period=p.value).totals["other_platform_fees_usd"]) for p in read().periods
+    ) == Decimal("-0.9")
+
+
+def test_packing_conversion_never_turns_rounding_into_income():
+    from app.modules.settlement_profit.store_month.platform_fees import _packing_usd
+
+    for rate in (Decimal("6.4"), Decimal("7.1"), Decimal("7.3")):
+        amounts = [Decimal("-0.01")] * 100 + [Decimal("0")]
+        converted = _packing_usd(amounts, rate)
+        assert converted[-1] == 0
+        assert all(v <= 0 for v in converted)
+        assert sum(converted) == (Decimal("-1") / rate).quantize(Decimal("0.0001"))
+
+
+def test_platform_packing_by_shipped_units_and_duplicate_protection(session):
+    from app.modules.settlement_profit.models import FinShippingDetailItem, FinShippingList
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, P1_DATE, P1_DATE)
+    seed_bill(session, P1, P1_DATE, [("Sale", "Purchase", "Product Price", "10", "101")])
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-10", currency_code="USD", my_rate=Decimal("7"), source="seed"
+        )
+    )
+    stamp = NOW.replace(month=10, day=21)
+    common = dict(
+        source_account_ref=ACCOUNT,
+        store_id=STORE,
+        shipping_list_code="SP-test",
+        synced_at=stamp,
+        updated_at=stamp,
+        row_hash="s" * 64,
+    )
+    session.add(
+        FinShippingList(
+            **common,
+            delivery_at=stamp,
+            shipping_list_status="2",
+            detail_synced_at=stamp,
+            raw_row={
+                "logisticsDetails": {
+                    "otherCostRemark": "打包费",
+                    "otherCost": "28",
+                    "otherCurrency": "CNY",
+                }
+            },
+        )
+    )
+    session.execute(
+        text("""create temp table ods_lingxing_wfs_cost_valuation_flow on commit drop
+        as select * from public.ods_lingxing_wfs_cost_valuation_flow with no data""")
+    )
+    for m, qty in [("101", 1), ("102", 3)]:
+        seed_line(session, P1, m, m, "10", "0", cost="0", msku=m)
+        session.add(
+            FinShippingDetailItem(
+                **common,
+                msku=m,
+                sku=m,
+                other_cost=Decimal(0),
+                delivery_num=Decimal(qty),
+                raw_row={},
+            )
+        )
+        session.execute(
+            text("""insert into ods_lingxing_wfs_cost_valuation_flow
+        (source_account_ref,store_id,cost_source,msku,is_current,other_total_amount)
+        values ('primary',:store,'shipment:SP-test',:m,true,0)"""),
+            dict(store=STORE, m=m),
+        )
+    session.flush()
+
+    def view():
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+        return summary(session, bill_month=MONTH, store_ids=[STORE], platform_view=True)
+
+    data = view()
+    assert [r.other_platform_fees_usd for r in data.items] == ["-1.0000", "-3.0000"]
+    assert data.totals["settlement_profit_usd"] == "20.0000"
+    assert data.totals["settlement_profit_cny"] == "140.0000"
+    assert "promotion" in data.platform_fee_issues
+    session.execute(
+        text("""update pg_temp.ods_lingxing_wfs_cost_valuation_flow
+        set other_total_amount=7 where msku='101'""")
+    )
+    held = view()
+    assert held.totals["settlement_profit_usd"] == "20.0000"
+    assert "packing" in held.platform_fee_issues
+    assert held.items[0].other_platform_fees_usd is None
+
+
+def test_platform_unresolved_does_not_deduct_again(session, monkeypatch):
+    from app.modules.settlement_profit.store_month import platform_sources
+    from app.modules.settlement_profit.store_month.compute import WfsLineIn
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_period(session, P1, P1_DATE, P1_DATE, P1_DATE)
+    seed_bill(session, P1, P1_DATE, [("Sale", "Purchase", "Product Price", "0", "o")])
+    seed_line(session, P1, "o", "101", "0", "0", cost="0", msku="A")
+    session.flush()
+    monkeypatch.setattr(
+        platform_sources,
+        "promotions",
+        lambda *_: (
+            [
+                (P1_DATE, "", "", None, Decimal("-1"), "x"),
+                (P1_DATE, "o", "B", None, Decimal("-9"), "conflict"),
+            ],
+            set(),
+        ),
+    )
+    loader = calc_module.load_inputs
+
+    def load(*args, **kwargs):
+        data = loader(*args, **kwargs)
+        data.settlement_wfs = [
+            WfsLineIn("d", None, P1, "InventoryDisposalOrder", "101", Decimal("5"), Decimal("-2")),
+            WfsLineIn("r", None, P1, "InventoryRemovalOrder", "101", Decimal("8"), Decimal("-3")),
+        ]
+        return data
+
+    from app.modules.settlement_profit.store_month import display_sources
+
+    monkeypatch.setattr(calc_module, "load_inputs", load)
+    monkeypatch.setattr(
+        display_sources,
+        "settlement_lines",
+        lambda *_: load(session, store_id=STORE, bill_month=MONTH).settlement_wfs,
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+
+    def read():
+        return summary(
+            session, bill_month=MONTH, store_ids=[STORE], platform_view=True, hide_zero=True
+        )
+
+    data = read()
+    assert set(data.platform_fee_issues) == {"match", "sales", "disposal"}
+    assert data.items[0].disposal_loss_usd == "-5.0000"
+    assert data.items[0].other_platform_fees_usd is None
+    assert data.items[0].net_profit_usd == "-5.0000"
+    rec = session.scalar(
+        select(SettlementReconcileStorePeriod).filter_by(store_id=STORE, period_key=P1)
+    )
+    assert "platform_fees_v1" not in rec.detail
+    rec.detail = {k: v for k, v in rec.detail.items() if k != "period_items_v1"}
+    session.flush()
+    assert read().platform_fee_issues == ["legacy"]
+    assert read().totals["other_platform_fees_usd"] is None
+
+
+@pytest.mark.parametrize("missing_details", [False, True])
+def test_display_only_profit_identity(session, monkeypatch, missing_details):
+    """同一数据对照原列表与展示列表，涵盖跨月汇率、缺明细、筛选和分页。"""
+    from app.modules.settlement_profit.store_month import platform_sources, service
+
+    seed_month(session)
+    for pk, count in ((P1, 4), (P2, 2)):
+        session.get(WalmartBillPeriod, (ACCOUNT, STORE, pk)).line_count = count
+    session.flush()
+    monkeypatch.setattr(
+        platform_sources,
+        "promotions",
+        lambda *_: ([(date(2026, 10, 10), "O1", "SYN-A", None, Decimal("-50.00"), "ref")], set()),
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    recs = session.scalars(select(SettlementReconcileStorePeriod).filter_by(store_id=STORE)).all()
+    for rec in recs:
+        assert not {"fee_parts_v1", "income_v1", "platform_fees_v1"}.intersection(rec.detail)
+        if missing_details:
+            rec.frozen_at = NOW
+    session.flush()
+
+    def query(**kw):
+        return service.summary(session, bill_month=MONTH, store_ids=[STORE], **kw)
+
+    for period in [None, *(p.value for p in query().periods)]:
+        for options in [{}, {"q": "111"}, {"q": "not-found"}, {"page": 2, "page_size": 1}]:
+            baseline = query(period=period, **options)
+            result = query(period=period, platform_view=True, hide_zero=True, **options)
+            assert result.store_profit == baseline.store_profit
+            assert result.store_columns == baseline.store_columns
+            assert (
+                result.totals["settlement_profit_usd"] == baseline.totals["settlement_profit_usd"]
+            )
+            for old, new in zip(baseline.items, result.items, strict=True):
+                assert (old.store_id, old.item_id, old.msku) == (
+                    new.store_id,
+                    new.item_id,
+                    new.msku,
+                )
+                assert old.settlement_profit_usd == new.settlement_profit_usd == new.net_profit_usd
+                assert old.settlement_profit_cny == new.settlement_profit_cny == new.net_profit_cny
+                assert old.cost_total_usd == new.cost_total_usd
+                assert (old.fx_rate, old.fx_status) == (new.fx_rate, new.fx_status)
+                if missing_details:
+                    assert new.other_platform_fees_usd is None and new.sales_revenue_usd is None
+                elif not period:
+                    assert new.other_platform_fees_usd == "-50.0000"
+                    assert new.fx_status == "mixed"
+            assert not session.dirty and not session.new and not session.deleted
+
+
+def test_display_bills_matches_original_across_periods(session):
+    from app.modules.settlement_profit.order_review.calc import load_bill_rows
+    from app.modules.settlement_profit.store_month.display_sources import _display_bills
+
+    seed_month(session)
+    keys = [P2, P1, "no-such-period"]
+    expected = {
+        key: load_bill_rows(session, source_account_ref=ACCOUNT, store_id=STORE, period_key=key)
+        for key in keys
+    }
+    assert expected[P1] and expected[P2]
+    assert _display_bills(session, STORE, keys) == expected

@@ -23,6 +23,7 @@ from app.modules.integration_sync.data_pages_real_sync import (
     DataPagesRealSyncError,
     DataPagesRealSyncSummary,
     data_pages_client,
+    notify_listing_inventory_synced,
 )
 from app.modules.integration_sync.data_pages_sample_isolation import (
     SampleIsolation,
@@ -205,6 +206,17 @@ class SyncRunExecutionService:
         from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
 
         is_woo_publish = family == "woo_publish" and is_publish_interface(interface)
+        from app.modules.shopify.contracts import matches
+
+        is_shopify = family == "shopify"
+        if is_shopify and (
+            not matches(interface)
+            or interface.interface_key != run.interface_key
+            or not interface.outbound_enabled
+            or run.trigger_type not in {"manual", "schedule", "retry"}
+        ):
+            self._fail(run, "SHOPIFY_CONTRACT_CONFLICT")
+            return
         if run.provider == "woocommerce" and not (is_woo or is_woo_publish):
             self._fail(run, "WOO_TASK_CONTRACT_CONFLICT")
             return
@@ -233,6 +245,17 @@ class SyncRunExecutionService:
                 or interface.handler_key != spec.handler_key
             ):
                 self._fail(run, "ADS_TASK_CONTRACT_INVALID")
+                return
+        is_campaign = family == "ads_campaign"
+        if is_campaign:
+            from app.modules.integration_sync.ad_campaign_job import matches
+
+            if not matches(interface, run.source_account_ref) or run.trigger_type not in {
+                "manual",
+                "schedule",
+                "retry",
+            }:
+                self._fail(run, "ADS_CAMPAIGN_CONTRACT_INVALID")
                 return
         is_productlist = family == "productlist"
         is_wfs = (
@@ -403,9 +426,11 @@ class SyncRunExecutionService:
         if (
             is_woo
             or is_woo_publish
+            or is_shopify
             or is_listing
             or is_linkage
             or is_data_pages
+            or is_campaign
             or is_wfs
             or is_fx
             or is_walmart_bill
@@ -427,7 +452,9 @@ class SyncRunExecutionService:
             if config is None:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
-            if run.interface_key in AD_INTERFACES and config.interface_id != interface.id:
+            if (
+                is_campaign or run.interface_key in AD_INTERFACES
+            ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
                 return
             if not config.is_enabled:
@@ -495,6 +522,11 @@ class SyncRunExecutionService:
 
         try:
             # All task-center handlers share the durable lease and failure boundary.
+            if is_campaign:
+                from app.modules.integration_sync.ad_campaign_job import execute_campaign
+
+                execute_campaign(self, run)
+                return
             if is_feishu:
                 FeishuFinanceApprovalSyncHandler(
                     self.session,
@@ -525,6 +557,11 @@ class SyncRunExecutionService:
                 from app.modules.listing_rule_config.task_center import execute_listing
 
                 execute_listing(self, run)
+                return
+            if is_shopify:
+                from app.modules.shopify.worker import execute
+
+                execute(self, run, interface.id)
                 return
             if is_woo_publish:
                 from app.modules.woocommerce_products.auto_publish_task import execute_publish
@@ -1213,6 +1250,13 @@ class SyncRunExecutionService:
         runner._source_fact_commit_completed = True
         heartbeat()
         if interface_key in AD_INTERFACES:
+            # A missed notification is recovered from published coverage by the sweep.
+            try:
+                from app.modules.integration_sync.ad_campaign_tasks import notify_day
+
+                notify_day(runner.source_account_ref, runner.business_date)
+            except Exception as exc:
+                logger.warning("campaign_notice_failed error_type=%s", type(exc).__name__)
             # Source facts are already durable. Extension errors cannot undo them.
             try:
                 from app.modules.new_products.sku_ad_foundation_runtime import after_ad_fact_commit
@@ -1330,6 +1374,7 @@ class SyncRunExecutionService:
             created_since = utc_now()
             runner.summary.mart_listing_rows = runner._refresh_listing_mart()
             runner.session.commit()
+            notify_listing_inventory_synced(runner.session, runner.summary.listing_rows)
 
         # Independent transaction: do not roll back the successful source sync
         # or replay its full daily evaluation when initialization is deferred.

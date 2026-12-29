@@ -850,3 +850,71 @@ def test_changed_header_and_bad_pages_do_not_publish(session: Session) -> None:
     ]
     assert period.payable_amount == 100 and not period.walmart_account_rows_complete
     assert period.walmart_synced_at == NOW
+
+
+@pytest.mark.parametrize(
+    "issue",
+    ["ok", "no_release", "wrong_date", "different_count", "closed", "reviewed", "same_amount"],
+)
+def test_sparse_period_needs_exact_evidence(
+    session: Session, issue: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.settlement_profit.order_review import calc
+
+    period = add_period(
+        session, STORE_A, "sparse", D1117, "14.94", line_count=1, end=date(2026, 11, 5)
+    )
+    period.first_posted_date = period.last_posted_date = date(2026, 11, 5)
+    if issue == "different_count":
+        period.line_count = 2
+    if issue == "closed":
+        monkeypatch.setattr(calc, "month_is_closed", lambda *a, **kw: True)
+    if issue in {"reviewed", "same_amount"}:
+        monkeypatch.setattr(sync, "_period_is_in_review", lambda *a: True)
+    data = page("14.94" if issue == "same_amount" else "31.75")
+    items = data["reportData"]
+    items[:2] = [
+        row(
+            "Adjustment",
+            "14.94",
+            **{
+                "Transaction Posted Timestamp": "11/04/2026"
+                if issue == "wrong_date"
+                else "11/05/2026"
+            },
+        )
+    ]
+    if issue not in {"no_release", "same_amount"}:
+        items.append(
+            row("Release Reserve", "16.81", **{"Transaction Posted Timestamp": "11/13/2026"})
+        )
+    data["totalRecords"] = len(items)
+    fake = FakeWalmart({"SYN01": ["11172026"], "SYN02": []}, {("SYN01", "11172026"): data})
+    result = run(session, fake)
+    if issue in {"ok", "same_amount"}:
+        assert result.written == 1 and not result.reset
+        assert period.payable_amount == Decimal("14.94" if issue == "same_amount" else "31.75")
+        assert period.payable_source == "walmart"
+        assert run(session, fake).written == 0
+    else:
+        assert result.stores[0].failed_periods
+        assert period.walmart_total_payable is None and period.payable_amount == Decimal("14.94")
+
+
+def test_partial_task_is_not_reported_as_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.walmart_bills import tasks
+
+    monkeypatch.setattr(tasks, "enabled", lambda: True)
+    monkeypatch.setattr(tasks, "get_session_factory", lambda: Session)
+    monkeypatch.setattr(tasks, "production_call", lambda: None)
+    monkeypatch.setattr(tasks, "production_store_codes", lambda: {})
+    failure = sync.StoreOutcome(
+        "SYN01", [sync.PeriodOutcome(D1117, "error", "WALMART_RECON_PERIOD_MISMATCH")]
+    )
+    monkeypatch.setattr(
+        tasks,
+        "sync_recon_payouts",
+        lambda *a, **kw: sync.ReconPayoutSyncResult(NOW, stores=[failure]),
+    )
+    with pytest.raises(RuntimeError, match="WALMART_RECON_INCOMPLETE"):
+        tasks.recon_payout_sync_task.run()

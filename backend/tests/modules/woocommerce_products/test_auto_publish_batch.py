@@ -8,7 +8,7 @@ from app.modules.woocommerce_products.auto_publish_policy import SITE_BRANDS, Re
 from app.modules.woocommerce_products.auto_publish_task import recheck_site_batch
 
 
-def test_2000_items_per_site_use_320_target_site_batch_queries():
+def test_2000_items_per_site_use_40_batches_per_target_site():
     gateways = {host: MagicMock() for host in SITE_BRANDS}
     remote = {
         host: [
@@ -23,7 +23,7 @@ def test_2000_items_per_site_use_320_target_site_batch_queries():
     for host, gateway in gateways.items():
         for offset in range(0, len(ids), 50):
             assert not recheck_site_batch(gateway, remote[host], ids[offset : offset + 50], {})
-    assert sum(g.lookup_batch.call_count for g in gateways.values()) == 320
+    assert sum(g.lookup_batch.call_count for g in gateways.values()) == 40 * len(SITE_BRANDS)
     assert not any(g.lookup.called for g in gateways.values())
 
 

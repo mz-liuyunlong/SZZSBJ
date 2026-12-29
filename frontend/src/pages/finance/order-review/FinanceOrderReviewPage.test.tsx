@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { backendDownload, backendRequest } from "@/api/backendApi";
+import { backendDownload, backendRequest, BackendRequestError } from "@/api/backendApi";
 import type { NavigationPage } from "@/config/navigation";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import FinanceOrderReviewPage from "./FinanceOrderReviewPage";
@@ -94,6 +94,26 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("订单审核页", () => {
+  it("账期和明细超时后可分别重试，保留默认账期", async () => {
+    let periods = 0;
+    let lines = 0;
+    vi.mocked(backendRequest).mockImplementation((async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/periods") || url.endsWith("/lines/query")) {
+        expect(init?.signal).toBeDefined();
+        const attempt = url.endsWith("/periods") ? ++periods : ++lines;
+        if (attempt === 1) throw new BackendRequestError(0, "REQUEST_TIMEOUT", undefined, "timeout");
+        return { data: { items: url.endsWith("/periods") ? PERIODS : [line("9001", "900001")] } };
+      }
+      return { data: { items: [] } };
+    }) as never);
+    show();
+    fireEvent.click(await screen.findByText("重新加载账期", {}, { timeout: LOAD_TIMEOUT }));
+    fireEvent.click(await screen.findByText("重新加载订单", {}, { timeout: LOAD_TIMEOUT }));
+    expect(await screen.findByTestId("row")).toBeTruthy();
+    expect(lastLinesBody().periods).toHaveLength(2);
+    expect([periods, lines]).toEqual([2, 2]);
+  });
+
   it("期显示「回款日 · 店铺名」，默认选最新回款日全部店铺；订单号不带行号，SKU、发货类型、单据号单独显示", async () => {
     const urls: string[] = [];
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {

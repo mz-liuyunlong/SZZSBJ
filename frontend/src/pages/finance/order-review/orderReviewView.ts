@@ -193,10 +193,12 @@ export function cellEditState(line: ApiLine, field: CostField, canEdit: boolean)
   return {};
 }
 
-/** 成本格小框的预填：固定值来源（没有录过）留空，其他填格子当前的值（Rocky 2026-12-09：固定值一定是错的） */
+/** 录入按件，历史建议的整行合计不能直接写进单价框。 */
 export function cellPrefill(line: ApiLine, field: CostField): number | null {
   const entryValue = line.cost_entry?.[COST_FIELD_KEY[field]];
   if (entryValue != null) return Number(entryValue);
+  const average = line.fixed_value_suggestion?.amounts[field];
+  if (average) return average.can_prefill && average.unit ? Number(average.unit.amount) : null;
   if (line.cost_sources.some((s) => s.kind === "fixed_value")) return null;
   const money = field === "purchase" ? line.purchase : field === "head" ? line.head : line.last_leg;
   return money ? Number(money.amount) : null;

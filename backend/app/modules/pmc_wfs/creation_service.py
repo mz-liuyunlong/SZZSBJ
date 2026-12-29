@@ -351,6 +351,7 @@ class CreationService:
             if not snapshot.get("expected_delivery_at"):
                 snapshot["expected_delivery_at"] = default_delivery_at(defaults).isoformat()
             snapshot["execution_version"] = 3
+            snapshot["case_count_version"] = 1
             self.gateway.validate(snapshot)  # check gateway before holding boxes
             snapshot["gateway_store"] = self.gateway.store_code(snapshot)
             self.task_check(self.s, cmd.source_account_ref)
@@ -579,7 +580,43 @@ class CreationService:
 
     # ----- labels -----------------------------------------------------------------------
 
-    def label(self, ident, shipment_id, actor=None):
+    def batch_labels(self, items, actor=None):
+        """Lock in stable order, emit in selection order and commit print events together."""
+        from io import BytesIO
+
+        from pypdf import PdfReader, PdfWriter
+
+        try:
+            documents = {}
+            size = 0
+            for item in sorted(items, key=lambda i: i.operation_id):
+                pdf = self.label(item.operation_id, item.shipment_id, actor, commit=False)
+                size += len(pdf)
+                if size > 64 * 1024 * 1024:
+                    raise ApiError(code="WFS_LABEL_BATCH_TOO_LARGE", status_code=422)
+                documents[item.operation_id, item.shipment_id] = pdf
+            writer = PdfWriter()
+            output = BytesIO()
+            try:
+                for item in items:
+                    reader = PdfReader(
+                        BytesIO(documents[item.operation_id, item.shipment_id]), strict=True
+                    )
+                    if not reader.pages:
+                        raise ValueError("empty label")
+                    for page in reader.pages:
+                        writer.add_page(page)
+                writer.write(output)
+            except Exception as exc:
+                raise ApiError(code="WFS_LABEL_INVALID", status_code=409) from exc
+            if actor is not None:
+                self.s.commit()
+            return output.getvalue()
+        except Exception:
+            self.s.rollback()
+            raise
+
+    def label(self, ident, shipment_id, actor=None, *, commit=True):
         """箱唛 PDF。``actor`` 给了就记一次打印（次数 + 谁 / 什么时候 + 事件）。不调 Walmart。"""
         import base64
 
@@ -617,7 +654,10 @@ class CreationService:
                         },
                     )
                 )
-                self.s.commit()
+                if commit:
+                    self.s.commit()
+                else:
+                    self.s.flush()
             return pdf
         self.s.rollback()
         missing()

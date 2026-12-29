@@ -127,7 +127,6 @@ function MainLayout({
   const {
     openPaths,
     activePath,
-    rejectedPath,
     openPath,
     closePath,
   } = useTabWorkspace(requestedActivePath);
@@ -158,11 +157,6 @@ function MainLayout({
     }
   }, []);
 
-  useEffect(() => {
-    if (!rejectedPath) return;
-    void messageApi.warning("最多打开 12 个标签页，请先关闭一个标签页。");
-    navigate(activePath, { replace: true });
-  }, [activePath, messageApi, navigate, rejectedPath]);
   const activeGroup = secondaryOpen
     ? visibleNavigation.find((group) => group.key === flyoutGroupKey) ?? activePageGroup
     : activePageGroup;
@@ -254,11 +248,6 @@ function MainLayout({
     preloadPageData(selection.page.path);
     const openResult = openPath(selection.page.path);
     if (openResult === "invalid") return;
-    if (openResult === "limit") {
-      void messageApi.warning("最多打开 12 个标签页，请先关闭一个标签页。");
-      closeSecondaryMenu();
-      return;
-    }
 
     navigate(selection.page.path);
     closeSecondaryMenu();

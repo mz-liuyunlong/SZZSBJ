@@ -22,7 +22,12 @@ rules() {
   for script in frontend/build.sh infra/deploy/*.sh; do bash -n "$script"; done
   bash infra/deploy/test-production-policy.sh
   bash infra/deploy/test-frontend-publish.sh
+  python3 -B infra/deploy/test_frontend_release.py
+  python3 -B infra/deploy/test_backup_scope.py
   python3 -B infra/deploy/test_queue_coverage.py
+  bash -n infra/deploy/release-control
+  python3 -B infra/deploy/test_release.py
+  python3 -B infra/deploy/test_release_switch.py
 }
 backend() {
   echo "[preflight] backend"
@@ -59,7 +64,16 @@ frontend() {
     else
       npx playwright install
     fi
-    npm run test:e2e
+    if [[ -n "${E2E_PART:-}" ]]; then
+      [[ "$E2E_PART" =~ ^[123]$ ]] || exit 2
+      mkdir -p ../reports
+      if [[ "$E2E_PART" == 1 ]]; then
+        SHARD_REPORT=../reports/all.json npm run test:e2e -- --list --reporter=../scripts/shard-report.cjs
+      fi
+      SHARD_REPORT="../reports/$E2E_PART.json" npm run test:e2e -- --fully-parallel --shard="$E2E_PART/3" --reporter=list,../scripts/shard-report.cjs
+    else
+      npm run test:e2e
+    fi
   fi
 }
 case "$MODE" in

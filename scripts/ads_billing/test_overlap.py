@@ -56,6 +56,13 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(self.calls[1][1], "2026-07-25")
         self.assertEqual(self.calls[2][0], "2026-05-26")
 
+    def test_history_window_includes_cross_year_billing_period(self):
+        self.rows[0]["billingPeriod"] = "2025-12-20/2026-01-12"
+        self.previous = [observe.header(r) for r in self.rows]
+        with patch.dict("os.environ", ADS_DATE_START="2025-12-24", ADS_DATE_END="2026-12-26"):
+            self.assertEqual(self.collect(self.fetch), self.previous)
+        self.assertEqual(self.calls[0][0], "2025-12-20")
+
     def test_boundary_matches_full_only(self):
         self.rows[2]["transactionDate"] = "2026-07-25"
         self.previous = [observe.header(r) for r in self.rows]

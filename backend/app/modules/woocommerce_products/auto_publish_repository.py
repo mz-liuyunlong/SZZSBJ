@@ -15,7 +15,16 @@ from app.modules.data_pages.monitor_raw_fields import parse_monitor_raw_fields
 from app.modules.woocommerce_config.models import WooCommerceStore
 from app.modules.woocommerce_config.service import WooCommerceConfigError, _decrypt
 
-from .auto_publish_policy import SITE_BRANDS, Listing, PublishPolicy, valid_image, valid_price
+from .auto_publish_images import IMAGE_REJECTIONS
+from .auto_publish_policy import (
+    BRAND,
+    SITE_BRANDS,
+    Listing,
+    PublishPolicy,
+    bindable,
+    valid_image,
+    valid_price,
+)
 from .catalog import normalize_product
 from .models import (
     biz_woo_auto_publish_items as items,
@@ -129,23 +138,50 @@ def assert_fresh_sources(session, rows, now=None):
             fail("WOO_LISTING_SYNC_NOT_FRESH")
 
 
-def load_stores(session):
+def load_stores(session, *, errors=None):
+    """Only enabled, verified destinations. Never decrypt excluded credentials."""
     table = WooCommerceStore.__table__
     stores = {}
+    seen = set()
+    if errors is None:
+        errors = {}
     for row in session.execute(sa.select(table)).mappings():
         host = row["store_url"].removeprefix("https://")
         if host not in SITE_BRANDS:
+            if row.get("publish_brand") != BRAND or not bindable(host):
+                continue
+        if host in seen:
+            stores.pop(host, None)
+            errors[host] = "WOO_DUPLICATE_STORE"
             continue
-        if host in stores or not row["enabled"] or row["last_test_ok"] is not True:
-            fail("WOO_GLOBAL_STORE_NOT_VERIFIED")
-        stores[host] = (
-            row["id"],
-            _decrypt(row["consumer_key_ciphertext"]),
-            _decrypt(row["consumer_secret_ciphertext"]),
-        )
-    if set(stores) != set(SITE_BRANDS):
-        fail("WOO_GLOBAL_STORE_NOT_VERIFIED")
+        seen.add(host)
+        if not row["enabled"]:
+            continue
+        if row["last_test_ok"] is not True:
+            errors[host] = "WOO_STORE_NOT_VERIFIED"
+            continue
+        try:
+            stores[host] = (
+                row["id"],
+                _decrypt(row["consumer_key_ciphertext"]),
+                _decrypt(row["consumer_secret_ciphertext"]),
+            )
+        except (WooCommerceConfigError, UnicodeError) as exc:
+            errors[host] = getattr(exc, "code", "WOO_CREDENTIAL_UNAVAILABLE")
     return stores
+
+
+def assert_store_enabled(session, host, store_id):
+    table = WooCommerceStore.__table__
+    if not session.scalar(
+        sa.select(table.c.enabled).where(
+            table.c.id == store_id,
+            table.c.store_url == "https://" + host,
+            True if host in SITE_BRANDS else table.c.publish_brand == BRAND,
+            table.c.last_test_ok.is_(True),
+        )
+    ):
+        fail("WOO_STORE_NOT_VERIFIED")
 
 
 def load_mappings(session, stores):
@@ -269,6 +305,29 @@ def reserve(session, decision, store_id, payload, run_id, version, policy=None, 
         ).scalar_one_or_none()
         is not None
     )
+
+
+def prepare_image_retry(session, item_id, store_id, payload, run_id, retry_limit):
+    """Reopen only this run's proven image rejection, preserving the original budget.
+
+    Keep the source fingerprint across image variants. Otherwise a new image list
+    resets attempt_count and the next daily run can retry forever.
+    """
+    result = session.execute(
+        items.update()
+        .where(
+            _pair(item_id, store_id),
+            items.c.run_id == run_id,
+            items.c.state == "REJECTED",
+            items.c.error_code.in_(IMAGE_REJECTIONS),
+            items.c.woo_product_id.is_(None),
+            items.c.payload_hash == payload_fingerprint(payload),
+            items.c.attempt_count <= retry_limit,
+        )
+        .values(state="PREPARED", error_code=None, updated_at=datetime.now(UTC))
+        .returning(items.c.item_id)
+    )
+    return result.scalar_one_or_none() is not None
 
 
 def begin_submission(session, item_id, store_id, payload):

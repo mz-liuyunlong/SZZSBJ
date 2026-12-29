@@ -520,7 +520,7 @@ describe("MainLayout", () => {
     );
   });
 
-  it("refuses a thirteenth tab without evicting the existing workspace", async () => {
+  it("rotates 20 tabs in opening order across menu and direct navigation", async () => {
     const allowedSelections = navigation.flatMap((group) =>
       group.children
         .filter(
@@ -531,7 +531,7 @@ describe("MainLayout", () => {
     );
     const initialSelections = allowedSelections.slice(0, MAX_OPEN_TABS);
     const target = allowedSelections[MAX_OPEN_TABS];
-    if (!target) throw new Error("Missing thirteenth navigation fixture");
+    if (!target) throw new Error("Missing overflow navigation fixture");
     const initialPaths = initialSelections.map(({ page }) => page.path);
     const restoredPaths = [
       DEFAULT_BUSINESS_PATH,
@@ -559,31 +559,25 @@ describe("MainLayout", () => {
       }),
     );
 
-    expect(
-      await screen.findByText("最多打开 12 个标签页，请先关闭一个标签页。"),
-    ).toBeVisible();
-    expect(
-      document.querySelectorAll(".main-layout__tabbar .ant-tabs-tab"),
-    ).toHaveLength(MAX_OPEN_TABS);
-    expect(screen.queryByRole("tab", { name: new RegExp(target.page.title) })).not.toBeInTheDocument();
-    expect(window.location.hash).toBe(`#${DEFAULT_BUSINESS_PATH}`);
-    expect(
-      JSON.parse(sessionStorage.getItem(TAB_WORKSPACE_STORAGE_KEY) ?? "null")
-        .openPaths,
-    ).toEqual(restoredPaths);
-
-    act(() => {
-      window.history.pushState(null, "", `#${target.page.path}`);
+    expect(MAX_OPEN_TABS).toBe(20);
+    const afterMenu = [DEFAULT_BUSINESS_PATH, ...restoredPaths.slice(2), target.page.path];
+    const expectWorkspace = async (paths: string[], activePath: string) => {
+      await waitFor(() => {
+        expect(window.location.hash).toBe("#" + activePath);
+        expect(JSON.parse(sessionStorage.getItem(TAB_WORKSPACE_STORAGE_KEY) ?? "null"))
+          .toMatchObject({ openPaths: paths, activePath });
+      });
+    };
+    await expectWorkspace(afterMenu, target.page.path);
+    const routeTo = (path: string) => act(() => {
+      window.history.pushState(null, "", "#" + path);
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
-    await waitFor(() => {
-      expect(window.location.hash).toBe(`#${DEFAULT_BUSINESS_PATH}`);
-    });
-    expect(getTab(requiredPage("dashboard", "dashboard_today_sales").title)).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(screen.getByRole("main", { name: "内容区" })).not.toBeEmptyDOMElement();
+    routeTo(afterMenu[1]);
+    await expectWorkspace(afterMenu, afterMenu[1]);
+    routeTo(restoredPaths[1]);
+    await expectWorkspace([DEFAULT_BUSINESS_PATH, ...afterMenu.slice(2), restoredPaths[1]], restoredPaths[1]);
+    expect(document.querySelectorAll(".main-layout__tabbar .ant-tabs-tab")).toHaveLength(20);
   });
 
   it("switches an open flyout on hover and closes it from the backdrop", async () => {

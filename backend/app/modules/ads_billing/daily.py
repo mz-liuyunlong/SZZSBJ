@@ -5,7 +5,7 @@ import hashlib
 import logging
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -147,6 +147,17 @@ def allowed(db: Session, run: IntegrationSyncRun, interface: IntegrationInterfac
     return bool(cfg and cfg.is_enabled and (run.trigger_type != "schedule" or cfg.schedule_enabled))
 
 
+def _oldest_billing_date(db: Session, ref: str) -> date | None:
+    # A transaction can be inside our window while its billing period starts earlier.
+    return db.scalar(
+        text(
+            "SELECT min(least(period_start, transaction_date)) FROM fact_ads_billing_invoices "
+            "WHERE source_account_ref=:ref AND is_current"
+        ),
+        dict(ref=ref),
+    )
+
+
 def prepare_daily(db: Session, run: IntegrationSyncRun, interface: IntegrationInterface) -> None:
     if not allowed(db, run, interface) or run.trigger_type not in ("schedule", "manual", "retry"):
         run.finished_at = utc_now()
@@ -156,13 +167,7 @@ def prepare_daily(db: Session, run: IntegrationSyncRun, interface: IntegrationIn
         run.window_end = run.queued_at.astimezone(ZoneInfo("Asia/Taipei")).replace(
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
-        oldest = db.scalar(
-            text(
-                "SELECT min(transaction_date) FROM fact_ads_billing_invoices "
-                "WHERE source_account_ref=:ref AND is_current"
-            ),
-            dict(ref=run.source_account_ref),
-        )
+        oldest = _oldest_billing_date(db, run.source_account_ref)
         run.window_start = run.window_end - timedelta(days=367)
         if oldest:
             run.window_start = min(

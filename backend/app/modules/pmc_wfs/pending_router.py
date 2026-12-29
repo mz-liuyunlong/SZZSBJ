@@ -19,12 +19,12 @@ from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.pmc_wfs import shipping_addresses as addresses
 from app.modules.pmc_wfs.board import BoardRowList, CreationRows, RowQuery
-from app.modules.pmc_wfs.creation_config import verification_only
 from app.modules.pmc_wfs.creation_schemas import (
     AllocationCommand,
     AllocationPreview,
     CreationCommand,
     CreationDefaultsRead,
+    LabelBatch,
     OperationList,
     OperationRead,
     RecoverAction,
@@ -86,7 +86,7 @@ def creation_service(
     dispatcher: Annotated[Any, Depends(get_creation_dispatcher)],
 ) -> CreationService:
     service = CreationService(base, gateway, dispatcher)
-    service.can_retry = not verification_only() and has_permission(viewer, ACTION + "retry")
+    service.can_retry = has_permission(viewer, ACTION + "retry")
     return service
 
 
@@ -97,9 +97,7 @@ def capabilities(service, actor, snapshot):
     result = {}
     for action in ("create", "reconcile", "labels"):
         code = None
-        if action == "create" and verification_only():
-            code = "WFS_WRITE_PAUSED"
-        elif not has_permission(actor, ACTION + action):
+        if not has_permission(actor, ACTION + action):
             code = "FORBIDDEN"
         elif not (snapshot.get("order") or {}).get("store_id"):
             code = "WFS_STORE_NOT_MAPPED"
@@ -126,12 +124,10 @@ def _response(request: Request, data, actor: Principal, gateway, caps=None):
             **({"capabilities": caps} if caps is not None else {}),
             "source": "new_system_postgresql",
             "source_tables": SOURCE_TABLES,
-            "creation_enabled": bool(gateway.enabled) and not verification_only(),
-            "creation_reason": "WFS_WRITE_PAUSED"
-            if verification_only()
-            else (None if gateway.enabled else gateway.reason),
+            "creation_enabled": bool(gateway.enabled),
+            "creation_reason": None if gateway.enabled else gateway.reason,
             # Legacy response only. The client uses per-action capabilities.
-            "creation_mode": "batch" if gateway.enabled and not verification_only() else "off",
+            "creation_mode": "batch" if gateway.enabled else "off",
             "can_create": has_permission(actor, CREATE_PERMISSION),
             "can_view_store_settings": has_permission(actor, STORE_SETTINGS_VIEW),
             "pending_from": pending_from().isoformat(),
@@ -232,8 +228,6 @@ def creation_defaults(
 )
 def inbound_preview(request: Request, body: PreviewCommand, svc: Creation, actor: Preview):
     """按计划票预览普通货件和 ITS，不创建、不占箱。"""
-    if verification_only():
-        raise ApiError(code="WFS_PREVIEW_UNAVAILABLE", status_code=503)
     return success_response(
         request,
         data=estimate(svc, body, actor.user_id),
@@ -262,8 +256,6 @@ def confirm(
     request: Request, body: CreationCommand, svc: Creation, actor: Create, gateway: Gateway
 ):
     """「确认创建」：占箱、记操作，然后立即在任务中心建一次运行发 Walmart。"""
-    if verification_only():
-        raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
     if body.shipment_count > 1 and not has_permission(actor, ACTION + "batch"):
         raise ApiError(code="FORBIDDEN", status_code=403)
     return _response(request, svc.confirm(body, actor.user_id), actor, gateway)
@@ -314,9 +306,22 @@ def recover(
     """retry = 仅重试已证实未发的票；reconcile = 立即回查；labels = 补取箱唛。"""
     if not has_permission(actor, ACTION + body.action):
         raise ApiError(code="FORBIDDEN", status_code=403)
-    if body.action == "retry" and verification_only():
-        raise ApiError(code="WFS_WRITE_PAUSED", status_code=409)
     return _response(request, svc.recover(ident, actor.user_id, body.action), actor, gateway)
+
+
+@router.post("/label-batch", responses=ERRORS, response_class=Response)
+def label_batch(body: LabelBatch, svc: Creation, viewer: Read):
+    """合并已存箱唛；按动作授权，打印成功逐货件记次。"""
+    if not has_permission(viewer, ACTION + body.action):
+        raise ApiError(code="FORBIDDEN", status_code=403)
+    return Response(
+        content=svc.batch_labels(body.items, viewer.user_id if body.action == "print" else None),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": 'attachment; filename="wfs-labels.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get(

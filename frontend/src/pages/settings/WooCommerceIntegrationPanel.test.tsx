@@ -6,10 +6,15 @@ import WooCommerceIntegrationPanel from "./WooCommerceIntegrationPanel";
 
 const mocks = vi.hoisted(() => ({
   currentUser: vi.fn(),
+  loadSettings: vi.fn(),
   listStores: vi.fn(),
   createStore: vi.fn(),
   updateStore: vi.fn(),
   testStore: vi.fn(),
+}));
+
+vi.mock("@/api/shopifyConfigApi", () => ({
+  loadSettings: mocks.loadSettings,
 }));
 
 vi.mock("@/pages/auth/authApi", () => ({
@@ -47,6 +52,9 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
   }));
+  mocks.loadSettings.mockReset().mockResolvedValue({
+    shops: [], woo_id: null, count: 0, schedules: {}, reviews: [],
+  });
   mocks.currentUser.mockReset().mockResolvedValue({ isSuperAdmin: true });
   mocks.listStores.mockReset().mockResolvedValue([row]);
   mocks.createStore.mockReset().mockResolvedValue(row);
@@ -65,6 +73,18 @@ describe("WooCommerce integration configuration", () => {
     expect(screen.queryByText(/cs_/)).not.toBeInTheDocument();
   });
 
+  it("shows both targets and disables publishing until Shopify has passed testing", async () => {
+    mocks.loadSettings.mockResolvedValue({
+      shops: [{host: "demo.myshopify.com", enabled: false, version: 1}],
+      woo_id: null, schedules: {}, reviews: [], count: 0,
+    });
+    render(<WooCommerceIntegrationPanel />);
+    expect(await screen.findByText("demo.myshopify.com")).toBeInTheDocument();
+    expect(screen.getByText("RINIMA")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "启用 Shopify" })).toBeDisabled();
+    expect(mocks.updateStore).not.toHaveBeenCalled();
+  });
+
   it("runs a connection test only after an explicit click", async () => {
     render(<WooCommerceIntegrationPanel />);
     const button = await screen.findByRole("button", { name: "\u6d4b\u8bd5\u8fde\u63a5" });
@@ -78,6 +98,7 @@ describe("WooCommerce integration configuration", () => {
     render(<WooCommerceIntegrationPanel />);
     expect(await screen.findByText("\u53ea\u6709\u8d85\u7ea7\u7ba1\u7406\u5458\u53ef\u4ee5\u7ba1\u7406 WooCommerce \u5bc6\u94a5\u3002")).toBeInTheDocument();
     expect(mocks.listStores).not.toHaveBeenCalled();
+    expect(mocks.loadSettings).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "\u65b0\u589e\u5e97\u94fa" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "\u7f16\u8f91" })).not.toBeInTheDocument();
   });

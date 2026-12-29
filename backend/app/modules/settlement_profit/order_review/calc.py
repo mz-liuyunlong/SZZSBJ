@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -763,8 +763,10 @@ def stored_review_hash(line: SettlementOrderLine | None) -> str | None:
 def load_bill_rows(
     session: Session, *, source_account_ref: str, store_id: str, period_key: str
 ) -> list[BillRow]:
-    rows = session.scalars(
-        select(WalmartBillLine)
+    # 只取 BillRow 使用的列，避免按月展示时反复构建整期账单 ORM 对象。
+    columns = [getattr(WalmartBillLine, f.name) for f in fields(BillRow)]
+    statement = (
+        select(*columns)
         .where(
             WalmartBillLine.source_account_ref == source_account_ref,
             WalmartBillLine.store_id == store_id,
@@ -773,28 +775,8 @@ def load_bill_rows(
             WalmartBillLine.missing_since.is_(None),
         )
         .order_by(WalmartBillLine.posted_at, WalmartBillLine.lx_line_id)
-    ).all()
-    return [
-        BillRow(
-            transaction_type=row.transaction_type,
-            transaction_description=row.transaction_description,
-            amount_type=row.amount_type,
-            amount=row.amount,
-            currency_code=row.currency_code,
-            ship_qty=row.ship_qty,
-            customer_order_no=row.customer_order_no,
-            customer_order_line_no=row.customer_order_line_no,
-            purchase_order_no=row.purchase_order_no,
-            purchase_order_line_no=row.purchase_order_line_no,
-            partner_gtin=row.partner_gtin,
-            partner_item_id=row.partner_item_id,
-            fulfillment_type=row.fulfillment_type,
-            posted_date=row.posted_date,
-            report_key=row.report_key,
-            report_date=row.report_date,
-        )
-        for row in rows
-    ]
+    )
+    return [BillRow(**row) for row in session.execute(statement).mappings()]
 
 
 # --------------------------------------------------------------------------- 计算 + 写表

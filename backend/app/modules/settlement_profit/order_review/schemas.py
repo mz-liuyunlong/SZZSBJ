@@ -86,7 +86,23 @@ class CellEntryRead(BaseModel):
     before: dict[str, str | None] = Field(default_factory=dict)
 
 
+class AverageAmount(BaseModel):
+    unit: Money | None
+    total: Money | None
+    sample_quantity: str
+    applicable_quantity: str
+    can_prefill: bool
+    reason: str | None
+
+
+class FixedValueSuggestion(BaseModel):
+    start: date
+    end: date
+    amounts: dict[str, AverageAmount]
+
+
 class LineRead(BaseModel):
+    fixed_value_suggestion: FixedValueSuggestion | None = None
     id: UUID
     review_id: UUID
     store_id: str

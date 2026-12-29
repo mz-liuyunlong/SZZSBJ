@@ -117,6 +117,8 @@ def update_store(
             # A configured store UUID is part of persisted product identity. Do not
             # repoint it to a different website once it has recorded catalog data.
             if payload.store_url != current["store_url"]:
+                if current.get("publish_brand"):
+                    raise WooCommerceConfigError("WOO_STORE_ORIGIN_IMMUTABLE", 409)
                 from sqlalchemy import text as sql_text
 
                 has_catalog = session.execute(

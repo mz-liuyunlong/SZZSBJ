@@ -724,6 +724,11 @@ class IntegrationSyncService:
         from app.modules.woocommerce_products.task_center import is_woo_interface
 
         is_woo = is_woo_interface(interface)
+        from app.modules.shopify.contracts import matches
+
+        is_shopify = matches(interface)
+        if interface.provider == "shopify" and (not is_shopify or trigger is TriggerType.BACKFILL):
+            raise ApiError(code="SHOPIFY_CONTRACT_CONFLICT", status_code=409)
         from app.modules.woocommerce_products.auto_publish_task import is_publish_interface
 
         is_woo_publish = is_publish_interface(interface)
@@ -853,8 +858,16 @@ class IntegrationSyncService:
             and interface.request_kind == pmc_wfs_spec.request_kind
             and interface.handler_key == pmc_wfs_spec.handler_key
         )
+        is_campaign = False
+        if interface.provider == "lingxing" and interface.interface_key == "walmartCampaignSpList":
+            from app.modules.integration_sync.ad_campaign_job import matches
+
+            is_campaign = matches(interface, config.source_account_ref)
+            if not is_campaign or trigger is TriggerType.BACKFILL:
+                raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         if productlist_only and not (
-            is_productlist
+            is_campaign
+            or is_productlist
             or is_productinfo
             or is_pmc_purchase
             or is_pmc_domestic
@@ -868,6 +881,7 @@ class IntegrationSyncService:
             or is_fin_shipping
             or is_woo
             or is_woo_publish
+            or is_shopify
             or is_listing
             or is_linkage
             or is_walmart_sem

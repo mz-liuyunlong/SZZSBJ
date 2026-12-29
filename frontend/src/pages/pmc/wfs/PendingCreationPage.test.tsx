@@ -502,10 +502,14 @@ const openRecords = async () => {
   return screen.findByRole("dialog");
 };
 const openRecordsForPk = async (pk: string) => {
-  const cell = await screen.findByText(pk);
-  const row = cell.closest("tr");
-  expect(row).toBeTruthy();
-  fireEvent.click(within(row!).getByRole("button", { name: "创建记录" }));
+  // 同一打包单可按箱规展示多行，每行都应有唯一的整单记录入口。
+  const cells = await screen.findAllByText(pk);
+  const buttons = cells.map(cell => {
+    const row = cell.closest("tr");
+    expect(row).toBeTruthy();
+    return within(row!).getByRole("button", { name: "创建记录" });
+  });
+  fireEvent.click(buttons[buttons.length - 1]);
   return screen.findByRole("dialog");
 };
 const openCreateDialog = async (pk = "PK-TEST-0002") => {
@@ -590,7 +594,7 @@ test("preview-only: can tick and preview, shows the preview-only reason beside t
   expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0002")).toBeInTheDocument();
   expect(await screen.findByText("仅可预览，提交货件需要创建权限")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
 });
 
 test("create permission without batch shows the batch reason in the dialog", async () => {
@@ -598,7 +602,7 @@ test("create permission without batch shows the batch reason in the dialog", asy
   renderPage(permissionsFor("create"));
   await openCreateDialog();
   expect(await screen.findByText("创建多票货件需要批量权限")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "确认创建" })).toBeEnabled());
 });
 
 test("defaults meta.capabilities.create=false disables confirm with reason, without disabling preview", async () => {
@@ -610,9 +614,6 @@ test("defaults meta.capabilities.create=false disables confirm with reason, with
   await openCreateDialog();
   expect(await screen.findByText("当前已暂停创建货件/写入")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  const previewButton = screen.getByRole("button", { name: "核对分箱" });
-  expect(previewButton).toBeEnabled();
-  fireEvent.click(previewButton);
   await vi.waitFor(() => expect(requests.some((r) => r.path === "/api/pmc/wfs/pending-packing/allocation-preview")).toBe(true));
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
 });
@@ -623,7 +624,7 @@ test("defaults meta missing capabilities is fail-closed: confirm disabled with C
   await openCreateDialog();
   expect(await screen.findByText(CAPABILITY_MISSING_TEXT)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
 });
 
 test("defaults request failure is fail-closed: confirm disabled with loading/error feedback, preview allowed", async () => {
@@ -636,7 +637,7 @@ test("defaults request failure is fail-closed: confirm disabled with loading/err
   expect(await screen.findByText("创建默认值加载失败，暂不能确认创建")).toBeInTheDocument();
   expect(screen.getByText(/Walmart 公共网关暂不可用/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   expect(requests.some((r) => r.method === "POST" && r.path === "/api/pmc/wfs/pending-packing/creation-operations")).toBe(false);
 });
 
@@ -655,7 +656,7 @@ test("loading defaults keeps confirm disabled until defaults and capabilities ar
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
   resolveDefaults({ data: defaults, meta: metaWithCaps() });
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "确认创建" })).toBeEnabled());
 });
 
 test("reopening dialog while defaults is refetching stays fail-closed despite cached enabled capabilities", async () => {
@@ -676,7 +677,7 @@ test("reopening dialog while defaults is refetching stays fail-closed despite ca
   await openCreateDialog();
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getByText(/1 Main St/)).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getByRole("button", { name: "确认创建" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: /取\s*消/ }));
   expect(screen.queryByText("创建 WFS 货件 · PK-TEST-0002")).not.toBeInTheDocument();
@@ -684,7 +685,7 @@ test("reopening dialog while defaults is refetching stays fail-closed despite ca
   expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0002")).toBeInTheDocument();
   expect(await screen.findByText("正在读取创建默认值与能力，暂不能确认创建")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "核对分箱" })).toBeEnabled();
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   resolveSecond({ data: defaults, meta: metaWithCaps({ create: { enabled: false, reason_code: "WFS_WRITE_PAUSED" } }) });
   expect(await screen.findByText("当前已暂停创建货件/写入")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
@@ -704,7 +705,7 @@ test.each([
   expect(await screen.findByText("创建默认值与当前店铺或来源账号不一致，暂不能确认创建")).toBeInTheDocument();
   expect(screen.queryByText(/已按系统默认值带出/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   await vi.waitFor(() => expect(requests.some((r) => r.path === "/api/pmc/wfs/pending-packing/allocation-preview")).toBe(true));
   expect(screen.getByRole("button", { name: "确认创建" })).toBeDisabled();
   expect(requests.some((r) => r.method === "POST" && r.path === "/api/pmc/wfs/pending-packing/creation-operations")).toBe(false);
@@ -1143,7 +1144,6 @@ test("allocation preview errors use the preview action wording", async () => {
   renderPage(permissionsFor("create", "preview", "batch"));
   await openCreateDialog();
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
   expect(await screen.findByText("没有可创建货件的箱子，请先选择可创建的货件箱子")).toBeInTheDocument();
 });
 
@@ -1155,7 +1155,7 @@ test("create + batch flow: defaults capabilities enable confirm after preview an
   await vi.waitFor(() => expect(screen.getByText(/1 Main St/)).toBeInTheDocument());
   const confirm = screen.getByRole("button", { name: "确认创建" });
   expect(confirm).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   await vi.waitFor(() => expect(confirm).toBeEnabled());
   fireEvent.click(confirm);
   await vi.waitFor(() => {
@@ -1188,7 +1188,7 @@ test("preview displays box dimensions and gross weight with two decimals and saf
   renderPage(permissionsFor("preview", "create", "batch"));
   await openCreateDialog();
   expect(await screen.findByText(/已按系统默认值带出/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "核对分箱" }));
+  expect(await screen.findByText("分箱已核对")).toBeInTheDocument();
   expect(await screen.findByText(/；58\.00×40\.00×45\.00 cm \/ 3\.00 kg/)).toBeInTheDocument();
   expect(screen.getByText(/；58\.50×40\.25×45\.13 cm \/ 3\.46 kg/)).toBeInTheDocument();
   expect(screen.getByText(/；— \/ 2\.50 kg/)).toBeInTheDocument();

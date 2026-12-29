@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from app.celery_app import celery_app
 from app.db.session import get_session_factory
@@ -60,3 +61,17 @@ def recon_payout_sync_task() -> None:
         )
         or "-",
     )
+
+    if os.getenv("APP_ENV") == "production":
+        archive_originals_task.delay()
+    # 部分失败也要保留独立的原件归档调度，再向任务中心报告回款同步失败。
+    if result.failed or any(store.failed_periods for store in result.stores):
+        raise RuntimeError("WALMART_RECON_INCOMPLETE")
+
+
+@celery_app.task(name="walmart_bills.archive_originals", ignore_result=True)
+def archive_originals_task() -> None:
+    if os.getenv("APP_ENV") == "production" and enabled():
+        from app.modules.walmart_bills.official_files import auto_archive
+
+        auto_archive()

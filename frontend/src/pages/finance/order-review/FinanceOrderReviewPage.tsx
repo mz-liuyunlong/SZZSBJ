@@ -29,7 +29,7 @@ import {
   BATCH_CONFIRM_THRESHOLD, CHANGED_AFTER_REVIEW, EXPORT_MAX, ReviewRequestKey, DEFAULT_FILTERS, FULFILLMENT_TEXT, HAS_SOURCE_TEXT, KIND_TEXT, LAST_LEG_NOTE_TEXT, PAGE_SIZE_OPTIONS, PERMISSIONS, REASON_FILTER, REASON_TEXT,
   SEARCH_FIELD_TEXT, SEARCH_MAX, SOURCE_FILTER_TEXT, STATUS_TEXT, errorText, exportLines, n, parsePeriod, periodValue, postRecalc, postReview, reviewSignature, splitSearch,
   useLines, useOrderReviewRefresh, usePeriods, useTransactionTypes,
-  type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewDecision, type ReviewStage, type ReviewStatus, type SearchField, type SourceKind,
+  type AverageField, type ApiLine, type ApiMoney, type ApiPeriod, type FulfillmentType, type LineFilters, type LineKind, type Reason, type ReviewDecision, type ReviewStage, type ReviewStatus, type SearchField, type SourceKind,
 } from "./orderReviewApi";
 import { OR_COLUMN_GROUPS, OR_DEFAULT_KEYS, OR_FIXED_KEYS, OR_SORT_FIELDS, readOrderReviewColumns, writeOrderReviewColumns } from "./orderReviewColumns";
 import { actionText, collapsePeriodValues, expandPeriodValues, localTime, periodPickerOptions, revertStage, sourceKindText, sourceParts, storeLabel } from "./orderReviewView";
@@ -39,7 +39,7 @@ import "./order-review.css";
 const HELP: HelpSection[] = [
   { title: "这页做什么", body: "按期（= 回款对账的期，一期一个账单日）审每一笔订单行的产品成本：采购价、头程、尾程。收入、佣金、WFS 配送费等从沃尔玛账单带出来只展示，不审。只显示已出账单的期，2026-10-01 起。" },
   { title: "筛选和搜索", body: "期 = 回款日 · 店铺，默认最新回款日的全部店铺；下拉里每个回款日先有一行「回款日（N 家店）」，勾它就选这天全部店铺，下面也可以逐期单独勾。来源类型只写类型（发货单、最近签收……），不写件数，多种用顿号隔开。每页 20 / 50 / 100 / 200 条，默认 200。发货类型按沃尔玛账单的履约方式（WFS / 自发货）。成本来源类型：任一段命中就算。有源单 = 每段成本都来自发货单或已录入；无源单 = 有一段是固定值、最近签收或无来源。搜索先选字段（订单号 / ItemID / MSKU / SKU / 单据号）：输入一个值按包含查，多个值（空格、逗号隔开，或点「批量」一行一个粘贴）按完全相同查，一次最多 1000 个。点表头可以排序（店铺按店铺名排）。上方统计卡片按所选期、店铺统计各审核状态，点卡片按状态筛选，「隐藏统计」可以收起。" },
-  { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，每段成本都取流水：采购价 = 采购成本 ÷ 件数，头程 = (头程成本 + 其他成本) ÷ 件数。「无源单配置-固定值」的流水成本不采用，留空等人工录；最近签收照取流水成本，但要人工审。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
+  { title: "货本怎么来", body: "订单行按订单号 + GTIN 查领星成本计价流水，每段成本都取流水：采购价 = 采购成本 ÷ 件数，头程 = (头程成本 + 其他成本) ÷ 件数。「无源单配置-固定值」的流水成本不采用，待审时按同店、同 MSKU、同履约方式的前三个完整自然月已通过销售行按件加权建议，点铅笔核实单价后保存。无样本需手录，混合来源只提示固定段。佣金和 WFS 配送费下方的均值仅供核对；最近签收照取流水成本，但要人工审。WFS 订单的尾程 = 结算单配送费，只展示、不计入货本；自发货订单的尾程 = 销售出库单物流费用，计入货本。" },
   { title: "自动通过", body: "每段都是发货单来源、采购价和头程都大于 0、件数都有来源、没有别的待审原因 → 自动通过，不用人审。人工录过成本的行不自动通过，要初审、终审。" },
   { title: "待审原因", body: "采购价 / 头程为 0（需补录）、固定值需人工录成本、最近签收成本、没有成本来源、人工录成本待审、自发货（采购价 / 头程 / 尾程）、同期卖出又取消。一行可以有多个原因。退款行成本一律按 0（不冲回原销售行），自动通过。商品没有负责人时负责人留空，不影响审核。采购价或头程为 0、没有成本、固定值还没录的行不能审核通过，先录成本。" },
   { title: "录成本", body: "鼠标移到采购价 / 头程 / 尾程格上出现铅笔，点开填数字，点「确定」保存；一次改一项，其余两项不动（没录过的那几项照用原来的值）。按订单录：同一订单同一 MSKU 的行（含跨期）一起生效。待审、自动通过、退回的行都能直接改；初审、终审通过的行先退回再改；尾程只有自发货行能录。不用填原因，改了又改直接改，系统不回写领星。保存后格子马上显示新值和「录」标记，鼠标停在「录」上看谁、什么时候改的、原来是多少；这一行变成待审，货本合计、利润等后台重算完（通常几十秒）再变，重算完之前这一行不能审核通过。" },
@@ -66,6 +66,25 @@ const STAT_ICON: Record<StatKey, ReactNode> = {
   rejected: statIcon([CIRCLE, "m9 9 6 6", "m15 9-6 6"]),
 };
 const usd = (v: ApiMoney | null) => <MoneyCell value={n(v)} />;
+function AverageHint({ line, field }: { line: ApiLine; field: AverageField }) {
+  const suggestion = line.fixed_value_suggestion;
+  const item = suggestion?.amounts[field];
+  if (!suggestion || !item) return null;
+  const symbol = item.unit?.currency_code === "USD" ? "$" : "¥";
+  const range = `${suggestion.start} 至 ${suggestion.end}`;
+  const details = item.unit
+    ? `${range}，样本 ${Number(item.sample_quantity)} 件，均价 ${symbol}${Number(item.unit.amount).toFixed(2)}/件 × ${Number(item.applicable_quantity)} 件`
+    : range;
+  return (
+    <Tooltip title={`同店 MSKU · ${details}。${item.reason ?? (item.can_prefill ? "点铅笔核实并保存单价" : "仅供核对，保留账单实额")}`}>
+      <span className="fin-or__average">
+        {item.total ? <><span>{symbol}{Number(item.total.amount).toFixed(2)}</span>
+          <small>{item.reason ? "固定段·请核实" : "近三月均值·待审"}</small></> : <small>{item.reason}</small>}
+      </span>
+    </Tooltip>
+  );
+}
+
 const cny = (v: ApiMoney | null) => <MoneyCell value={n(v)} currency="¥" />;
 
 function statusTag(line: ApiLine): ReactNode {
@@ -276,16 +295,16 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     sales: { key: "sales", title: "销售", width: 90, align: "right", render: (_, r) => usd(r.sales) },
     refund: { key: "refund", title: "退款", width: 90, align: "right", render: (_, r) => usd(r.refund) },
     promotion: { key: "promotion", title: "促销折扣", width: 90, align: "right", render: (_, r) => usd(r.promotion) },
-    commission: { key: "commission", title: "佣金", width: 90, align: "right", render: (_, r) => usd(r.commission) },
+    commission: { key: "commission", title: "佣金", width: 90, align: "right", render: (_, r) => <>{usd(r.commission)}<AverageHint line={r} field="commission" /></> },
     returnFee: { key: "returnFee", title: "退货处理费", width: 90, align: "right", render: (_, r) => usd(r.return_fee) },
     tax: { key: "tax", title: "税费代收代缴", width: 100, align: "right", render: (_, r) => usd(r.tax_withheld) },
-    wfsFee: { key: "wfsFee", title: "WFS 配送费", width: 100, align: "right", render: (_, r) => <Tooltip title="WFS 订单尾程：只展示，不计入货本"><span>{usd(r.wfs_fulfillment_fee)}</span></Tooltip> },
+    wfsFee: { key: "wfsFee", title: "WFS 配送费", width: 100, align: "right", render: (_, r) => <><Tooltip title="WFS 订单尾程：只展示，不计入货本"><span>{usd(r.wfs_fulfillment_fee)}</span></Tooltip><AverageHint line={r} field="wfs_fulfillment_fee" /></> },
     mcfFee: { key: "mcfFee", title: "MCF 费", width: 90, align: "right", render: (_, r) => usd(r.mcf_fee) },
     settlement: { key: "settlement", title: "结算净额", width: 100, align: "right", render: (_, r) => usd(r.settlement_amount) },
-    purchase: { key: "purchase", title: "采购价 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="purchase" canEdit={can.costEntry} value={r.purchase ? cny(r.purchase) : EMPTY} onSaved={() => void refresh()} /> },
-    head: { key: "head", title: "头程 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="head" canEdit={can.costEntry} value={r.head ? cny(r.head) : EMPTY} onSaved={() => void refresh()} /> },
+    purchase: { key: "purchase", title: "采购价 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="purchase" canEdit={can.costEntry} value={r.purchase ? cny(r.purchase) : r.fixed_value_suggestion?.amounts.purchase ? <AverageHint line={r} field="purchase" /> : EMPTY} onSaved={() => void refresh()} /> },
+    head: { key: "head", title: "头程 ¥", width: 120, align: "right", render: (_, r) => <CostCell line={r} field="head" canEdit={can.costEntry} value={r.head ? cny(r.head) : r.fixed_value_suggestion?.amounts.head ? <AverageHint line={r} field="head" /> : EMPTY} onSaved={() => void refresh()} /> },
     lastLeg: { key: "lastLeg", title: "尾程 ¥", width: 120, align: "right", render: (_, r) => (r.fulfillment_type === "wfs" ? <Tooltip title="WFS 订单尾程见「WFS 配送费」列"><span>{EMPTY}</span></Tooltip> : (
-      <Tooltip title={lastLegSource(r)}><span><CostCell line={r} field="last_leg" canEdit={can.costEntry} value={r.last_leg ? cny(r.last_leg) : EMPTY} onSaved={() => void refresh()} /></span></Tooltip>
+      <Tooltip title={lastLegSource(r)}><span><CostCell line={r} field="last_leg" canEdit={can.costEntry} value={r.last_leg ? cny(r.last_leg) : r.fixed_value_suggestion?.amounts.last_leg ? <AverageHint line={r} field="last_leg" /> : EMPTY} onSaved={() => void refresh()} /></span></Tooltip>
     )) },
     sourceKind: { key: "sourceKind", title: "来源类型", width: 110, render: (_, r) => sourceKindCell(r) },
     sourceDoc: { key: "sourceDoc", title: "单据号", width: 190, render: (_, r) => sourceDocCell(r) },
@@ -355,7 +374,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     <>
       {holder}
       {missingTranslation.length > 0 && <Alert className="fin-or__alert" type="warning" showIcon message={`有 ${missingTranslation.length} 种交易类型还没有中文名（${missingTranslation.map((t) => t.name_en).join("、")}），请通知代码维护补翻译`} />}
-      {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} />}
+      {lines.error && <Alert className="fin-or__alert" type="error" showIcon message={errorText(lines.error)} action={<Button size="small" onClick={() => void lines.refetch()}>重新加载订单</Button>} />}
       <FinanceBoardFrame
         title="订单审核"
         preview={false}
@@ -443,7 +462,8 @@ function FinanceOrderReviewPage({ page }: { page: NavigationPage }) {
     <PageShell page={page} headerActions={<HelpButton title="订单审核" sections={HELP} />}>
       {periods.data ? <Workbench periods={periods.data} /> : (
         <FinanceBoardFrame title="订单审核" preview={false} loading={periods.isPending && !periods.error} subtitle="">
-          <Alert type={periods.error ? "error" : "info"} showIcon message={periods.error ? errorText(periods.error) : "正在读取期列表"} />
+          <Alert type={periods.error ? "error" : "info"} showIcon message={periods.error ? errorText(periods.error) : "正在读取期列表"}
+            action={periods.error && <Button size="small" onClick={() => void periods.refetch()}>重新加载账期</Button>} />
         </FinanceBoardFrame>
       )}
     </PageShell>

@@ -125,7 +125,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [static, unit, e2e]
+        include:
+          - {suite: static}
+          - {suite: unit}
+          - {suite: e2e, part: 1}
+          - {suite: e2e, part: 2}
+          - {suite: e2e, part: 3}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -139,8 +144,35 @@ jobs:
       - name: Frontend checks
         if: hashFiles('frontend/package.json') != ''
         working-directory: .
+        env:
+          E2E_PART: ${{ matrix.part }}
         run: |
           bash scripts/ci-preflight.sh frontend-${{ matrix.suite }}
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.suite == 'e2e'
+        with:
+          name: playwright-${{ matrix.part }}
+          path: reports/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Package main frontend
+        if: matrix.suite == 'static' && github.ref == 'refs/heads/main'
+        run: |
+          test -s frontend/dist/index.html
+          tar -C frontend/dist -czf frontend.tgz .
+          sha256sum frontend.tgz > frontend.sha256
+          echo "$GITHUB_SHA" > revision
+      - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'static' && github.ref == 'refs/heads/main'
+        with:
+          name: frontend-${{ github.sha }}
+          path: |
+            frontend.tgz
+            frontend.sha256
+            revision
+          overwrite: true
+          retention-days: 14
 
   # Preserve the original required check and propagate every matrix failure.
   frontend-if-present:
@@ -150,6 +182,13 @@ jobs:
     steps:
       - name: Require all frontend checks
         run: test "${{ needs.frontend.result }}" = success
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: playwright-*
+          path: reports
+          merge-multiple: true
+      - run: python3 scripts/check-shards.py reports
 
   backend-if-present:
     runs-on: ubuntu-latest
@@ -376,7 +415,11 @@ jobs:
           uv run alembic upgrade head
 
   domestic-chain-postgresql:
-    name: Domestic chain PostgreSQL upgrade from empty and 0049
+    name: Domestic chain PostgreSQL (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [history, business]
     runs-on: ubuntu-latest
     services:
       redis:
@@ -413,9 +456,41 @@ jobs:
           python-version-file: .python-version
       - name: Verify historical 0054 and current packing draft migrations
         working-directory: backend
+        env:
+          DB_GROUP: ${{ matrix.group }}
         run: |
           uv sync --frozen
-          uv run pytest -q -s tests/db/test_domestic_chain_postgresql.py tests/db/test_packing_pending_edit_postgresql.py tests/db/test_domestic_database_safety.py tests/modules/pmc_domestic/test_domestic_ods_adopt.py tests/modules/integration_sync/test_wfs_cost_valuation_sync_postgresql.py tests/modules/integration_sync/test_managed_sync_lifecycle_postgresql.py tests/db/test_alembic_scaffold.py tests/modules/new_products/test_sku_ad_foundation_rollback_postgresql.py tests/modules/settlement_profit/test_recalc_queue_migration_postgresql.py tests/modules/settlement_profit/test_recalc_governance_migration_postgresql.py tests/modules/settlement_profit/test_order_review_cost_cell_migration_postgresql.py tests/modules/wfs_fees/test_report_sync_migration_postgresql.py tests/modules/settlement_profit/test_store_month_migration_postgresql.py tests/modules/settlement_profit/test_store_month_review_migration_postgresql.py tests/modules/settlement_profit/test_order_nos_migration_postgresql.py tests/modules/sem_ads/test_sem_migration_postgresql.py tests/modules/pmc_domestic/test_packing_fee.py tests/modules/pmc_domestic/test_packing_fee_migration.py tests/modules/pmc_domestic/test_packing_print_review.py tests/modules/pmc_domestic/test_packing_product_label_postgresql.py tests/modules/pmc_wfs/test_store_settings.py tests/modules/pmc_wfs/test_pending_creation.py tests/modules/pmc_wfs/test_creation_flow.py --junitxml=domestic-chain-results.xml
+          case "$DB_GROUP" in
+            history) files=(
+              tests/db/test_domestic_chain_postgresql.py
+              tests/db/test_packing_pending_edit_postgresql.py
+              tests/db/test_domestic_database_safety.py
+              tests/db/test_alembic_scaffold.py
+              tests/modules/new_products/test_sku_ad_foundation_rollback_postgresql.py
+              tests/modules/settlement_profit/test_recalc_queue_migration_postgresql.py
+              tests/modules/settlement_profit/test_recalc_governance_migration_postgresql.py
+              tests/modules/settlement_profit/test_order_review_cost_cell_migration_postgresql.py
+              tests/modules/settlement_profit/test_store_month_migration_postgresql.py
+              tests/modules/settlement_profit/test_store_month_review_migration_postgresql.py
+              tests/modules/settlement_profit/test_order_nos_migration_postgresql.py
+            ) ;;
+            business) files=(
+              tests/modules/pmc_domestic/test_domestic_ods_adopt.py
+              tests/modules/integration_sync/test_wfs_cost_valuation_sync_postgresql.py
+              tests/modules/integration_sync/test_managed_sync_lifecycle_postgresql.py
+              tests/modules/wfs_fees/test_report_sync_migration_postgresql.py
+              tests/modules/sem_ads/test_sem_migration_postgresql.py
+              tests/modules/pmc_domestic/test_packing_fee.py
+              tests/modules/pmc_domestic/test_packing_fee_migration.py
+              tests/modules/pmc_domestic/test_packing_print_review.py
+              tests/modules/pmc_domestic/test_packing_product_label_postgresql.py
+              tests/modules/pmc_wfs/test_store_settings.py
+              tests/modules/pmc_wfs/test_pending_creation.py
+              tests/modules/pmc_wfs/test_creation_flow.py
+            ) ;;
+            *) exit 2 ;;
+          esac
+          uv run pytest -q -s "${files[@]}" --junitxml=domestic-chain-results.xml
           uv run python -c "import xml.etree.ElementTree as E; r=E.parse('domestic-chain-results.xml'); assert r.findall('.//testcase') and not r.findall('.//skipped'), 'Domestic PostgreSQL acceptance must execute without skipped cases'"
 
   pmc-wfs-board-postgresql:

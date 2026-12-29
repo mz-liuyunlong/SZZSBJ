@@ -140,7 +140,7 @@ def test_body_passes_reviewed_contract_and_aggregates_sku():
             "sku": "MSKU-1",
             "itemDesc": "Test product",
             "itemQty": 12,
-            "vendorPackQty": 4,
+            "vendorPackQty": 3,
             "innerPackQty": 4,
             "expectedDeliveryDate": "2026-11-24T16:00:00.000Z",
         }
@@ -151,6 +151,33 @@ def test_body_passes_reviewed_contract_and_aggregates_sku():
     )  # the cloud side validates the same schema
     its = inbound_order(TICKET, snapshot(its=True), ALLOCATION)
     assert its["inboundServices"] == {"inventoryTransferService": "Y"}
+
+
+@pytest.mark.parametrize(("boxes", "pack"), [(4, 5), (6, 25), (1, 4)])
+def test_confirmed_request_uses_case_count(boxes, pack):
+    transport = ScriptedTransport(
+        WalmartResult(200, {"accepted": True, "verification_required": True})
+    )
+    gateway, _, _ = adapter(transport)
+    allocation = {
+        "boxes": boxes,
+        "ranges": [{"order_id": "o-1", "units_per_box": pack, "units": boxes * pack}],
+    }
+    for _ in range(2):
+        with pytest.raises(ResultUnknown):
+            gateway.create(TICKET, snapshot(ticket_boxes=boxes), allocation)
+    assert len(transport.requests) == 1
+    item = transport.requests[0].request.body["orderItems"][0]
+    assert (item["vendorPackQty"], item["innerPackQty"], item["itemQty"]) == (
+        boxes,
+        pack,
+        boxes * pack,
+    )
+    with pytest.raises(NotSent, match="ALLOCATION_PREVIEW_CHANGED"):
+        inbound_order(TICKET, snapshot(), {**allocation, "boxes": boxes + 1})
+    allocation["ranges"][0]["units"] -= 1
+    with pytest.raises(NotSent, match="WFS_PACK_QTY_MIXED"):
+        inbound_order(TICKET, snapshot(), allocation)
 
 
 def test_mapping_guards():
@@ -181,6 +208,7 @@ def test_response_parsing():
             "ship_to": {"city": "Atlanta", "stateCode": "GA"},
             "status": None,
             "cartons": 3,
+            "units": 12,
         }
     ]
     with pytest.raises(ResultUnknown):
@@ -375,3 +403,31 @@ def test_manual_address_and_local_only_test_order():
     gateway, _, _ = adapter(ScriptedTransport())
     with pytest.raises(ApiError):
         gateway.validate(data)
+
+
+def test_read_back_accepts_legacy_case_digest_only_for_old_snapshots():
+    from app.modules.pmc_wfs.walmart_gateway import _creation_digests
+
+    current = _creation_digests(TICKET, snapshot(case_count_version=1), ALLOCATION)
+    previous = _creation_digests(TICKET, snapshot(), ALLOCATION)
+    assert len(current) == 1 and len(previous) == 2 and current < previous
+    assert not previous.intersection(_creation_digests("OTHER", snapshot(), ALLOCATION))
+
+
+@pytest.mark.parametrize("read_id", ["SHIP123", "OTHER", None])
+def test_create_without_order_echo_requires_exact_read_back(read_id):
+    created = WalmartResult(200, {"status": "OK", "payload": [{"shipmentId": "SHIP123"}]})
+    read = (
+        WalmartResult(200, {"payload": [{"shipmentId": read_id, "inboundOrderId": TICKET}]})
+        if read_id
+        else WalmartResult(204, None)
+    )
+    transport = ScriptedTransport(created, read)
+    gateway, *_ = adapter(transport)
+    if read_id == "SHIP123":
+        assert gateway.create(TICKET, snapshot(), ALLOCATION)[0]["shipment_id"] == read_id
+    else:
+        with pytest.raises(ResultUnknown):
+            gateway.create(TICKET, snapshot(), ALLOCATION)
+    assert [entry.request.method for entry in transport.requests] == ["POST", "GET"]
+    assert transport.requests[1].request.query["inboundOrderId"] == TICKET

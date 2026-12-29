@@ -204,3 +204,9 @@ POST /api/finance/wfs-fees/sync             {store_id?, report_key?}（PR 2）
 - 观察项（审核 v2 P3-1）：体积超限只有错误码里带 `TOO_LARGE` 时才认得出；通道把腾讯侧超限包成 `WALMART_GATEWAY_UNAVAILABLE`、
   ZIP 超上限报 `WALMART_GATEWAY_RESPONSE_INVALID`，这两种仍按普通远端失败重试。试跑若看到这两种连续失败且 ZIP 接近上限：
   先缩 `SZZSBJ_WFS_SETTLEMENT_LOOKBACK_DAYS`，再找通道负责人把超限码透出来。
+
+### WF-1 变更（2026-12-26）卖家未开通时按周复查
+
+沿用[公共网关决策](../docs/data-sources/decisions/finance-walmart-gateway-decision.md)和[结算利润决策第 12、15 条](../docs/data-sources/decisions/finance-settlement-profit-v3-decision.md)。保留现有 V3 网关、权限、审计、API 和快照表，无迁移。仅处理本次评价加速器采集的第一个请求（首屏 `*`）。HTTP 400 且 `provider_error.errors` 唯一条目为 Authorization / ERROR，描述明确表示卖家未加入该计划时，任务以 `empty` 结束，`error_code=WFS_REVIEW_SELLER_NOT_ENROLLED`。两处页面优先显示“未开通”。不存原文、不写快照、不增加失败次数。普通无商品仍为无原因码的 empty。
+
+按店从响应完成的 `finished_at` 起算 168 小时。预览和建单共用判断，满期后首次可用排期仅建一单。再次未开通则重新计时，已加入则恢复原采集。旧排队任务仅根据新响应判断。后续页、后续状态、其他计划、模糊错误与其他报表不改变处理。脱敏历史证据只确认关键词，英文整句用合成样本验证，不推断错误码。

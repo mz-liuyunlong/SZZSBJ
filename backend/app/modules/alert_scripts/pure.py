@@ -5,9 +5,13 @@ Kept free of I/O so the business thresholds can be reviewed and tested alone.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+
+VARIANT_PRODUCT_TAG = "变体产品"
+LISTING_ABNORMAL_STATUS = "SYSTEM PROBLEM"
 
 
 def classify_no_order(orders7: int, orders5: int, orders3: int) -> int | None:
@@ -80,3 +84,29 @@ def evaluate_no_ads(
     remind = no_ads_days <= max_remind_days
     escalate = no_ads_days >= 3 and ad_row_count == 0 and not already_escalated
     return NoAdsDecision(False, remind, escalate, no_ads_days)
+
+
+def product_tag_labels(product_tags_json: object) -> set[str]:
+    """Extract the ``label`` values from ``product_tags_json`` (JSONB array)."""
+    value = product_tags_json
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return set()
+    if not isinstance(value, list):
+        return set()
+    return {
+        str(tag.get("label"))
+        for tag in value
+        if isinstance(tag, dict) and tag.get("label") is not None
+    }
+
+
+def is_variant_product(product_tags_json: object) -> bool:
+    return VARIANT_PRODUCT_TAG in product_tag_labels(product_tags_json)
+
+
+def is_listing_abnormal(listing_status: object) -> bool:
+    """ARR-04/05 W-03: Listing 异常 follows the existing SYSTEM PROBLEM meaning."""
+    return str(listing_status or "").strip().upper() == LISTING_ABNORMAL_STATUS

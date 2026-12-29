@@ -12,11 +12,12 @@ const dateFormatter = new Intl.DateTimeFormat("sv-SE", {
 export function WooCreatedAtCell({ value }: { value: string }) {
   if (!value || !Number.isFinite(Date.parse(value))) return <Text type="secondary">—</Text>;
   const day = dateFormatter.format(new Date(value));
-  return <div title="商品创建日期（北京时间）">{day}</div>;
+  return <div title="日期（北京时间）">{day}</div>;
 }
 
 export function WooStockCell({ row }: { row: WooProductRow }) {
   const { stockStatus, stockQuantity, manageStock } = row;
+  if (row.platform === "shopify" && manageStock === false) return <Text type="secondary">未跟踪库存</Text>;
   const label = stockStatus === "instock" ? "有货" : stockStatus === "outofstock" ? "缺货" : stockStatus === "onbackorder" ? "可预订" : "未确认";
   const tone = stockStatus === "outofstock" ? "danger" : stockStatus === "onbackorder" ? "warning" : stockStatus === "instock" ? "success" : "secondary";
   // Never invent quantity from a stock flag; a reported zero is meaningful.
@@ -32,7 +33,7 @@ export function WooStockCell({ row }: { row: WooProductRow }) {
 
 export function WooDescriptionCell({ row }: { row: WooProductRow }) {
   // Key the state by product identity and sync timestamp so a recycled table cell cannot show another product.
-  return <DescriptionContent key={`${row.storeId}:${row.id}:${row.lastSyncedAt}`} row={row} />;
+  return <DescriptionContent key={`${row.platform ?? "woo"}:${row.storeId}:${row.id}:${row.lastSyncedAt}`} row={row} />;
 }
 
 function DescriptionContent({ row }: { row: WooProductRow }) {
@@ -43,13 +44,13 @@ function DescriptionContent({ row }: { row: WooProductRow }) {
   useEffect(() => {
     if (!open || !truncated || detail) return;
     const controller = new AbortController();
-    void fetchWooDescription(row.storeId, row.id, controller.signal).then(value => {
+    void fetchWooDescription(row.storeId, row.id, controller.signal, row.platform).then(value => {
       if (!controller.signal.aborted) setDetail(value);
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [open, truncated, detail, row.storeId, row.id]);
-  const points = detail?.points ?? row.points;
-  const count = row.pointCount ?? row.points.length;
+  }, [open, truncated, detail, row.platform, row.storeId, row.id]);
+  const points = detail?.points ?? row.points ?? [];
+  const count = row.pointCount ?? points.length;
   const short = detail?.shortDescription ?? row.shortDescription ?? "";
   const long = detail?.longDescription ?? row.longDescription ?? "";
   const hasLong = row.descriptionLength > 0;

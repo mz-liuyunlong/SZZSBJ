@@ -42,6 +42,7 @@ build() {
     hash=$(digest dist)
     printf '%s %s\n' "$commit" "$hash" > "$receipt.tmp"
     mv -f -- "$receipt.tmp" "$receipt"
+    printf 'FRONTEND_RECEIPT=%s:%s\n' "$commit" "$hash"
 }
 
 versions() {

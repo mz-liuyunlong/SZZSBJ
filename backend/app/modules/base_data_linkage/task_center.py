@@ -140,18 +140,15 @@ def _fence(session: Session, run_id: UUID) -> None:
 
 
 def batch_terminal(result: BatchOutcome) -> tuple[str, str | None, str | None]:
-    """Do not advertise completed linkage when any account work remains.
-
-    The existing task-center status enum has no partial state. Use an explicit
-    pending code on a non-success terminal run; the next scheduled run resumes
-    the durable queue. This is not a permanent failure of queued work.
-    """
+    """Report productive SKU batches separately from a fully drained queue."""
     if result.errors or result.failed:
         return (
             "failed",
             "BASE_LINKAGE_QUEUE_ERRORS",
             "基础数据联动存在失败或待重试任务",
         )
+    if result.sku_progress and result.succeeded and not result.running:
+        return "succeeded", None, None
     if result.queued or result.running:
         return (
             "failed",
@@ -217,7 +214,8 @@ def execute_linkage(service, run) -> None:
         run_id,
         "running",
         run.status,
-        run.error_code or "BASE_LINKAGE_QUEUE_DRAINED",
+        run.error_code
+        or ("BASE_LINKAGE_BATCH_PROGRESS" if result.queued else "BASE_LINKAGE_QUEUE_DRAINED"),
         safe_details=asdict(result),
     )
     session.commit()

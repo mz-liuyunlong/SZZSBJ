@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backendRequest } from "@/api/backendApi";
 import { PullAlerts, PullButton, PullRecordsDrawer } from "./ReportSync";
-import { pullBlockedReason, type ApiReportSyncStatus } from "./wfsFeesApi";
+import { pullBlockedReason, type ApiReportJob, type ApiReportSyncStatus } from "./wfsFeesApi";
 
 vi.mock("@/api/backendApi", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/backendApi")>()), backendRequest: vi.fn() }));
 
@@ -141,5 +141,43 @@ describe("拉取记录按店铺筛选（终审 P2）", () => {
     // antd 下拉里同一个选项有两个节点（无障碍列表 + 可见的选项），点可见的那个
     fireEvent.click((await screen.findAllByText("HK2613")).at(-1)!);
     await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).includes("store_code=HK2613"))).toBe(true));
+  });
+});
+
+describe("评论加速器未开通记录展示", () => {
+  const job = (patch: Partial<ApiReportJob> = {}): ApiReportJob => ({
+    id: "j1", store_code: "HK2612", report_type: "REVIEW_ACCELERATOR", period_start: "2026-11-01", period_end: "2026-11-30",
+    origin: "schedule", requested_by: "system", status: "empty", walmart_status: "READY", error_code: null, warnings: [], file_count: 0,
+    created_at: "2026-12-13T01:00:00Z", updated_at: "2026-12-13T02:00:00Z", finished_at: "2026-12-13T02:00:00Z", ...patch,
+  });
+  const renderJobs = async (items: ApiReportJob[]) => {
+    vi.mocked(backendRequest).mockResolvedValue({ data: { items, total: items.length, page: 1, page_size: 20 } } as never);
+    const rendered = wrap(<PullRecordsDrawer open onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByText("HK2612")).toHaveLength(items.length));
+    return rendered;
+  };
+
+  it("三项命中显示未开通和中文说明，不显示为空报告、失败或原始码", async () => {
+    const { container } = await renderJobs([job({ error_code: "WFS_REVIEW_SELLER_NOT_ENROLLED" })]);
+    expect(screen.getByText("未开通")).toBeTruthy();
+    expect(screen.getByText("该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。")).toBeTruthy();
+    expect(screen.queryByText("空报告")).toBeNull();
+    expect(screen.queryByText("失败")).toBeNull();
+    expect(container.innerHTML).not.toContain("WFS_REVIEW_SELLER_NOT_ENROLLED");
+  });
+
+  it("普通空报告仍显示空报告；类型、状态、错误码缺一时不判未开通", async () => {
+    await renderJobs([
+      job({ id: "plain-empty", error_code: null }),
+      job({ id: "other-type", report_type: "SETTLEMENT", error_code: "WFS_REVIEW_SELLER_NOT_ENROLLED" }),
+      job({ id: "other-status", status: "failed", error_code: "WFS_REVIEW_SELLER_NOT_ENROLLED" }),
+      job({ id: "other-code", error_code: "WFS_REPORT_HTTP_400" }),
+    ]);
+    expect(screen.queryByText("未开通")).toBeNull();
+    expect(screen.queryByText("该店铺尚未开通评论加速器，满 7 天后系统将按排期自动复查。")).toBeNull();
+    expect(screen.getAllByText("空报告")).toHaveLength(3);
+    expect(screen.getAllByText("失败")).toHaveLength(1);
+    expect(screen.getAllByText("WFS_REPORT_HTTP_400")).toHaveLength(1);
+    expect(screen.getByText("—")).toBeTruthy();
   });
 });
