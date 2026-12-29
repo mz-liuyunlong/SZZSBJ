@@ -17,6 +17,7 @@ import hashlib
 import json
 import pathlib
 import shutil
+import ssl
 import sys
 import zipfile
 
@@ -60,6 +61,33 @@ ZIP_TIMESTAMP = (2020, 1, 1, 0, 0, 0)
 MAX_ZIP_BYTES = 50 * 1024 * 1024
 
 
+# Public trust anchor only. Rotate the certificate, OpenSSL subject hash and DER pin together.
+REDIS_CA = "redis-ca/2e07983c.0"
+REDIS_CA_SHA256 = "c5665dfb4e10fb63e480a3839162ee6802ece180424dfc1675f182192ca38b33"
+
+
+def validate_redis_ca(raw: bytes) -> None:
+    try:
+        der = ssl.PEM_cert_to_DER_cert(raw.decode("ascii"))
+    except ValueError:
+        raise SystemExit("SCF_REDIS_CA_INVALID") from None
+    # Reject appended material even when the PEM decoder tolerates it.
+    if (
+        hashlib.sha256(der).hexdigest() != REDIS_CA_SHA256
+        or ssl.DER_cert_to_PEM_cert(der).encode("ascii") != raw
+    ):
+        raise SystemExit("SCF_REDIS_CA_INVALID")
+
+
+def read_redis_ca(directory: pathlib.Path) -> bytes:
+    path = directory / REDIS_CA
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise SystemExit("SCF_REDIS_CA_MISSING")
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    validate_redis_ca(raw)
+    return raw
+
+
 def main() -> None:
     if sys.version_info[:2] != (3, 10):
         raise SystemExit("SCF_BUILD_PYTHON310_REQUIRED")
@@ -85,6 +113,13 @@ def main() -> None:
     # Require a fresh dependency stage for every build.
     if (stage / "app").exists() or (stage / "index.py").exists():
         raise SystemExit("SCF_STAGE_MUST_CONTAIN_ONLY_DEPENDENCIES")
+
+    ca_dir = stage / "redis-ca"
+    if ca_dir.exists() or ca_dir.is_symlink():
+        raise SystemExit("SCF_REDIS_CA_STAGE_CONFLICT")
+    ca = read_redis_ca(pathlib.Path(__file__).resolve().parent)
+    ca_dir.mkdir()
+    (stage / REDIS_CA).write_bytes(ca)
 
     # Explicit source allowlist, no backend/__init__ side effects or live secrets.
     manifest = {"runtime": "python3.10", "handler": "index.main_handler", "modules": {}}
