@@ -9,6 +9,7 @@ import csv
 import io
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -589,3 +590,86 @@ def test_handler_with_no_store_to_run_schedules_and_dispatches_nothing(monkeypat
     assert handler.execute(run, _Interface()) == "failed"  # type: ignore[arg-type]
     assert run.error_code == "WFS_REPORT_NO_STORES"
     assert sent == [] and session.commits == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "key", "cursor", "override"),
+    [
+        (400, "review_accelerator_items", "*", {"description": "Seller not enrolled"}),
+        (400, "review_accelerator_items", "*", {"description": "Item not enrolled in program"}),
+        (
+            400,
+            "review_accelerator_items",
+            "*",
+            {"description": "Seller is not enrolled in Ads program"},
+        ),
+        (
+            400,
+            "review_accelerator_items",
+            "*",
+            {"description": "Seller may not be enrolled in program"},
+        ),
+        (400, "review_accelerator_items", "*", {"category": "Validation"}),
+        (400, "review_accelerator_items", "*", {"severity": None}),
+        (400, "review_accelerator_items", "next", {}),
+        (400, "report_requests_list", "*", {}),
+        (403, "review_accelerator_items", "*", {}),
+        (500, "review_accelerator_items", "*", {}),
+        (429, "review_accelerator_items", "*", {}),
+    ],
+)
+def test_review_not_enrolled_requires_exact_context(status, key, cursor, override):
+    entry = {
+        "category": "Authorization",
+        "severity": "ERROR",
+        "description": "Seller is not enrolled in this program.",
+        **override,
+    }
+    for detail in (None, {}, {"errors": [entry]}, {"errors": [entry, entry]}, {"errors": ["bad"]}):
+        response = SimpleNamespace(status_code=status, provider_error=detail)
+        kind = wm.RateLimited if status == 429 else wm.RemoteFailure
+        with pytest.raises(kind) as exc:
+            wm.call(
+                lambda *a, value=response, **kw: value,
+                "synthetic",
+                key,
+                params={"scrollId": cursor},
+            )
+        assert type(exc.value) is kind
+
+
+def test_review_not_enrolled_is_per_store_and_requires_a_single_error():
+    entry = {
+        "category": "Authorization",
+        "severity": "ERROR",
+        "description": "Seller is not enrolled in the Review Accelerator program. Please enroll.",
+    }
+    result = SimpleNamespace(status_code=400, provider_error={"errors": [entry, entry]})
+
+    def call():
+        wm.call(
+            lambda *a, **kw: result,
+            "synthetic",
+            "review_accelerator_items",
+            params={"scrollId": "*"},
+        )
+
+    with pytest.raises(wm.RemoteFailure) as exc:
+        call()
+    assert type(exc.value) is wm.RemoteFailure
+    result.provider_error = {"errors": [entry]}
+    with pytest.raises(wm.SellerNotEnrolled, match="^WFS_REPORT_HTTP_400$"):
+        call()
+    today = NOW.date()
+    old = ExistingJob(
+        A,
+        REVIEW_ACCELERATOR,
+        today,
+        today,
+        "empty",
+        today - timedelta(days=20),
+        "WFS_REVIEW_SELLER_NOT_ENROLLED",
+        NOW,
+    )
+    jobs = plan(today, [A, B], [old], now=NOW, review_accelerator_enabled=True)
+    assert [j.store_id for j in jobs if j.report_type == REVIEW_ACCELERATOR] == [B]

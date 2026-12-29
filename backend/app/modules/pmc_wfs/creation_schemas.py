@@ -13,6 +13,22 @@ Count = Annotated[int, Field(strict=True, ge=1, le=9999)]
 State = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "UNKNOWN", "PARTIAL"]
 
 
+class LabelRef(Strict):
+    operation_id: UUID
+    shipment_id: str = Field(min_length=1, max_length=128)
+
+
+class LabelBatch(Strict):
+    action: Literal["download", "print"]
+    items: list[LabelRef] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def unique_items(self):
+        if len({(i.operation_id, i.shipment_id) for i in self.items}) != len(self.items):
+            raise ValueError("duplicate shipment")
+        return self
+
+
 class OrderSelection(Strict):
     order_id: UUID
     expected_version: int = Field(strict=True, ge=1)

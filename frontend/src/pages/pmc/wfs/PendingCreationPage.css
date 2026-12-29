@@ -132,6 +132,46 @@
 
 @media (min-width: 1100px) {
   .wfs-create .management-stat-cards.wfs-create__cards {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.wfs-created .wfs-create__toolbar {
+  margin-bottom: 12px;
+}
+.wfs-created .wfs-create__toolbar .ant-select {
+  min-width: 135px;
+}
+@media (min-width: 1100px) {
+  .wfs-created .management-stat-cards.wfs-created__cards {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.wfs-create .wfs-create__table-shell {
+  flex-direction: column;
+}
+.wfs-create .wfs-create__table-shell > .ant-pro-table {
+  flex: 1 1 0;
+  height: auto;
+  min-width: 0;
+}
+.wfs-created .wfs-create__table-wrap {
+  min-height: 155px;
+}
+.wfs-created .ant-table-cell[rowspan]:not([rowspan="1"]) {
+  background: var(--admin-surface-soft);
+}
+
+@media (max-width: 1100px), (max-height: 730px) {
+  .wfs-created .wfs-create__page-card > .ant-card-body {
+    overflow-y: auto;
+  }
+  .wfs-created .wfs-create__table-wrap {
+    min-height: 320px;
+  }
+  .wfs-created .wfs-create__table-shell > .ant-pagination {
+    padding-inline: 8px;
+    flex-wrap: wrap;
   }
 }
