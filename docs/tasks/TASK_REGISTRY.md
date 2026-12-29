@@ -180,3 +180,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### OPS-SPLIT-1229-B · feat(deploy): 支持七容器按服务切换、独立验收和失败回退
 
 范围为发布规则、Compose、部署工具及其测试。按经审核的服务清单选择目标。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，feat/service-release-1229，工作树后缀 merge-release-1229，基线 639c428a。仅合并，不发布生产。
+
+### OPS-SPLIT-1229-C · test(deploy): 补充 247 七容器隔离部署和回退演练
+
+范围为隔离演练脚本和[测试记录](../delivery/split247/CODEX_HANDOFF.md)。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，test/service-release-247-1229，工作树后缀 merge-qa-1229，基线 f5c7c73c。仅合并，不发布生产。
