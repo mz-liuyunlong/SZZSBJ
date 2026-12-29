@@ -24,8 +24,8 @@ from app.modules.woocommerce_config.service import WooCommerceConfigError
 
 from .auto_publish_policy import (
     LEGACY_MARKERS,
+    SITE_BRANDS,
     RemoteProduct,
-    authorized_sites,
     normalize,
     valid_item_id,
 )
@@ -80,7 +80,7 @@ def rejection_code(status, value):
 
 class PublishGateway:
     def __init__(self, host: str, key: str, secret: str, heartbeat=lambda: None, *, retries=3):
-        if host not in authorized_sites():
+        if host not in SITE_BRANDS:
             fail("WOO_PUBLISH_HOST_NOT_ALLOWED")
         self.host = host
         try:
@@ -268,7 +268,7 @@ class PublishGateway:
 
     def _term(self, kind):
         path = BASE + "/" + kind
-        name = authorized_sites()[self.host]
+        name = SITE_BRANDS[self.host]
 
         def find():
             rows = self.pages(path, {"hide_empty": "false", "_fields": "id,name,parent"})

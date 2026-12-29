@@ -1,10 +1,9 @@
-import ShopifyPanel from "./ShopifyPanel";
 import { ApiOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import {
   Alert,
   Button,
   Card,
-  Empty, Dropdown, Popconfirm,
+  Empty,
   Form,
   Input,
   Modal,
@@ -29,10 +28,6 @@ import {
   type WooCommerceStore,
   type WooCommerceStoreWrite,
 } from "@/api/woocommerceConfigApi";
-
-import { loadSettings, saveShop, testShop, type ShopifySettings, type ShopifyStore } from "@/api/shopifyConfigApi";
-
-type StoreRow = WooCommerceStore & { shop?: ShopifyStore };
 
 interface StoreFormValues {
   name: string;
@@ -105,31 +100,6 @@ function WooCommerceIntegrationPanel() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
-  const [settings, setSettings] = useState<ShopifySettings>();
-  const [shopError, setShopError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<"edit" | "binding" | "details" | null>(null);
-  const close = () => { if (!busy) { setMode(null); setShopError(""); } };
-  const run = async (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setShopError("");
-    try {
-      await action();
-      setMode(null);
-      try { setSettings(await loadSettings()); }
-      catch { setSettings(undefined); setShopError("操作已提交，请刷新核实 Shopify 状态"); }
-    } catch (error) {
-      setShopError(requestFailureMessage(error));
-    } finally { setBusy(false); }
-  };
-  const refreshShop = useCallback(async () => {
-    setBusy(true);
-    setShopError("");
-    try { setSettings(await loadSettings()); }
-    catch { setSettings(undefined); setShopError("Shopify 配置读取失败，请刷新重试"); }
-    finally { setBusy(false); }
-  }, []);
-
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
@@ -154,7 +124,6 @@ function WooCommerceIntegrationPanel() {
           setLoadError(false);
           return;
         }
-        void refreshShop();
         void listWooCommerceStores()
           .then((rows) => {
             if (active) {
@@ -177,7 +146,7 @@ function WooCommerceIntegrationPanel() {
         }
       });
     return () => { active = false; };
-  }, [refreshShop]);
+  }, []);
 
   const openCreate = () => {
     setEditing(null);
@@ -290,20 +259,7 @@ function WooCommerceIntegrationPanel() {
     }
   };
 
-  const rows: StoreRow[] = [
-    ...stores,
-    ...(settings?.shops ?? []).map(shop => ({
-      shop, id: shop.id, name: "LYLHZRMDGC", store_url: shop.host, enabled: shop.enabled,
-      consumer_key_configured: true, consumer_secret_configured: true, last_test_at: shop.tested_at,
-      last_test_ok: shop.last_test_code ? shop.last_test_code === "OK" : null,
-      last_test_code: shop.last_test_code, updated_at: "",
-    })),
-  ].sort((a,b) => a.name.localeCompare(b.name));
-  const columns: ColumnsType<StoreRow> = [
-    { title: "平台", key: "platform", width: 150,
-      filters: ["WooCommerce","Shopify"].map(value => ({text:value,value})),
-      onFilter: (value,row) => value === (row.shop ? "Shopify" : "WooCommerce"),
-      render: (_,row) => row.shop ? <Tag color="green">Shopify</Tag> : <Tag color="purple">WooCommerce</Tag> },
+  const columns: ColumnsType<WooCommerceStore> = [
     {
       title: "店铺名称",
       dataIndex: "name",
@@ -314,10 +270,7 @@ function WooCommerceIntegrationPanel() {
       title: "店铺域名",
       dataIndex: "store_url",
       ellipsis: true,
-      render: (value: string, row) => <div>
-          <Typography.Text copyable={{ text: value }}>{value}</Typography.Text>
-          {row.shop?.domain && <div><Typography.Text type="secondary">{row.shop.domain}</Typography.Text></div>}
-        </div>,
+      render: (value: string) => <Typography.Text copyable={{ text: value }}>{value}</Typography.Text>,
     },
     {
       title: "密钥配置",
@@ -344,15 +297,7 @@ function WooCommerceIntegrationPanel() {
       title: "店铺状态",
       dataIndex: "enabled",
       width: 110,
-      render: (enabled: boolean, row) => row.shop ? (
-        <Popconfirm title={enabled ? "停用 Shopify 并关闭同步和上架任务？" : "启用 Shopify 连接？"}
-          description={enabled ? undefined : "先只读同步商品。售价加 2 美元的自动上架任务需单独开启。"}
-          disabled={busy || (!enabled && !row.last_test_ok)}
-          onConfirm={() => run(() => saveShop(row.shop, {host:row.store_url}, !enabled))}>
-          <Switch size="small" aria-label={enabled ? "停用 Shopify" : "启用 Shopify"} checked={enabled}
-            disabled={busy || (!enabled && !row.last_test_ok)} checkedChildren="启用" unCheckedChildren="停用" />
-        </Popconfirm>
-      ) : (
+      render: (enabled: boolean, row) => (
         <Switch
           size="small"
           checked={enabled}
@@ -375,14 +320,8 @@ function WooCommerceIntegrationPanel() {
     {
       title: "操作",
       key: "actions",
-      width: 220,
-      render: (_, row) => !canManage ? null : row.shop ? (
-        <Space size={4}>
-          <Button type="link" size="small" aria-label="测试 Shopify 连接" disabled={busy || row.enabled} onClick={() => void run(() => testShop(row.id))}>测试连接</Button>
-          <Button type="link" size="small" disabled={busy || row.enabled} onClick={() => setMode("edit")}>编辑</Button>
-          <Button type="link" size="small" onClick={() => setMode("details")}>详情</Button>
-        </Space>
-      ) : (
+      width: 170,
+      render: (_, row) => canManage ? (
         <Space size={4}>
           <Button
             type="link"
@@ -396,9 +335,8 @@ function WooCommerceIntegrationPanel() {
           <Button type="link" size="small" onClick={() => openEdit(row)}>
             {"编辑"}
           </Button>
-          {settings?.woo_id === row.id && <Button type="link" size="small" onClick={() => setMode("binding")}>已绑定</Button>}
         </Space>
-      ),
+      ) : null,
     },
   ];
 
@@ -409,7 +347,8 @@ function WooCommerceIntegrationPanel() {
         title={(
           <Space>
             <ApiOutlined />
-            <span>独立站店铺</span>
+            <span>WooCommerce</span>
+            <Tag>REST API v3</Tag>
           </Space>
         )}
         extra={(
@@ -417,19 +356,15 @@ function WooCommerceIntegrationPanel() {
             <Button
               icon={<ReloadOutlined />}
               loading={loading}
-              disabled={!canManage || busy}
-              onClick={() => { void refresh(); void refreshShop(); }}
+              disabled={!canManage}
+              onClick={() => void refresh()}
             >
               {"刷新"}
             </Button>
             {canManage ? (
-              <>
-                <Button disabled={!settings || busy || loadError} onClick={() => setMode("binding")}>上架目标</Button>
-                <Dropdown trigger={["click"]} menu={{items:[
-                  {key:"woo",label:"WooCommerce",onClick:openCreate},
-                  {key:"shop",label:"Shopify",disabled:!settings || busy || !!settings.shops.length,onClick:()=>setMode("edit")},
-                ]}}><Button type="primary" icon={<PlusOutlined />}>新增店铺</Button></Dropdown>
-              </>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                {"新增店铺"}
+              </Button>
             ) : null}
           </Space>
         )}
@@ -449,24 +384,22 @@ function WooCommerceIntegrationPanel() {
             showIcon
             message="店铺配置读取失败"
             description="请检查后端 API、本地数据库迁移和读取权限。页面不会使用测试数据替代真实配置。"
-            action={<Button size="small" onClick={() => { void refresh(); void refreshShop(); }}>重试</Button>}
+            action={<Button size="small" onClick={() => void refresh()}>重试</Button>}
           />
         ) : null}
         <div style={{ marginTop: 16 }}>
-          {shopError && !mode && <Alert type="error" message={shopError}/>}
-          <Table<StoreRow>
-            rowKey={row => (row.shop ? "shopify:" : "woo:") + row.id}
+          <Table<WooCommerceStore>
+            rowKey="id"
             size="small"
             loading={loading}
-            dataSource={rows}
+            dataSource={stores}
             columns={columns}
             pagination={{ pageSize: 10, showSizeChanger: false }}
-            locale={{ emptyText: <Empty description={loadError ? "店铺列表读取失败" : !canManage ? "暂无访问权限" : "尚未添加独立站店铺"} /> }}
-            scroll={{ x: 1280 }}
+            locale={{ emptyText: <Empty description={loadError ? "店铺列表读取失败" : !canManage ? "暂无访问权限" : "尚未添加 WooCommerce 店铺"} /> }}
+            scroll={{ x: 950 }}
           />
         </div>
       </Card>
-      {canManage && mode && settings && <ShopifyPanel stores={stores} settings={settings} mode={mode} close={close} run={run} busy={busy} error={shopError} />}
 
       <Modal
         title={editing ? "编辑 WooCommerce 店铺" : "新增 WooCommerce 店铺"}
