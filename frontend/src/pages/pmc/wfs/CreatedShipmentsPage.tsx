@@ -1,6 +1,6 @@
 import { DownloadOutlined, PrinterOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Card, DatePicker, Input, Select, Space, Typography, message } from "antd";
+import { Alert, Button, Card, DatePicker, Input, Modal, Table, Select, Space, Typography, message } from "antd";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -13,7 +13,7 @@ import { creationError, downloadCreationLabel, printCreationLabel } from "./crea
 import { canViewBoard } from "./shipmentBoardApi";
 import CreationRecords from "./CreationRecords";
 import CreatedShipmentsTable from "./CreatedShipmentsTable";
-import { ready, batchLabels, createdList, dispatchName, exportRows, type Filters, type Summary } from "./createdShipmentsApi";
+import { platformStatus, ready, batchLabels, createdList, dispatchName, exportRows, type Filters, type Summary } from "./createdShipmentsApi";
 import "./PendingCreationPage.css";
 
 const cards = [
@@ -81,7 +81,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
     <div className="wfs-create wfs-created">
       <Card size="small" className="wfs-create__page-card">
         <div className="wfs-create__title-row">
-          <div><h1>已创建货件</h1><Typography.Text type="secondary">按 Walmart 货件号查看分仓和箱唛，发货单与物流信息由领星同步。</Typography.Text></div>
+          <div><h1>已创建货件</h1><Typography.Text type="secondary">展示本系统和领星历史货件。历史货件仅供查询和导出，箱唛仅限本系统创建的货件。</Typography.Text></div>
           <Space><Button disabled={busy || list.isFetching} onClick={() => void refresh()}>刷新</Button>
             {canViewBoard(permissions) && <Button onClick={() => navigate("/pmc/wfs/shipments")}>WFS 货件看板</Button>}
           </Space>
@@ -121,7 +121,19 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         </div>
       </Card>
     </div>
-    {record && <CreationRecords orderId={record.order_id} storeId={record.store_id ?? undefined} rows={rows} rowsFresh={list.isSuccess && !list.isFetching}
+    {record?.source === "lingxing" && <Modal open width={820} footer={null}
+      title={`领星历史货件 · ${record.shipment_id}`} onCancel={() => open(undefined)}>
+      <p>{record.store_name ?? record.store_id} · {record.fc ?? "目的仓未知"} · {platformStatus(record) || "状态未知"}</p>
+      <Table size="small" pagination={{ pageSize: 10 }} scroll={{ x: 680 }}
+        dataSource={record.history_items?.map((item, key) => ({ ...item, key }))}
+        locale={{ emptyText: "暂无商品明细" }}
+        columns={[
+          { title: "SKU", dataIndex: "sku" }, { title: "MSKU", dataIndex: "msku" },
+          { title: "GTIN", dataIndex: "gtin" }, { title: "品名", dataIndex: "product_name" },
+          { title: "申报件数", dataIndex: "declared_qty", width: 100, render: value => value ?? "—" },
+        ]} />
+    </Modal>}
+    {record && record.source !== "lingxing" && <CreationRecords orderId={record.order_id} storeId={record.store_id ?? undefined} rows={rows} rowsFresh={list.isSuccess && !list.isFetching}
       rowsError={list.isError} scope={scope} permissions={permissions} canRecover={action => ["download", "print", "labels"].includes(action) && may(action)}
       canViewBoard={canViewBoard(permissions)} onClose={() => open(undefined)} onRefresh={refresh} />}
   </PageShell>;
