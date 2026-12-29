@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
 import { apiDocModules } from "@/pages/data-center/apiDocsMockData";
+import { patrolPrompt } from "./syncPatrolDocs";
 import {
   filterApiDocs,
   flattenApiDocs,
@@ -223,6 +224,30 @@ function ApiDocsPage({ page }: ApiDocsPageProps) {
                     <Button type="primary" onClick={() => setDebugOpen(true)}>调试接口</Button>
                   </Space>
                 </div>
+                {selectedApi.id === "sync-failures" && (
+                  <section className="api-docs__doc-section">
+                    <h3>Agent 巡检提示词</h3>
+                    <Input.TextArea
+                      aria-label="Agent 巡检提示词"
+                      readOnly
+                      rows={5}
+                      value={patrolPrompt}
+                      onFocus={(event) => event.currentTarget.select()}
+                    />
+                    <Button
+                      style={{ marginTop: 8 }}
+                      icon={<CopyOutlined aria-hidden="true" />}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(patrolPrompt);
+                          void messageApi.success("已复制巡检提示词");
+                        } catch {
+                          void messageApi.warning("请点击上方提示词并手动复制");
+                        }
+                      }}
+                    >复制巡检提示词</Button>
+                  </section>
+                )}
                 <div className="api-docs__detail-grid">
                   <section className="api-docs__doc-section">
                     <h3>这个接口干嘛的</h3>

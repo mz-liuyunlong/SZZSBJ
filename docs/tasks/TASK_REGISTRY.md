@@ -168,3 +168,7 @@ Registry Status: `draft; approved only after owner review and merge`
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
+
+### SYNC-PATROL-1229 · 同步异常只读巡检
+
+testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-1229，origin/main@2c5235b6。[PRP](../../PRPs/sync-patrol.md)。白名单为 PRPs/sync-patrol*.md、docs/data-sources/decisions/sync-patrol-decision.md、docs/api/sync-patrol.md、本文登记。已批准本地实现，含 integration_sync 读接口、测试、API文档页、计划、接口登记与交接。含已批准的测试站 SSH 白名单命令与测试。已发布测试站。Explicitly not implemented：生产发布、业务写操作及外发。

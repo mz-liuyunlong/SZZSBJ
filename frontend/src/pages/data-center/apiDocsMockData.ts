@@ -4,6 +4,7 @@ import { keywordPlanningApiDocs } from "./keywordPlanningApiDocs";
 import { notificationPilotApiDocs } from "./notificationPilotApiDocs";
 import { wfsReportApiDocs } from "./wfsReportApiDocs";
 import { adsReconciliationDocs } from "./adsReconciliationDocs";
+import { syncPatrolDocs } from "./syncPatrolDocs";
 import { studioDocs } from "./studioDocs";
 import { notificationMetricsApiDocs } from "./notificationMetricsApiDocs";
 
@@ -352,6 +353,7 @@ export const apiDocModules: ApiDocModule[] = [
     desc: "同步任务、导入导出、预警中心和API文档相关接口",
     levels: [
       wfsReportApiDocs,
+      syncPatrolDocs,
       {
         name: "API文档",
         desc: "接口目录、OpenAPI、错误码和权限说明",

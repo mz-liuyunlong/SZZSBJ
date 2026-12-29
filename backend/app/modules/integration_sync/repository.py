@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select, text, tuple_
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, load_only
 
 from app.celery_app import integration_sync_execution_queue_enabled
 from app.modules.integration_sync.execution_registry import (
@@ -501,6 +501,51 @@ class IntegrationSyncRepository:
             .group_by(IntegrationSyncRun.interface_id, IntegrationSyncRun.source_account_ref)
         ).all()
         return latest, [(row[0], row[1], int(row[2]), int(row[3]), int(row[4])) for row in counts]
+
+    def list_failures(
+        self,
+        account_refs: frozenset[str],
+        start: datetime,
+        end: datetime,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[IntegrationSyncRun], int]:
+        run = IntegrationSyncRun
+        # A long-running sync can finish well after the poll that saw its creation.
+        occurred = func.coalesce(run.finished_at, run.created_at)
+        statement = (
+            select(run)
+            .options(
+                load_only(
+                    run.id,
+                    run.provider,
+                    run.interface_key,
+                    run.status,
+                    run.finished_at,
+                    run.created_at,
+                    run.work_items_failed,
+                    run.work_items_succeeded,
+                    run.error_code,
+                    run.retry_of_run_id,
+                    raiseload=True,
+                )
+            )
+            .where(
+                run.source_account_ref.in_(account_refs),
+                occurred >= start,
+                occurred < end,
+                or_(
+                    run.status == "failed",
+                    and_(run.status == "succeeded", run.work_items_failed > 0),
+                ),
+            )
+            .order_by(occurred, run.id)
+        )
+        # Count only matching IDs. A subquery over the entity would select raw error text.
+        count = statement.with_only_columns(func.count(run.id)).order_by(None)
+        total = int(self.session.scalar(count) or 0)
+        rows = self.session.scalars(statement.offset((page - 1) * page_size).limit(page_size))
+        return list(rows.all()), total
 
     def list_runs(
         self,

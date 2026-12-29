@@ -17,6 +17,7 @@ from app.modules.integration_sync.models import (
     IntegrationSyncAnomalyAudit,
     utc_now,
 )
+from app.modules.integration_sync.patrol_prompt import PATROL_PROMPT
 from app.modules.integration_sync.schemas import (
     BackfillRequest,
     InterfaceListData,
@@ -29,6 +30,8 @@ from app.modules.integration_sync.schemas import (
     SyncConfigListQuery,
     SyncConfigRead,
     SyncConfigUpdate,
+    SyncFailureData,
+    SyncFailureQuery,
     SyncRunCreated,
     SyncRunListData,
     SyncRunListQuery,
@@ -373,6 +376,31 @@ def get_sync_dashboard(
 ) -> SuccessEnvelope[SyncTaskDashboardData, ReadMeta]:
     data = IntegrationSyncService(session).task_dashboard(account_refs, actor_ref=principal.user_id)
     return success_response(request, data=data, meta=_meta("gov_integration_sync_runs"))
+
+
+@router.get(
+    "/sync-failures",
+    response_model=SuccessEnvelope[SyncFailureData, ReadMeta],
+    responses=READ_ERRORS,
+    operation_id="listIntegrationSyncFailures",
+    summary="同步异常巡检",
+    description="只读运行异常，不代表当前未恢复。\n\n### Agent 巡检提示词\n\n" + PATROL_PROMPT,
+)
+def list_sync_failures(
+    request: Request,
+    query: Annotated[SyncFailureQuery, Query()],
+    session: db_session,
+    _: read_principal,
+    account_refs: source_scope,
+) -> SuccessEnvelope[SyncFailureData, ReadMeta]:
+    data, total = IntegrationSyncService(session).list_failures(query, account_refs)
+    return success_response(
+        request,
+        data=data,
+        meta=_meta(
+            "gov_integration_sync_runs", page=query.page, page_size=query.page_size, total=total
+        ),
+    )
 
 
 @router.get(

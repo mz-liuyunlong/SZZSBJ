@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -226,6 +226,35 @@ class SyncTaskTodayStat(StrictSchema):
 class SyncTaskDashboardData(StrictSchema):
     latest_runs: list[SyncRunRead]
     today_stats: list[SyncTaskTodayStat]
+
+
+class SyncFailureQuery(PageQuery):
+    from_at: datetime
+    to_at: datetime
+
+    @model_validator(mode="after")
+    def validate_window(self) -> Self:
+        if self.from_at.utcoffset() is None or self.to_at.utcoffset() is None:
+            raise ValueError("UTC offsets required")
+        if not timedelta(0) < self.to_at - self.from_at <= timedelta(days=1):
+            raise ValueError("Expected a positive interval of at most 24 hours")
+        return self
+
+
+class SyncFailureRead(StrictSchema):
+    run_id: UUID
+    provider: str
+    interface_key: str
+    status: Literal["failed", "succeeded"]
+    category: Literal["timeout", "partial", "failed"]
+    occurred_at: datetime
+    time_source: Literal["finished_at", "created_at"]
+    work_items_failed: int
+    retry_of_run_id: UUID | None
+
+
+class SyncFailureData(StrictSchema):
+    items: list[SyncFailureRead]
 
 
 class SyncRunListQuery(PageQuery):
