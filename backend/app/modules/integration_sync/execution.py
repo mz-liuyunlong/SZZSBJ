@@ -23,6 +23,7 @@ from app.modules.integration_sync.data_pages_real_sync import (
     DataPagesRealSyncError,
     DataPagesRealSyncSummary,
     data_pages_client,
+    notify_listing_inventory_synced,
 )
 from app.modules.integration_sync.data_pages_sample_isolation import (
     SampleIsolation,
@@ -1356,6 +1357,7 @@ class SyncRunExecutionService:
             created_since = utc_now()
             runner.summary.mart_listing_rows = runner._refresh_listing_mart()
             runner.session.commit()
+            notify_listing_inventory_synced(runner.session, runner.summary.listing_rows)
 
         # Independent transaction: do not roll back the successful source sync
         # or replay its full daily evaluation when initialization is deferred.
