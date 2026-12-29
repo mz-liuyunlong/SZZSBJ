@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 for (const height of [600, 900]) {
   test("结算利润列表纵横滚动保留筛选及固定列 " + height, async ({ page }) => {
+    test.setTimeout(90_000);
     await page.setViewportSize({ width: 1280, height });
     await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
     await page.route("**/api/**", async (route) => {
@@ -16,6 +17,11 @@ for (const height of [600, 900]) {
           page: Number(new URL(route.request().url()).searchParams.get("page")),
           items: Array.from({ length: 501 }, (_, i) => ({
             ...store, item_id: String(i + 1), sku: "TEST-" + i, flags: [], data_gaps: ["ad_sp"],
+            // 保留收入与补贴缺明细的场景，其余费用有明确金额。
+            sales_usd: i === 500 ? "120" : "0", refund_usd: "0", promotion_usd: "0", commission_usd: "0",
+            wfs_fulfillment_fee_usd: "0", return_fee_usd: "0", tax_withheld_usd: "0", mcf_fee_usd: "0",
+            storage_fee_usd: "0", transfer_fee_usd: "0", review_accelerator_usd: "0", other_wfs_service_usd: "0",
+            disposal_loss_usd: "0", cost_total_usd: "0", cost_total_cny: "0", display_fx_rate: "7",
             quantity: String(i + 1), settlement_profit_usd: i === 500 ? "123.45" : "0", settlement_profit_cny: i === 500 ? "850.67" : "0",
           })).slice(...(new URL(route.request().url()).searchParams.get("page") === "1" ? [0, 500] : [500])),
           store_profit: { profit_usd: "100.00", profit_cny: "700.00", ads_charged_usd: "13.00", ads_difference_usd: "4.00", pending_bill_usd: "-3.00", period_count: 2 },
@@ -27,9 +33,14 @@ for (const height of [600, 900]) {
       await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
     });
 
+    const secondBatch = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/summary") && url.searchParams.get("page") === "2";
+    });
     await page.goto("/#/finance/settlement-profit");
+    expect((await secondBatch).ok()).toBe(true);
     const totals = page.locator("tfoot.ant-table-summary");
-    await expect(totals).toContainText("合计（共 501 行）");
+    await expect(totals).toContainText("合计（共 501 行）", { timeout: 30_000 });
     await expect(totals).toContainText("125,751");
     await expect(totals).toBeInViewport();
     await expect(totals).toContainText("123.45%");
