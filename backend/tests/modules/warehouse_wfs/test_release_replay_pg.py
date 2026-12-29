@@ -1001,7 +1001,8 @@ def test_sku_all_history_writes_at_sale_month_rate(sku_db, monkeypatch):
     ).one() == (260, 130, 260)
 
 
-def test_normal_observation_is_not_a_recovery(sku_db, monkeypatch):
+@pytest.mark.parametrize("stale", [(), (2,), (1, 2, 3), (4,), (1, 2, 3, 4)])
+def test_normal_observation_is_not_a_recovery(sku_db, monkeypatch, stale):
     from dataclasses import replace
 
     from app.modules.base_data_linkage import scoped
@@ -1030,7 +1031,8 @@ def test_normal_observation_is_not_a_recovery(sku_db, monkeypatch):
             ('b','s','i1','m1','2019-12-31',5,3,true),
             ('a','s','i2','m2','2019-12-28',5,3,true),
             ('a','s','i2','m2','2019-12-31',3,3,true),
-            ('a','s','i3','m3','2019-12-28',5,3,true);
+            ('a','s','i3','m3','2019-12-28',5,3,true),
+            ('a','s','i4','m4','2019-12-28',5,3,true);
         UPDATE mart_daily_sales_item_day SET sales_currency_code='USD',
             wfs_fee_currency_code='USD',wfs_fee_expected_total_amount=6
             WHERE source_account_ref='a';
@@ -1039,21 +1041,48 @@ def test_normal_observation_is_not_a_recovery(sku_db, monkeypatch):
             wfs_fee_total_amount=0,wfs_fee_expected_total_amount=0 WHERE local_sku='sku4'
             AND source_account_ref='a';
     """)
+    if stale:
+        db.execute(
+            text("""UPDATE mart_daily_sales_item_day SET wfs_fee_source='wfs_anomaly_period',
+                source_lineage_json=jsonb_build_object('wfs_protected_base_usd','5',
+                                                        'wfs_period_nonstandard',false),
+                wfs_fee_unit_amount=5,wfs_fee_total_amount=5*cost_quantity
+                WHERE source_account_ref='a' AND local_sku=ANY(:skus)"""),
+            dict(skus=[f"sku{i}" for i in stale]),
+        )
     db.commit()
-    for _ in range(2):
+    first = None
+    for attempt in range(3):
+        if attempt:
+            requeue_sku_work(db)
         result = drain_sku(db, [])
         assert result.succeeded == 4 and not result.errors
-        assert db.execute(
+        rows = db.execute(
             text("""SELECT d.local_sku,d.wfs_fee_expected_unit_amount,d.wfs_fee_total_amount,
-                p.wfs_fee_total_amount,d.gross_profit_amount IS NOT DISTINCT FROM
-                p.gross_profit_amount
+                p.wfs_fee_total_amount AS sku_fee,d.gross_profit_amount,
+                p.gross_profit_amount AS profit,
+                d.wfs_fee_source,d.wfs_low_price_surcharge_amount,d.gross_margin,p.gross_margin,
+                d.roi,p.roi,d.wfs_fee_expected_total_amount,d.wfs_fee_unit_amount,
+                d.source_lineage_json->>'wfs_protected_base_usd' AS protected_base
                 FROM mart_daily_sales_item_day d JOIN mart_order_profit_sku_day p
                 USING(source_account_ref,business_date_la,local_sku)
                 WHERE d.source_account_ref='a' ORDER BY 1""")
-        ).all() == [
-            ("sku1", 4, 8, 8, True),
-            ("sku2", 4, 8, 8, True),
-            ("sku3", 3, 6, 6, True),
-            ("sku4", 4, 0, 0, True),
+        ).all()
+        assert [tuple(r[:4]) for r in rows] == [
+            ("sku1", 4, 8, 8),
+            ("sku2", 4, 8, 8),
+            ("sku3", 3, 6, 6),
+            ("sku4", 4, 0, 0),
         ]
-        requeue_sku_work(db)
+        for r in rows:
+            assert r.profit is not None and r.gross_profit_amount == r.profit
+            assert r.wfs_fee_source == "product_management"
+            assert r.wfs_low_price_surcharge_amount == 0
+            assert r.wfs_fee_expected_total_amount == r.sku_fee
+            assert r.wfs_fee_unit_amount == r.wfs_fee_expected_unit_amount
+            assert r.protected_base is None
+        assert rows[2].profit - rows[1].profit == 2
+        assert rows[3].profit == 0
+        if first is None:
+            first = rows
+        assert rows == first

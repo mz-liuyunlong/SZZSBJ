@@ -14,7 +14,7 @@ ZERO = Decimal(0)
 
 
 def recovery_bases(db, account, day, rows, rates):
-    """After #534 restores a row, only a preceding anomaly proves a recovery."""
+    """Require the same transition evidence before and after #534 restores a row."""
     today = getattr(rates, "normal_today", {})
     if not today:
         return {}
@@ -22,15 +22,20 @@ def recovery_bases(db, account, day, rows, rates):
         key(row)
         for row in rows
         if key(row) in today
-        and row["wfs_fee_source"] == "product_management"
-        and row["wfs_fee_expected_unit_amount"] == today[key(row)]
+        # Match #534's positive-quantity scope. A zero-quantity row follows
+        # ordinary pricing and still goes through the shared WFS ledger guard.
         and (row["cost_quantity"] or ZERO) > 0
+        and (
+            row["wfs_fee_source"] == "wfs_anomaly_period"
+            or (
+                row["wfs_fee_source"] == "product_management"
+                and row["wfs_fee_expected_unit_amount"] == today[key(row)]
+            )
+        )
     }
-    recovered = {
-        key(row): today[key(row)]
-        for row in rows
-        if row["wfs_fee_source"] == "wfs_anomaly_period" and key(row) in today
-    }
+    # A stale anomaly label alone cannot prove a transition. Otherwise the
+    # first replay clears the label and the second can choose a different fee.
+    recovered = {}
     if not candidates:
         return recovered
     # One lookup per batch. Select the latest observation BEFORE testing for
