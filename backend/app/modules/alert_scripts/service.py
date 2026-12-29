@@ -21,7 +21,9 @@ from sqlalchemy.orm import Session
 from .pure import (
     classify_no_order,
     evaluate_no_ads,
+    is_listing_abnormal,
     is_low_margin,
+    is_variant_product,
     is_wfs_first_available,
 )
 
@@ -31,6 +33,7 @@ UNPUBLISHED_STATUSES = frozenset(
     {"离线", "下线", "未上架", "UNPUBLISHED", "unpublished", "OFFLINE", "offline"}
 )
 LOW_MARGIN_THRESHOLD = Decimal("8")
+CLEARANCE_EXCLUDED_STATUSES = frozenset({"running", "done"})
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,7 @@ class Evaluation:
     broadcasts: dict[str, str] = field(default_factory=dict)
     escalation_keys: tuple[str, ...] = ()
     render_escalation: Callable[[set[str]], str] | None = None
+    extra_body: str | None = None
 
 
 def _dec(value: Any) -> Decimal:
@@ -67,6 +71,31 @@ def _latest_inventory_date(session: Session) -> date | None:
     return session.scalar(
         text("SELECT max(snapshot_date_la) FROM fact_walmart_listing_inventory_daily")
     )
+
+
+def _clearance_excluded_keys(session: Session) -> set[tuple[str, str, str]]:
+    """SALE-04 W-02: keys with an approved/in-progress clearance application.
+
+    The status pair follows the T2 W-02 working definition (D-10 pending):
+    ``biz_clearance_applications.status IN ('running', 'done')`` matches the
+    approved ``clearance_request`` approval count in the snapshot (89).
+    """
+    if not session.scalar(text("SELECT to_regclass('biz_clearance_applications') IS NOT NULL")):
+        return set()
+    rows = session.execute(
+        text(
+            """
+            SELECT source_account_ref, store_id, item_id
+            FROM biz_clearance_applications
+            WHERE status IN ('running', 'done')
+            """
+        )
+    ).all()
+    return {
+        (str(row[0]), str(row[1]), str(row[2]))
+        for row in rows
+        if row[0] is not None and row[1] is not None and row[2] is not None
+    }
 
 
 def _owner_index(session: Session) -> dict[tuple[str, str], tuple[str, str]]:
@@ -292,20 +321,30 @@ def evaluate_sale_no_order(session: Session, now: datetime) -> Evaluation:
 
     owners, open_ids = _owner_index(session), _owner_open_ids(session)
     label = {7: "近7天没出单", 5: "近5天没出单", 3: "近3天没出单"}
+
+    def line(r: dict[str, Any]) -> str:
+        return (
+            f"- [{label[r['bucket']]}] {r['store_name'] or ''} / SKU {r['local_sku'] or ''} / "
+            f"MSKU {r['msku'] or ''} / {r['local_name'] or ''}（WFS "
+            f"{r['wfs_available_quantity']}，非WFS {r['available_quantity']}）"
+        )
+
     messages, unmatched = _group_messages(
         "SALE-01/02/03",
         candidates,
         owners,
         open_ids,
         f"【不出单产品通报】数据日 {data_date}",
-        lambda r: (
-            f"- [{label[r['bucket']]}] {r['store_name'] or ''} / SKU {r['local_sku'] or ''} / "
-            f"MSKU {r['msku'] or ''} / {r['local_name'] or ''}（WFS "
-            f"{r['wfs_available_quantity']}，非WFS {r['available_quantity']}）"
-        ),
+        line,
     )
     stats["owner_unmatched_skipped"] = unmatched
-    return Evaluation("SALE-01/02/03", data_date, messages, stats)
+    extra_body = None
+    if candidates:
+        extra_body = "\n".join(
+            [f"【不出单产品通报】数据日 {data_date}（群版汇总，共 {len(candidates)} 个）"]
+            + [line(row) for row in candidates]
+        )
+    return Evaluation("SALE-01/02/03", data_date, messages, stats, extra_body=extra_body)
 
 
 def evaluate_sale_low_margin(session: Session, now: datetime) -> Evaluation:
@@ -352,7 +391,13 @@ def evaluate_sale_low_margin(session: Session, now: datetime) -> Evaluation:
         .all()
     )
 
-    stats = {"rows": len(rows), "archived_skipped": 0, "lifecycle_skipped": 0}
+    clearance_keys = _clearance_excluded_keys(session)
+    stats = {
+        "rows": len(rows),
+        "archived_skipped": 0,
+        "lifecycle_skipped": 0,
+        "clearance_skipped": 0,
+    }
     candidates: list[dict[str, Any]] = []
     for raw in rows:
         row = dict(raw)
@@ -361,6 +406,9 @@ def evaluate_sale_low_margin(session: Session, now: datetime) -> Evaluation:
             continue
         if (row.get("lifecycle_status") or "") in {"测品期", "清货期"}:
             stats["lifecycle_skipped"] += 1
+            continue
+        if (row["source_account_ref"], row["store_id"], row["item_id"]) in clearance_keys:
+            stats["clearance_skipped"] += 1
             continue
         if not is_low_margin(row["sales_amount"], row["gross_profit_amount"], LOW_MARGIN_THRESHOLD):
             continue
@@ -460,6 +508,7 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
                 """
             SELECT f.source_account_ref, f.store_id, f.item_id, f.msku, f.launch_date_cn,
                    l.store_name, l.local_sku, l.local_name,
+                   l.product_tags_json, l.listing_status, l.product_tags_match_status,
                    COALESCE(SUM(a.ad_spend_amount),0) AS ad_spend_sum,
                    COALESCE(SUM(a.num_ads_shown),0) AS impressions_sum,
                    count(a.id) AS ad_row_count
@@ -472,7 +521,7 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
              AND a.item_id=f.item_id
              AND a.business_date_la BETWEEN f.launch_date_cn AND :data_through
             WHERE f.launch_date_cn IS NOT NULL
-            GROUP BY 1,2,3,4,5,6,7,8
+            GROUP BY 1,2,3,4,5,6,7,8,9,10,11
             ORDER BY f.launch_date_cn
             """
             ),
@@ -490,11 +539,27 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
                 text("SELECT object_key FROM ops_alert_script_marks WHERE rule_code='ARR-05'")
             )
         }
-    stats = {"rows": len(rows), "remind": 0, "escalate": 0, "resolved": 0}
+    stats = {
+        "rows": len(rows),
+        "remind": 0,
+        "escalate": 0,
+        "resolved": 0,
+        "variant_skipped": 0,
+        "listing_abnormal_skipped": 0,
+        "tag_unmatched": 0,
+    }
     remind_rows: list[dict[str, Any]] = []
     escalate_rows: list[dict[str, Any]] = []
     for raw in rows:
         row = dict(raw)
+        if is_variant_product(row.get("product_tags_json")):
+            stats["variant_skipped"] += 1
+            continue
+        if is_listing_abnormal(row.get("listing_status")):
+            stats["listing_abnormal_skipped"] += 1
+            continue
+        if (row.get("product_tags_match_status") or "matched") != "matched":
+            stats["tag_unmatched"] += 1
         decision = evaluate_no_ads(
             sellable_date=row["launch_date_cn"],
             data_through=data_through,
