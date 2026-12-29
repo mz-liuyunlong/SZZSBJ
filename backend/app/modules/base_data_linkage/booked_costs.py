@@ -3,24 +3,66 @@
 import json
 from decimal import Decimal
 
+from sqlalchemy import text
+
 from app.modules.base_data_linkage.replay_guard import ERROR
 from app.modules.integration_sync import data_pages_business_rules_v2 as v
 from app.modules.warehouse_wfs.order_surcharge import key
+from app.modules.warehouse_wfs.settled_basis import period_adjustment
 
 ZERO = Decimal(0)
 
 
-def preserve_bookings(row, values, rates):
-    """Use the original ledger inputs without editing the live sync calculator."""
-    identity = key(row)
-    normal = getattr(rates, "normal_today", {}).get(identity)
-    recovery = normal is not None and (
-        row["wfs_fee_source"] == "wfs_anomaly_period"
-        or (
-            row["wfs_fee_source"] == "product_management"
-            and row["wfs_fee_expected_unit_amount"] == normal
-        )
+def recovery_bases(db, account, day, rows, rates):
+    """After #534 restores a row, only a preceding anomaly proves a recovery."""
+    today = getattr(rates, "normal_today", {})
+    if not today:
+        return {}
+    candidates = {
+        key(row)
+        for row in rows
+        if key(row) in today
+        and row["wfs_fee_source"] == "product_management"
+        and row["wfs_fee_expected_unit_amount"] == today[key(row)]
+        and (row["cost_quantity"] or ZERO) > 0
+    }
+    recovered = {
+        key(row): today[key(row)]
+        for row in rows
+        if row["wfs_fee_source"] == "wfs_anomaly_period" and key(row) in today
+    }
+    if not candidates:
+        return recovered
+    # One lookup per batch. Select the latest observation BEFORE testing for
+    # abnormality, otherwise an older closed period could pin every normal day.
+    prior = db.execute(
+        text("""
+        SELECT k.store_id,k.item_id,k.msku,p.charged_base,p.standard_base
+        FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(store_id text,item_id text,msku text)
+        CROSS JOIN LATERAL (
+            SELECT r.charged_base,r.standard_base FROM ops_wfs_operating_rates r
+            WHERE r.source_account_ref=:account AND r.store_id=k.store_id
+              AND r.item_id=k.item_id AND r.msku=k.msku AND r.sale_day<:day
+            ORDER BY r.sale_day DESC LIMIT 1
+        ) p
+        """),
+        dict(
+            account=account,
+            day=day,
+            keys=json.dumps([dict(store_id=s, item_id=i, msku=m) for s, i, m in candidates]),
+        ),
     )
+    for store, item, msku, charged, standard in prior:
+        if period_adjustment(charged, standard):
+            identity = store, item, msku
+            recovered[identity] = today[identity]
+    return recovered
+
+
+def preserve_bookings(row, values, recoveries):
+    """Use the original ledger inputs without editing the live sync calculator."""
+    normal = recoveries.get(key(row))
+    recovery = normal is not None
     if recovery:
         # A recovery and an immediately following SKU refresh must agree even
         # when today's catalog uses a different standard. Keep the new evidence

@@ -999,3 +999,61 @@ def test_sku_all_history_writes_at_sale_month_rate(sku_db, monkeypatch):
         JOIN fact_lingxing_fx_rate f ON f.rate_month=to_char(d.business_date_la,'YYYY-MM')
         WHERE d.source_account_ref='a'""")
     ).one() == (260, 130, 260)
+
+
+def test_normal_observation_is_not_a_recovery(sku_db, monkeypatch):
+    from dataclasses import replace
+
+    from app.modules.base_data_linkage import scoped
+
+    db = sku_db
+    seed_cost_work(db, monkeypatch, 4)
+    loader = scoped.v.load_daily_sales_costs
+
+    def repriced(*args, **kwargs):
+        return {
+            name: replace(cost, wfs_fee_unit_usd=D(4))
+            for name, cost in loader(*args, **kwargs).items()
+        }
+
+    monkeypatch.setattr(scoped.v, "load_daily_sales_costs", repriced)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", True)
+    monkeypatch.setattr(lp, "load_day", lambda *args: {})
+    # Same booked price on all rows. Only i3 follows an unresolved anomaly.
+    db.connection().exec_driver_sql("""
+        CREATE TEMP TABLE ops_wfs_operating_rates(source_account_ref text,store_id text,
+            item_id text,msku text,sale_day date,charged_base numeric,standard_base numeric,
+            low_price_applicable boolean);
+        INSERT INTO ops_wfs_operating_rates
+        SELECT 'a','s','i'||i,'m'||i,'2020-01-01',3,3,true FROM generate_series(1,4) i;
+        INSERT INTO ops_wfs_operating_rates VALUES
+            ('b','s','i1','m1','2019-12-31',5,3,true),
+            ('a','s','i2','m2','2019-12-28',5,3,true),
+            ('a','s','i2','m2','2019-12-31',3,3,true),
+            ('a','s','i3','m3','2019-12-28',5,3,true);
+        UPDATE mart_daily_sales_item_day SET sales_currency_code='USD',
+            wfs_fee_currency_code='USD',wfs_fee_expected_total_amount=6
+            WHERE source_account_ref='a';
+        UPDATE mart_daily_sales_item_day SET sales_qty=0,cost_quantity=0,sales_amount=0,
+            gross_sales_qty=0,gross_sales_amount=0,commission_fee_amount=0,
+            wfs_fee_total_amount=0,wfs_fee_expected_total_amount=0 WHERE local_sku='sku4'
+            AND source_account_ref='a';
+    """)
+    db.commit()
+    for _ in range(2):
+        result = drain_sku(db, [])
+        assert result.succeeded == 4 and not result.errors
+        assert db.execute(
+            text("""SELECT d.local_sku,d.wfs_fee_expected_unit_amount,d.wfs_fee_total_amount,
+                p.wfs_fee_total_amount,d.gross_profit_amount IS NOT DISTINCT FROM
+                p.gross_profit_amount
+                FROM mart_daily_sales_item_day d JOIN mart_order_profit_sku_day p
+                USING(source_account_ref,business_date_la,local_sku)
+                WHERE d.source_account_ref='a' ORDER BY 1""")
+        ).all() == [
+            ("sku1", 4, 8, 8, True),
+            ("sku2", 4, 8, 8, True),
+            ("sku3", 3, 6, 6, True),
+            ("sku4", 4, 0, 0, True),
+        ]
+        requeue_sku_work(db)

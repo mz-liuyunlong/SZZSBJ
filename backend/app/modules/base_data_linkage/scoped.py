@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 
 from app.modules.base_data_linkage import queue as q
-from app.modules.base_data_linkage.booked_costs import preserve_bookings
+from app.modules.base_data_linkage.booked_costs import preserve_bookings, recovery_bases
 from app.modules.base_data_linkage.history import scope_ranges
 from app.modules.base_data_linkage.replay_guard import (
     ROLLUP_AMOUNTS,
@@ -387,6 +387,7 @@ def replay(db, p, day):
     if v.ACTUAL_WFS_SALES_DATE_RELEASED:
         actual = v.load_actual_sales_costs(db, source_account_ref=account, business_date=day)
     params = runner._cost_rows(rows, costs, rates, now, actual, {}, True, True, {}, {}, scoped=True)
+    recoveries = recovery_bases(db, account, day, original, rates)
     keys = set()
     for r, old, (stmt, values) in zip(rows, original, params, strict=True):
         values.update(
@@ -397,7 +398,7 @@ def replay(db, p, day):
             rule=r["commission_rule_version_id"],
             basis=r["commission_source"],
         )
-        preserve_bookings(old, values, rates)
+        preserve_bookings(old, values, recoveries)
         lineage = json.loads(values["wfs_lineage"])
         lineage["wfs_cost_basis"] = values["wfs_source"]
         values["wfs_lineage"] = json.dumps(lineage, default=str)
