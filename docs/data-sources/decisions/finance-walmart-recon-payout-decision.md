@@ -2,7 +2,7 @@
 
 - 调查日期：2026-11-26
 - 调查人：Rocky 侧代码 AI（财务板块）
-- 目标接口（沃尔玛 Marketplace API，经 V4 通用通道 `call_walmart()` 只读 GET）：
+- 目标接口（沃尔玛 Marketplace API，经 V3 公共网关 只读 GET）：
   - `GET /v3/report/reconreport/availableReconFiles?reportVersion=v1` → 该店可用的对账日期（`MMDDYYYY`）
   - `GET /v3/report/reconreport/reconFileJson?reportDate=<MMDDYYYY>&offset=0&noOfRecords=100` → 对账报表第一页；`Transaction Type = PaymentSummary` 那一行的 `Total Payable` 即本期实际打款，`Period Start / End Date`、`Transaction Posted Timestamp` 为账期与打款日
 - 业务用途：回款对账的「应付」底数。领星账单（`statement/list`）只含订单级交易，不含保证金扣留 / 释放等账户级交易；2026-11-26 探测一家店 11-17 期页面应付比沃尔玛实际打款少，差额正好等于对账报表里的 `Release Reserve` 一行；另两家店两者一致。
@@ -45,11 +45,11 @@
 
 ### 操作与交接
 
-回款对账的「拉沃尔玛打款额」及定时任务均复用原权限、店铺路由与开关。缺失汇总按原规则处理，已有但不完整的汇总只补证据。失败后重新投递，首页校验一致才复用同批连续页。游标异常、分页重复或历史数据变化须核对来源，禁止手工标记完整。受控单期补页传单个正式店铺映射与 repair_date，禁止 refresh_existing。若旧通道拒绝，请按既有财务网关审批流程确认路由，禁止自动降级。
+回款对账的「拉沃尔玛打款额」及定时任务均复用原权限、店铺路由与开关。缺失汇总按原规则处理，已有但不完整的汇总只补证据。失败后重新投递，首页校验一致才复用同批连续页。游标异常、分页重复或历史数据变化须核对来源，禁止手工标记完整。受控单期补页传单个正式店铺映射与 repair_date，禁止 refresh_existing。若网关拒绝，请按既有财务网关审批流程确认路由，禁止自动降级。
 
 ## 2026-12-28 补充
 
-CN2502 纳入现有 GET 同步。起始日相同但截止日提前时，须用完整官方交易明细与领星的笔数、首末交易日、币种、净额和账户释放金额交叉验证，月结及已审核差额均拦截。见 finance-payout-recon.md。既有回款审核边界不变。
+CN2502 经正式授权后按相同流程纳入 GET 同步。起始日相同但截止日提前时，须用完整官方交易明细与领星的笔数、首末交易日、币种、净额和账户释放金额交叉验证，月结及已审核差额均拦截。见 finance-payout-recon.md。既有回款审核边界不变。
 
 ## 2026-12-28 历史归档
 

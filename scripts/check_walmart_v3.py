@@ -89,9 +89,11 @@ def main():
             rel = p.relative_to(ROOT)
             if reason := check(rel, p.read_text()):
                 errors.append(f"{rel}: {reason}")
-    for folder in ("docs/runbooks", "docs/integrations", "docs/api", str(SDK)):
+    for folder in ("docs", "PRPs", str(SDK)):
         for p in (ROOT / folder).rglob("*.md"):
-            if RETIRED.search(p.read_text()):
+            if RETIRED.search(p.read_text()) or re.search(
+                r"call_walmart\(|WALMART_PRIVATE_PROXIES", p.read_text()
+            ):
                 errors.append(f"{p.relative_to(ROOT)}: retired documentation")
     if errors:
         raise SystemExit("\n".join(errors))
