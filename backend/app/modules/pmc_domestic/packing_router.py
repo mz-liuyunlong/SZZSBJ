@@ -370,3 +370,19 @@ def reapprove_order(
     return success_response(
         request, data=review(session, order_id, body, actor.user_id, accounts, "reapprove"), meta={}
     )
+
+
+@router.post(
+    "/orders/{order_id}/switch", response_model=SuccessEnvelope[OrderRead, dict], responses=ERRORS
+)
+def switch_store(
+    request: Request,
+    order_id: UUID,
+    body: ReapproveCommand,
+    session: DB,
+    actor: Approve,
+    accounts: Scope,
+):
+    return success_response(
+        request, data=review(session, order_id, body, actor.user_id, accounts, "switch"), meta={}
+    )

@@ -16,6 +16,7 @@ import PackingWarehouseActionDialog from "./PackingWarehouseActionDialog";
 import PackingWarehouseDetails from "./PackingWarehouseDetails";
 import { usePackingWarehouse } from "./packingWarehouseQueries";
 import { labelError, openProductLabel, warehouseError, warehouseSyncLabel } from "./packingWarehouseApi";
+import { ReviewOrderModal } from "../approval/ReviewOrderModal";
 import { initialPackingWarehouseFilters, packingWarehouseDefaultKeys, packingWarehouseFields, packingWarehouseFixedKeys, type PackingWarehouseFilters, type PackingWarehouseRow, type WarehouseAction, type WarehouseFields } from "./packingWarehouseTypes";
 import "./PackingWarehousePanel.css";
 const permissions = { boxes: "packing-boxes-save", done: "packing-done", customs: "packing-customs", notes: "packing-note", unpacked: "packing-unpacked-dispose", rebox: "packing-rebox", "supplemental-inbound": "packing-supplement-ib", "supplemental-sync": "packing-supplement-sync" };
@@ -32,6 +33,7 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
   const [selected, setSelected] = useState<{ id: string; kind: WarehouseDialogKind }>();
   // 勾选多张一起打印；翻页后保留勾选（按 id 记住整行，打印时用当时的数据）。
   const [picked, setPicked] = useState<Record<string, PackingWarehouseRow>>({});
+  const [switching, setSwitching] = useState<PackingWarehouseRow>();
   const [printing, setPrinting] = useState<PackingWarehouseRow[]>();
   const [customsDraft, setCustomsDraft] = useState<Record<string, boolean | null>>({});
   const retry = useRef<{ signature: string; key: string } | undefined>(undefined);
@@ -92,7 +94,7 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
       <Button disabled={!pickedRows.length} onClick={() => setPrinting(pickedRows)}>打印打包单（{pickedRows.length}）</Button>
       {pickedRows.length > 0 && <Button type="link" onClick={() => setPicked({})}>清空勾选</Button>}
       <Button aria-label="列配置" icon={<SettingOutlined aria-hidden="true" />} onClick={() => setColumnsOpen(true)} /></Space>
-    <div className="domestic-board__table-wrap"><PackingWarehouseTable columnKeys={columnKeys} materialSpecs={materialSpecs} rows={api.list.error ? [] : api.list.data?.data.items ?? []} total={api.list.error ? 0 : api.list.data?.data.total ?? 0} loading={api.list.isFetching} busy={api.write.isPending} customsDraft={customsDraft} can={can} onAction={(row, kind) => { retry.current = undefined; setSelected({ id: row.id, kind }); }} onNoteSave={(row, fields) => { retry.current = undefined; return submit(row, "notes", fields); }} onCustomsChange={(row, value) => { retry.current = undefined; void changeCustoms(row, value); }} pagination={pagination} widths={widths} sort={filters.sort}
+    <div className="domestic-board__table-wrap"><PackingWarehouseTable onSwitch={grants.includes("*") || grants.includes("action:pmc:domestic-warehouse-board:packing-approve") ? setSwitching : undefined} columnKeys={columnKeys} materialSpecs={materialSpecs} rows={api.list.error ? [] : api.list.data?.data.items ?? []} total={api.list.error ? 0 : api.list.data?.data.total ?? 0} loading={api.list.isFetching} busy={api.write.isPending} customsDraft={customsDraft} can={can} onAction={(row, kind) => { retry.current = undefined; setSelected({ id: row.id, kind }); }} onNoteSave={(row, fields) => { retry.current = undefined; return submit(row, "notes", fields); }} onCustomsChange={(row, value) => { retry.current = undefined; void changeCustoms(row, value); }} pagination={pagination} widths={widths} sort={filters.sort}
       onPagination={(page, pageSize) => setPagination({ page, pageSize })} onResize={(key, width) => setWidths({ ...widths, [key]: width })} onSort={(sort) => commitFilters({ ...filters, sort })}
       onPrint={(row) => setPrinting([row])} onLabel={(row) => { void openLabel(row); }} selectedIds={Object.keys(picked)} onSelect={select} /></div>
     <RuntimeColumnConfigDrawer open={columnsOpen} groups={[{ title: "仓库打包字段", fields: packingWarehouseFields.map(({ key, title }) => ({ key, title })) }]}
@@ -100,6 +102,8 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
       onApply={(keys) => { setColumnKeys(keys); writePackingWarehouseColumns(preferenceScope, keys); }} onClose={() => setColumnsOpen(false)}
       onSaveTemplate={() => void messages.info("列配置仅保存在当前浏览器")} />
     <PackingMaterialsDrawer key={materialsOpen === "unpriced" ? "unpriced" : "all"} open={!!materialsOpen} unpricedOnly={materialsOpen === "unpriced"} scope={preferenceScope} onClose={() => setMaterialsOpen(false)} />
+    {switching && <ReviewOrderModal action="switch" row={{ ...switching, qty: switching.approved_quantity }}
+      close={() => setSwitching(undefined)} saved={notice => { void messages.success(notice); setSwitching(undefined); setPicked({}); void api.refresh(); }} />}
     {printing && <PackingPrintSheet rows={printing} onClose={() => setPrinting(undefined)} onPrinted={() => { void api.refresh(); }} />}
     {selected && (selected.kind === "detail" ? <PackingWarehouseDetails key={selected.id} id={selected.id} scope={preferenceScope} onClose={() => setSelected(undefined)} /> : <PackingWarehouseActionDialog id={selected.id} kind={selected.kind} scope={preferenceScope} busy={api.write.isPending} onCancel={() => setSelected(undefined)} onSubmit={submit} />)}
   </section>;
