@@ -187,4 +187,4 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 
 ### FIN-SP-PAGE-1230 · 结算利润服务端分页与展示
 
-后端工程师，perf/settlement-profit-server-page，工作树 SZZSBJ-profit-page-1230，基线 9edc822f。[已确认方案](../../PRPs/finance-settlement-profit-paging.md)。范围限 store_month 查询、结算利润页面、表格可选虚拟滚动、对应测试及文档。开发验证中，未发布。
+后端工程师，perf/settlement-profit-server-page，工作树后缀 profit-page-1230，基线 9edc822f。[已确认方案](../../PRPs/finance-settlement-profit-paging.md)。范围限 store_month 查询、结算利润页面、表格可选虚拟滚动、对应测试及文档。本地验证通过，PR #623，未发布。
