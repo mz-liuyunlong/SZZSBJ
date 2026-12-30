@@ -3147,7 +3147,7 @@ test("整单取消必须确认包含分页外子货件并填写原因", async ({
   let payload: unknown;
   await page.route("**/tickets/t1/cancel", async route => {
     payload = route.request().postDataJSON();
-    await route.fulfill({ json: { success: true, data: { state: "requested", ticket_id: "t1" }, meta: {}, request_id: "test" } });
+    await route.fulfill({ json: { success: true, data: { state: "requested", ticket_id: "t1" }, error: null, meta: {}, request_id: "test" } });
   });
   await page.goto("/#/pmc/wfs/created-shipments");
   await page.getByRole("button", { name: "取消整单" }).click();
