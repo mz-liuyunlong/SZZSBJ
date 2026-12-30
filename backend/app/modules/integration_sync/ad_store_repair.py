@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app.db.session import get_session_factory
 
 from .ad_campaign_data import InvalidReport, rollup, transient
-from .ad_store import directory, normalize, resolve
+from .ad_store import check_history, directory, normalize, resolve
 from .ad_store_revisions import PENDING, revise
 
 SCOPE = "source_account_ref='primary' AND advertiser_id=:aid"
@@ -125,22 +125,14 @@ def repair_day(db, aid, day, store, apply=False):
     ).all()
     if any(r.store_id and r.ad_spend_amount != 0 for r in changes):
         raise InvalidReport("paid or unknown cross-store spend")
-    if changes:
-        # Reject contradictory source evidence even if an old fallback row cost zero.
-        evidence = db.execute(
-            text("""
-           SELECT DISTINCT payload_json->>'mpSellerName',payload_json->>'storeId',
-                           payload_json->>'store_id'
-           FROM dwd_walmart_ad_source_observations
-           WHERE source_account_ref='primary' AND business_date_la=:day
-             AND payload_json->>'advertiserId'=:aid
-        """),
-            p,
-        ).all()
-        names, _ = directory(db, "primary")
-        for seller, first, second in evidence:
-            if resolve(names, [seller], [store, first, second]) != (store, "confirmed"):
-                raise InvalidReport("historical seller conflict")
+    check_history(db, aid, day, store)
+    pending = db.scalar(
+        text(f"""
+        SELECT coalesce(sum(ad_spend_amount),0) FROM {FACT}
+        WHERE {DAY} AND (store_id IS DISTINCT FROM :store OR nullif(btrim(msku),'') IS NULL)
+    """),
+        p,
+    )
     published = db.scalar(
         text(f"""
         SELECT count(*) FROM gov_walmart_ad_daily_coverage
@@ -166,7 +158,7 @@ def repair_day(db, aid, day, store, apply=False):
         revisions=[str(r.id) for r in stale],
         items=len(changes),
         cross=sum(bool(r.store_id) for r in changes),
-        pending_spend=sum(r.ad_spend_amount or 0 for r in changes),
+        pending_spend=pending,
     )
     if not apply:
         return result

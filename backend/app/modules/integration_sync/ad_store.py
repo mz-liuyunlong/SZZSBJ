@@ -47,7 +47,7 @@ def item_owners(db, account, rows, names, stores):
     for r in rows:
         aid = str(r.get("advertiserId") or r.get("advertiser_id") or "").strip()
         evidence[aid].add(r.get("mpSellerName"))
-        explicit[aid].add(str(r.get("storeId") or r.get("store_id") or "").strip())
+        explicit[aid].update([r.get("storeId"), r.get("store_id")])
     blocked = set()
     for aid, sid, confirmed, status in db.execute(
         text("""
@@ -69,3 +69,68 @@ def item_owners(db, account, rows, names, stores):
             sid, state = None, "ambiguous"
         result[aid] = (sid, state)
     return result
+
+
+def mark_conflicts(db, account, day, owners):
+    """Flag the first page reference, never the source blob. Recompute on sibling replay."""
+    conflicts = [aid for aid, (_, state) in owners.items() if state == "ambiguous"]
+    params = dict(account=account, day=day, ids=conflicts, scope=list(owners))
+    if conflicts and db.scalar(
+        text("""
+        SELECT EXISTS (SELECT 1 FROM gov_walmart_ad_daily_coverage g
+          JOIN biz_walmart_ad_account_store_mapping m USING (source_account_ref,advertiser_id)
+          WHERE g.source_account_ref=:account AND g.business_date_la=:day
+          AND g.published_at IS NOT NULL AND g.row_count>0 AND m.mapping_status='confirmed'
+          AND g.advertiser_id=ANY(CAST(:ids AS text[]))
+          AND jsonb_typeof(g.pages->0) IS DISTINCT FROM 'object')
+    """),
+        params,
+    ):
+        from .data_pages_real_sync import DataPagesRealSyncError
+
+        raise DataPagesRealSyncError("ADS_CONFLICT_MISSING_PAGE_REFERENCE")
+    db.execute(
+        text("""
+        UPDATE gov_walmart_ad_daily_coverage
+        SET pages=CASE WHEN advertiser_id=ANY(CAST(:ids AS text[]))
+          THEN jsonb_set(pages,'{0,store_conflict}','true'::jsonb)
+          ELSE pages #- '{0,store_conflict}' END
+        WHERE source_account_ref=:account AND business_date_la=:day
+        AND advertiser_id=ANY(CAST(:scope AS text[]))
+        AND published_at IS NOT NULL AND jsonb_typeof(pages->0)='object'
+        AND (advertiser_id=ANY(CAST(:ids AS text[])))
+            IS DISTINCT FROM coalesce(pages#>>'{0,store_conflict}'='true',false)
+    """),
+        params,
+    )
+
+
+def check_history(db, aid, day, store):
+    from .ad_campaign_data import InvalidReport
+
+    params = dict(aid=aid, day=day)
+    if db.scalar(
+        text("""
+        SELECT EXISTS (SELECT 1 FROM gov_walmart_ad_daily_coverage
+          WHERE source_account_ref='primary' AND business_date_la=:day
+          AND advertiser_id=:aid AND pages#>>'{0,store_conflict}'='true')
+    """),
+        params,
+    ):
+        raise InvalidReport("historical seller conflict")
+    evidence = db.execute(
+        text("""
+        SELECT DISTINCT payload_json->>'mpSellerName',payload_json->>'storeId',
+                        payload_json->>'store_id'
+        FROM dwd_walmart_ad_source_observations
+        WHERE source_account_ref='primary' AND business_date_la=:day
+        AND (btrim(payload_json->>'advertiserId')=:aid
+          OR btrim(payload_json->>'advertiser_id')=:aid)
+    """),
+        params,
+    ).all()
+    if evidence:
+        names, _ = directory(db, "primary")
+        for seller, first, second in evidence:
+            if resolve(names, [seller], [store, first, second]) != (store, "confirmed"):
+                raise InvalidReport("historical seller conflict")

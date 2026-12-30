@@ -207,6 +207,8 @@ class DataPagesRealSyncSummary:
     ad_rows: int = 0
     ad_mapped_rows: int = 0
     ad_unresolved_rows: int = 0
+    ad_pending_sku_rows: int = 0
+    ad_complete_stores: list[str] = field(default_factory=list)
     ad_unresolved_positive_spend: Decimal = Decimal("0")
     mart_daily_sales_rows: int = 0
     mart_order_profit_rows: int = 0
@@ -1528,11 +1530,20 @@ class DataPagesRealSyncRunner:
         )
 
     def _resolve_ads(self, rows: Iterable[dict[str, Any]]) -> None:
-        from .ad_store import directory, item_owners
+        from .ad_store import directory, item_owners, mark_conflicts
 
         rows = _dedupe_ad_rows_for_resolution(rows)
         store_name_map, stores = directory(self.session, self.source_account_ref)
-        owners = item_owners(self.session, self.source_account_ref, rows, store_name_map, stores)
+        evidence = [
+            item
+            for parser, _, _, batch in getattr(self, "_foundation_ad_pages", ())
+            if parser in ITEM_PARSERS or parser == "walmart_advertiser_list"
+            for item in batch
+        ]
+        owners = item_owners(
+            self.session, self.source_account_ref, [*rows, *evidence], store_name_map, stores
+        )
+        mark_conflicts(self.session, self.source_account_ref, self.business_date, owners)
         listing_rows = self.session.execute(
             text(
                 "select store_id, item_id, msku from dim_walmart_listings "
@@ -1549,12 +1560,13 @@ class DataPagesRealSyncRunner:
             msku_text = str(msku).strip() if msku is not None else ""
             store_item_map[(sid, iid)].add(msku_text)
 
-
         mapped = 0
         unresolved = 0
         positive_unresolved = Decimal("0")
         now = _now()
         unallocated = Decimal("0")
+        pending_rows = 0
+        pending_stores = set()
         for row in rows:
             advertiser_id = _field(row, "advertiserId", "advertiser_id")
             item_id = _field(row, "itemId", "item_id")
@@ -1565,8 +1577,13 @@ class DataPagesRealSyncRunner:
                 continue
             owner, state = owners[advertiser_id]
             store_id, msku, _method = _resolve_ad_identity(
-                row, item_id=item_id, store_name_map=store_name_map,
-                store_item_map=store_item_map, item_map={}, owner=owner, state=state,
+                row,
+                item_id=item_id,
+                store_name_map=store_name_map,
+                store_item_map=store_item_map,
+                item_map={},
+                owner=owner,
+                state=state,
             )
             # Clear any unvalidated provider keys even on a failed match.
             if store_id or _field(row, "storeId", "store_id", "msku"):
@@ -1594,18 +1611,25 @@ class DataPagesRealSyncRunner:
                 unresolved += 1
                 spend = _decimal(row.get("adSpend")) or Decimal("0")
                 if store_id:
+                    pending_rows += 1
+                    pending_stores.add(store_id)
                     unallocated += spend
                 else:
                     positive_unresolved += spend
 
         self.summary.ad_mapped_rows = mapped
         self.summary.ad_unresolved_rows = unresolved
+        self.summary.ad_pending_sku_rows = pending_rows
+        self.summary.ad_complete_stores = sorted(stores - pending_stores)
         self.summary.ad_unresolved_positive_spend = positive_unresolved + unallocated
         if unallocated:
             import logging
+
             logging.getLogger(__name__).warning(
                 "ads_store_spend_pending_sku account=%s day=%s amount=%s",
-                self.source_account_ref, self.business_date, unallocated,
+                self.source_account_ref,
+                self.business_date,
+                unallocated,
             )
         max_tolerated_unresolved = Decimal("20")
         if positive_unresolved > max_tolerated_unresolved:

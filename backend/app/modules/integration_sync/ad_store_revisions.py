@@ -7,10 +7,11 @@ from sqlalchemy import text
 from app.modules.ads_foundation.schema_0158 import metadata
 
 from .ad_campaign_data import InvalidReport
+from .ad_store import check_history
 
 # Only our five publication dimensions. No transfer of a non-null store.
 PENDING = """
-SELECT c.id,c.dimension,c.advertiser_id,c.business_date_la,c.row_count,m.store_id
+SELECT c.id,c.run_id,c.dimension,c.advertiser_id,c.business_date_la,c.row_count,m.store_id
 FROM gov_ads_delivery_coverage c
 JOIN biz_walmart_ad_account_store_mapping m USING(source_account_ref,advertiser_id)
 JOIN dim_walmart_advertisers a USING(source_account_ref,advertiser_id)
@@ -33,7 +34,8 @@ def revise(db, candidate):
         return False
     if old.store_id != candidate.store_id:
         raise InvalidReport("mapping changed")
-    args = dict(id=old.id, store=old.store_id, new=uuid4())
+    check_history(db, aid, old.business_date_la, old.store_id)
+    args = dict(id=old.id, store=old.store_id, new=uuid4(), aid=aid, prior=old.run_id)
     db.execute(
         text("""
         INSERT INTO gov_ads_delivery_coverage
@@ -46,7 +48,30 @@ def revise(db, candidate):
     """),
         args,
     )
-    if kind != "config":
+    if kind == "config":
+        # Only relink live rows owned by this snapshot. Later configurations win.
+        configs = db.scalars(
+            text("""
+            SELECT store_id FROM biz_ads_campaign_config
+            WHERE source_account_ref='primary' AND advertiser_id=:aid
+            AND ad_type='SP' AND last_complete_run_id=:prior FOR UPDATE
+        """),
+            args,
+        ).all()
+        if any(s is not None and s != old.store_id for s in configs):
+            raise InvalidReport("config ownership conflict")
+        changed = db.execute(
+            text("""
+            UPDATE biz_ads_campaign_config SET store_id=:store,last_complete_run_id=:new
+            WHERE source_account_ref='primary' AND advertiser_id=:aid
+            AND ad_type='SP' AND last_complete_run_id=:prior
+            AND (store_id IS NULL OR store_id=:store)
+        """),
+            args,
+        )
+        if changed.rowcount != len(configs):
+            raise InvalidReport("config ownership copy mismatch")
+    else:
         cols = [
             c.name
             for c in metadata.tables["fact_ads_delivery_daily"].columns

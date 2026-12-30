@@ -333,7 +333,7 @@ def test_store_only_charges_do_not_acquire_another_sku(shops):
     )
 
 
-def test_historical_contradiction_blocks_preview(shops):
+def contradictory_source(shops):
     shops.execute(
         text("""
       INSERT INTO dwd_walmart_ad_source_observations
@@ -343,6 +343,10 @@ def test_historical_contradiction_blocks_preview(shops):
              gen_random_uuid(),1,now(),now(),'{"advertiserId":"888","mpSellerName":"B"}')
     """)
     )
+
+
+def test_historical_contradiction_blocks_preview(shops):
+    contradictory_source(shops)
     with pytest.raises(InvalidReport, match="historical seller conflict"):
         repair.repair_day(shops, "888", ITEM_DAY, "s")
 
@@ -373,3 +377,151 @@ def test_new_shop_without_listing_then_protected_confirmation(shops):
     assert repair.target(shops, "888")[1].mapping_status == "confirmed"
     ingest("B")
     assert repair.target(shops, "888")[0] == "s"
+
+
+def test_conflict_blocks_old_campaign_after_commit(shops):
+    repair.bind(shops, "888", "s")
+    shops.execute(
+        text("""
+    UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=9;
+    UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=9,pages='[{"id":"raw"}]'
+    """)
+    )
+    assert resolve_row(shops, mpSellerName="B", adSpend="9") == (None, None)
+    shops.commit()
+    with pytest.raises(InvalidReport):
+        rollup(shops, ITEM_DAY, apply=True)
+    shops.rollback()
+    assert not shops.scalar(text("select count(*) from mart_ads_campaign_daily"))
+    with pytest.raises(InvalidReport):
+        repair.repair_day(shops, "888", ITEM_DAY, "s")
+    assert resolve_row(shops, adSpend="9") == ("s", None)
+    assert rollup(shops, ITEM_DAY, apply=True)[2] == 9
+
+
+def test_scoped_receipt_and_existing_pending_spend(shops):
+    from app.modules.integration_sync import listing_daily_coverage as lc
+    from app.modules.integration_sync.data_pages_real_sync import DataPagesRealSyncSummary
+
+    ad = dict(
+        advertiserId="888", itemId="321", campaignId="123", adSpend="30", mpSellerName="My Shop"
+    )
+    shops.execute(
+        text("update fact_walmart_ad_item_sp_daily set source_line_hash=:h,ad_spend_amount=30"),
+        dict(h=_ad_identity_hash(ad)),
+    )
+    shops.execute(text("update gov_walmart_ad_daily_coverage set ad_spend_amount=30"))
+    runner = SimpleNamespace(
+        session=shops,
+        source_account_ref="primary",
+        business_date=ITEM_DAY,
+        summary=DataPagesRealSyncSummary("primary", ITEM_DAY),
+        advertiser_ids=["888", "999"],
+        store_ids=[],
+        max_advertisers=10,
+        campaign_type="SV",
+    )
+    DataPagesRealSyncRunner._resolve_ads(runner, [ad])
+    receipt = lc.completed_receipt(lc.AD_LANES[2], runner)
+    proof = dict(business_date=str(ITEM_DAY), phase="committed", store_ids=["s", "b"])
+    rows = [(i, lc.COVERAGE_EVENT, proof) for i in (lc.SALES, lc.REFUNDS)] + [
+        (lc.AD_LANES[2], lc.COVERAGE_EVENT, receipt)
+    ]
+
+    def covered(store):
+        return ITEM_DAY in lc.coverage_days(rows, store=store, start=ITEM_DAY, cutoff=ITEM_DAY)[1]
+
+    assert covered("b") and not covered("s")
+    assert not covered("unknown")
+    repair.bind(shops, "888", "s")
+    for apply in (False, True, True):
+        result = repair.repair_day(shops, "888", ITEM_DAY, "s", apply)
+        assert result["items"] == 0 and result["pending_spend"] == 30
+    assert shops.scalar(text("SELECT spend_amount FROM mart_ads_campaign_daily")) == 30
+    runner.summary.ad_unresolved_rows += 1
+    assert lc.completed_receipt(lc.ADS, runner)["phase"] == "incomplete"
+
+
+def test_config_relinked_only_for_matching_publication(shops):
+    from datetime import UTC, datetime
+
+    from tests.modules.integration_sync.test_ad_campaign_sync import (
+        data,
+        sample,
+    )
+    from tests.modules.integration_sync.test_ad_campaign_sync import page as campaign_page
+
+    pages, rows = data.read_pages(lambda _: campaign_page(sample()), "888", DAY)
+    data.publish(shops, "888", DAY, datetime.now(UTC), pages, rows)
+    shops.execute(
+        text(
+            "update biz_walmart_ad_account_store_mapping set store_id='s',"
+            "mapping_status='confirmed',confirmed_at=now()"
+        )
+    )
+    catch_up(shops, 1)
+    catch_up(shops, 2)
+    assert shops.execute(
+        text("""
+      select b.store_id,c.store_id,b.last_complete_run_id=c.run_id,b.daily_budget
+      from biz_ads_campaign_config b cross join gov_ads_delivery_coverage c
+      where c.status='published'
+    """)
+    ).one() == ("s", "s", True, 10.5)
+    assert (
+        shops.scalar(
+            text(
+                "select count(*) from gov_ads_delivery_coverage "
+                "where advertiser_id='888' and dimension='config'"
+            )
+        )
+        == 2
+    )
+
+
+@pytest.mark.parametrize("apply", [True, False])
+def test_unchanged_history_still_checked(shops, apply):
+    shops.execute(text("UPDATE fact_walmart_ad_item_sp_daily SET store_id='s'"))
+    if apply:
+        repair.bind(shops, "888", "s")
+    with pytest.raises(InvalidReport, match="historical seller conflict"):
+        contradictory_source(shops)
+        repair.repair_day(shops, "888", ITEM_DAY, "s", apply)
+
+
+def test_conflict_with_malformed_reference_cannot_commit(shops):
+    repair.bind(shops, "888", "s")
+    with pytest.raises(DataPagesRealSyncError, match="CONFLICT_MISSING_PAGE"):
+        resolve_row(shops, mpSellerName="B", adSpend="9")
+
+
+def test_old_config_revision_preserves_newer_run_and_bid(shops):
+    from datetime import UTC, datetime
+
+    from tests.modules.integration_sync.test_ad_campaign_sync import data, sample
+    from tests.modules.integration_sync.test_ad_campaign_sync import page as campaign_page
+
+    for day, budget in ((DAY, 10), (DAY + timedelta(days=1), 23)):
+        pages, rows = data.read_pages(
+            lambda _, budget=budget: campaign_page(sample() | dict(dailyBudget=budget)), "888", day
+        )
+        data.publish(shops, "888", day, datetime.now(UTC), pages, rows)
+    shops.execute(
+        text(
+            "update biz_walmart_ad_account_store_mapping set store_id='s',"
+            "mapping_status='confirmed',confirmed_at=now()"
+        )
+    )
+    current = shops.scalar(text("select last_complete_run_id from biz_ads_campaign_config"))
+    catch_up(shops, 1)
+    assert shops.execute(
+        text("select last_complete_run_id,daily_budget from biz_ads_campaign_config")
+    ).one() == (current, 23)
+    catch_up(shops, 0)
+    assert shops.execute(
+        text("""
+        select b.store_id,b.daily_budget,c.business_date_la from biz_ads_campaign_config b
+        join gov_ads_delivery_coverage c on c.run_id=b.last_complete_run_id
+        where c.status='published'
+    """)
+    ).one() == ("s", 23, DAY + timedelta(days=1))

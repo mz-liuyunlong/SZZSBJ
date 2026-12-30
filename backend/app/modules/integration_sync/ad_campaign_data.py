@@ -316,7 +316,8 @@ METRICS = """
 DAY_SQL = f"""
 WITH published AS MATERIALIZED (
  SELECT g.*,m.store_id AS mapped_store,
-   (nullif(btrim(m.store_id),'') IS NOT NULL AND NOT EXISTS (
+   (nullif(btrim(m.store_id),'') IS NOT NULL
+    AND (g.pages#>>'{{0,store_conflict}}') IS DISTINCT FROM 'true' AND NOT EXISTS (
       SELECT 1 FROM dim_walmart_advertisers a
       WHERE a.source_account_ref=g.source_account_ref AND a.advertiser_id=g.advertiser_id
         AND nullif(btrim(a.store_id),'') IS NOT NULL AND a.store_id<>m.store_id
