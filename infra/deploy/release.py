@@ -122,7 +122,8 @@ def prepare(host, scope):
         )
         for svc in scope.get("affected", SERVICES):
             require(
-                host.flags(svc, True) == result["baseline"]["flags"][svc],
+                host.flags(svc, True, split="affected" in scope)
+                == result["baseline"]["flags"][svc],
                 "candidate switches differ: " + svc,
             )
         if "affected" not in scope:
@@ -190,6 +191,13 @@ def validate(host, manifest):
         "site drift",
     )
     if "affected" in scope:
+        # A prepared image or its runtime files may have changed since prepare.
+        for name in scope["affected"]:
+            require(
+                host.flags(name, True, split=True)
+                == manifest["baseline"]["flags"][name],
+                "candidate switches differ: " + name,
+            )
         return
     require(
         host.policy("preview", scope["backend"]) == manifest["preview"],

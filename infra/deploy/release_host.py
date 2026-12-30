@@ -55,12 +55,18 @@ def checksum(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_flags(values):
+def check_flags(values, service, *, split):
+    allowed = (*SERVICES, "sync-lingxing", "sync-walmart") if split else SERVICES
+    require(service in allowed, "unknown service")
     require(
         set(values) == set(SWITCHES) and all(v in ("0", "1") for v in values.values()),
         "switch missing",
     )
-    require(values["WALMART_FILE_STAGE_APPROVED"] == "1", "file staging disabled")
+    expected = "0" if service in ("celery-beat", "sync-lingxing") else "1"
+    require(
+        values["WALMART_FILE_STAGE_APPROVED"] == expected,
+        "unexpected file staging permission: " + service,
+    )
     require(
         values["ACTUAL_WFS_SALES_DATE_RELEASED"] != "1"
         or values["WFS_PERIOD_RELEASED"] != "1",
@@ -132,6 +138,7 @@ class Host:
     def compose(self, *args, tag=None, **options):
         env = dict(os.environ)
         env.pop("IMAGE_TAG", None)
+        env.pop("SYNC_SPLIT", None)
         if tag:
             env["IMAGE_TAG"] = tag
         from scoped_release import STATE
@@ -171,30 +178,34 @@ class Host:
         require(len(set(result.values())) == 1, "mixed image ids")
         return result
 
-    def flags(self, svc, candidate=False):
-        probe = (
-            'import os,json;print(json.dumps({k:os.getenv("SZZSBJ_"+k,"0") for k in '
-            + repr(SWITCHES)
-            + "}))"
-        )
-        if candidate:
-            raw = self.compose(
-                "run",
-                "--rm",
-                "--no-deps",
-                "-T",
-                "--pull",
-                "never",
-                "--entrypoint",
-                "python",
-                svc,
-                "-c",
-                probe,
-                tag=self.target,
-            )
-        else:
-            raw = self.compose("exec", "-T", svc, "python", "-c", probe)
-        return check_flags(json.loads(raw))
+    def flags(self, svc, candidate=False, *, split=False):
+        # Run the application validator inside the actual service environment.
+        # Only a fixed set of boolean switches may leave the container.
+        probe = (HERE / "service_probe.py").read_bytes()
+        args = ("python", "-", svc, str(int(split)), *SWITCHES)
+        try:
+            if candidate:
+                raw = self.compose(
+                    "run",
+                    "--rm",
+                    "--no-deps",
+                    "-T",
+                    "--pull",
+                    "never",
+                    "--entrypoint",
+                    "python",
+                    svc,
+                    *args[1:],
+                    tag=self.target,
+                    data=probe,
+                )
+            else:
+                raw = self.compose("exec", "-T", svc, *args, data=probe)
+            values = json.loads(raw)
+        except (ValueError, subprocess.TimeoutExpired):
+            phase = "candidate" if candidate else "running"
+            raise ValueError(f"{phase} application probe failed: {svc}") from None
+        return check_flags(values, svc, split=split)
 
     def patches(self, plan):
         import time
@@ -254,7 +265,9 @@ class Host:
             "schema": details["schema"],
             "config_digest": details["config_digest"],
             "images": images or self.containers(plan["backend"]),
-            "flags": {s: self.flags(s) for s in (images or SERVICES)},
+            "flags": {
+                s: self.flags(s, split=bool(state)) for s in (images or SERVICES)
+            },
             "patches": {n: checksum(b) for n, b in self.patches(plan).items()},
         }
 

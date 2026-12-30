@@ -208,3 +208,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### FIN-PROFIT8-INPUTS-1230 · 结算利润历史证据
 
 后端工程师，fix/profit8-inputs-1230，工作树后缀 profit8-inputs-1230，基线 184d896f。已确认 PRPs/profit8-recovery.md。限结算利润、测试、API、帮助及交接。
+
+### OPS-SPLIT-1230 · 七容器自动发布预检修复
+
+延续[已确认拆分方案](../../PRPs/sync-worker-split.md)。后端工程师，fix/split-release-checks-1230，工作树后缀 split-checks-1230，基线 d971447a。仅改发布脚本和隔离演练，先在 247 验证。

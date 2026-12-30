@@ -159,6 +159,10 @@ def live(host, m):
                 else m["baseline"]["images"][name]
             )
             require(rows[name][1] == want, "image drift")
+            require(
+                host.flags(name, split=True) == m["baseline"]["flags"][name],
+                "runtime switch drift: " + name,
+            )
         host.site("health")
         verify_workers(host, SPLIT[:-1])
         return
@@ -460,7 +464,8 @@ def operate(host, m, action):
                     require(host.site("schema") == m["head"], "schema drift")
                     for name in scope["affected"]:
                         require(
-                            host.flags(name) == m["baseline"]["flags"][name],
+                            host.flags(name, split=True)
+                            == m["baseline"]["flags"][name],
                             "switch drift",
                         )
                     if any(s not in ("api", BEAT) for s in scope["affected"]):
