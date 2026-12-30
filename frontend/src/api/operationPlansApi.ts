@@ -168,13 +168,16 @@ export async function fetchOperationPlanSummary(periodType: OperationPlanPeriodT
   return response.data;
 }
 
-export async function fetchOperationPlanProducts(args: {
+type ProductQuery = {
   periodType: OperationPlanPeriodType;
   periodKey: string;
+  ownerRefs?: string[];
   ownerRef?: string;
   storeId?: string;
   operationStatus?: OperationStatus;
+  planStatuses?: string[];
   planStatus?: PlanStatus;
+  stockStatuses?: string[];
   stockStatus?: StockStatus;
   searchField: SearchField;
   keyword?: string;
@@ -183,19 +186,33 @@ export async function fetchOperationPlanProducts(args: {
   pageSize: number;
   sortField?: OperationPlanSortField;
   sortOrder?: OperationPlanSortOrder;
-}) {
+};
+
+function productParams(args: ProductQuery) {
   const params = new URLSearchParams();
   appendCommonParams(params, args.periodType, args.periodKey);
+  for (const value of args.ownerRefs ?? []) params.append("owner_refs", value);
   if (args.ownerRef) params.set("owner_ref", args.ownerRef);
   if (args.storeId) params.set("store_id", args.storeId);
   if (args.operationStatus) params.set("operation_status", args.operationStatus);
+  for (const value of args.planStatuses ?? []) params.append("plan_statuses", value);
   if (args.planStatus) params.set("plan_status", args.planStatus);
+  for (const value of args.stockStatuses ?? []) params.append("stock_statuses", value);
   if (args.stockStatus) params.set("stock_status", args.stockStatus);
   if (args.sortField) params.set("sort_field", args.sortField);
   if (args.sortOrder) params.set("sort_order", args.sortOrder);
   params.set("search_field", args.searchField);
   if (args.keyword) params.set("keyword", args.keyword);
   for (const value of args.batchValues ?? []) params.append("batch_values", value);
+  return params;
+}
+
+export async function exportOperationPlanProducts(args: ProductQuery) {
+  await backendDownload(buildUrl("/products/export", productParams(args)), `商品计划-${args.periodKey}.xlsx`);
+}
+
+export async function fetchOperationPlanProducts(args: ProductQuery) {
+  const params = productParams(args);
   params.set("page", String(args.page));
   params.set("page_size", String(args.pageSize));
   const response = await backendRequest<OperationPlanProductListData>(buildUrl("/products", params));

@@ -8,6 +8,10 @@
 
 PMC 建单、采集及 WFS 费用均沿用已登记的网关接口、操作权限及原数据源。删除废弃传输与令牌转交工具，保留归档、历史诊断和审计。见[交接与回滚](../tasks/WM3-A.md)。
 
+## 商品计划销量与导出
+
+GET `/api/operations/plans/products/export` → 运营计划商品列表导出。日销售汇总，page:operations:plan:view 和 action:operations:plan:export。见[接口说明](../api/operation-plan-export.md)。
+
 ## WM2-C · 数据中心沃尔玛四项只读采集
 
 [调用契约与回滚](../tasks/WM2-C.md)。仅变更原接口内部 V3 出站，不新增数据源、字段或迁移。

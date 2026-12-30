@@ -316,6 +316,20 @@ export const apiDocModules: ApiDocModule[] = [
     ],
   },
   {
+    key: "plan-export", name: "商品计划销量与导出", icon: "报表", desc: "商品计划销量与导出",
+    levels: [{ name: "商品计划销量与导出", desc: "商品计划销量与导出", apis: [{
+      id: "operation-plan-export", moduleKey: "plan-export", moduleName: "商品计划销量与导出",
+      levelName: "商品计划销量与导出", levelDesc: "商品计划销量与导出", method: "GET",
+      title: "商品计划销量与导出", path: "/api/operations/plans/products/export",
+      purpose: "在运营计划中切换到商品计划，选择月度或季度。销售计划旁的本期销量是该周期实际售出件数，可在列配置中显示或隐藏。筛选后点击导出计划，Excel 包含所有符合条件的商品，保留排序，不受当前页、勾选行和列配置限制。", requestMode: "GET", successReturn: "XLSX 文件",
+      scenario: "导出需要管理员授予导出运营计划权限。未授权的毛利润、毛利率列不会写入文件。没有匹配记录时请调整筛选。", authScope: "page:operations:plan:view 和 action:operations:plan:export",
+      queryParams: [{name:"period_key",type:"string",required:true,description:"周期键，其他筛选与商品计划列表相同"}],
+      bodyParams: [], returnFields: [{name:"file",type:"binary",required:true,description:"全部匹配行"}],
+      requestExample: {method:"GET",url:"/api/operations/plans/products/export?period_key=2026-12"},
+      responseExample: {format:"xlsx"},
+    }] }],
+  },
+  {
     key: "sales",
     name: "销售",
     icon: "📈",

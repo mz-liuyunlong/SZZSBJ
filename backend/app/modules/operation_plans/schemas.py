@@ -72,6 +72,9 @@ class OperationPlanProductQuery(BaseModel):
     period_type: PeriodType = "month"
     period_key: str
     owner_ref: str | None = None
+    owner_refs: list[str] = Field(default_factory=list)
+    plan_statuses: list[PlanStatus] = Field(default_factory=list)
+    stock_statuses: list[StockStatus] = Field(default_factory=list)
     store_id: str | None = None
     operation_status: OperationStatus | None = None
     plan_status: PlanStatus | None = None
