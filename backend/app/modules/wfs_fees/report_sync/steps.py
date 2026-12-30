@@ -517,14 +517,14 @@ def _last_post(session: Session, job: WalmartWfsReportJob) -> datetime | None:
     )
 
 
-def _complete_settlement_list(
+def _complete_report_list(
     session: Session, ctx: StepContext, job: WalmartWfsReportJob, data: dict[str, Any]
 ) -> list[Mapping[str, Any]] | None:
     """The gateway supports submission dates, but not Walmart's nextCursor."""
     first = data["requests"]
     total = data.get("totalCount")
     if (
-        job.report_type != SETTLEMENT
+        job.report_type not in {SETTLEMENT, STORAGE}
         or not data.get("nextCursor")
         or not first
         or not str(total).isascii()
@@ -539,7 +539,7 @@ def _complete_settlement_list(
         for meta in (data, data.get("meta"), data.get("pagination"))
         if isinstance(meta, Mapping)
         for k in ("totalCount", "totalRecords")
-    ) or any(r.get("reportType", SETTLEMENT) != SETTLEMENT for r in first):
+    ) or any(r.get("reportType", job.report_type) != job.report_type for r in first):
         return None
     seen = {r["requestId"]: r for r in first}
     times = [_parse_time(r.get("requestSubmissionDate")) for r in first]
@@ -553,7 +553,7 @@ def _complete_settlement_list(
             break
         start = max(floor, end - timedelta(days=7))
         params = {
-            "reportType": SETTLEMENT,
+            "reportType": job.report_type,
             "requestSubmissionStartDate": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "requestSubmissionEndDate": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
@@ -583,7 +583,7 @@ def _complete_settlement_list(
                 or not wm.REQUEST_ID_RE.fullmatch(key)
                 or row.get("storeCode", job.store_code) != job.store_code
                 or str(row.get("storeId", job.store_id)) != job.store_id
-                or row.get("reportType", SETTLEMENT) != SETTLEMENT
+                or row.get("reportType", job.report_type) != job.report_type
                 or submitted is None
                 or not start.replace(microsecond=0) <= submitted <= end
                 or key in page_ids
@@ -598,6 +598,26 @@ def _complete_settlement_list(
             return None
         end = start
     return None
+
+
+def _covered_prior_storage(
+    session: Session, job: WalmartWfsReportJob, prior: WalmartWfsReportJob
+) -> bool:
+    """A separately imported period without a gateway attempt cannot duplicate a later period."""
+    from app.modules.wfs_fees.report_sync.storage_periods import loaded_state
+
+    return (
+        job.report_type == STORAGE
+        and prior.status == "imported"
+        and prior.store_code == job.store_code
+        and prior.period_end < job.period_start
+        and prior.last_post_at is not None
+        and prior.request_id is None
+        and prior.submission_ref == receipt.reference(prior)
+        and store_route.routed_gateway(job.store_code)
+        and receipt.ledger_status(session, prior) is None
+        and loaded_state(session, prior.store_id, prior.period_start, prior.period_end) == "covered"
+    )
 
 
 def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str:
@@ -639,7 +659,7 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
                 for k in ("totalCount", "totalRecords")
             )
         ):
-            completed = _complete_settlement_list(session, ctx, job, data)
+            completed = _complete_report_list(session, ctx, job, data)
             if completed is not None:
                 requests = completed
                 break
@@ -699,17 +719,17 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         return "deferred_rate_window"
     # An absent request in a bounded list is not proof that a previous POST
     # did not execute. This also fences new jobs after an older job failed.
-    pending = session.scalar(
-        select(WalmartWfsReportJob.id)
-        .where(
+    pending = session.scalars(
+        select(WalmartWfsReportJob).where(
             WalmartWfsReportJob.source_account_ref == job.source_account_ref,
             WalmartWfsReportJob.store_id == job.store_id,
             WalmartWfsReportJob.report_type == job.report_type,
             WalmartWfsReportJob.walmart_status == SUBMIT_UNKNOWN,
         )
-        .limit(1)
     )
-    if job.walmart_status == SUBMIT_UNKNOWN or pending is not None:
+    if job.walmart_status == SUBMIT_UNKNOWN or any(
+        not _covered_prior_storage(session, job, prior) for prior in pending
+    ):
         job.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
         job.next_action_at = now + (RATE_WINDOW if job.report_type == SETTLEMENT else SLOW_POLL)
         job.updated_at = now
