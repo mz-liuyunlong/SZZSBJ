@@ -41,7 +41,11 @@ def attach_testing_profit_facts(facts: dict[str, Any], result: dict[str, Any] | 
     # sales orders into artificial 14-day orders.
     first = facts.get("first_order_date")
     wfs = facts.get("first_wfs_available_date_la")
-    if isinstance(first, str) and isinstance(wfs, (str, date)):
+    if (
+        "speed_start_source" not in facts
+        and isinstance(first, str)
+        and isinstance(wfs, (str, date))
+    ):
         try:
             first_date = date.fromisoformat(first)
             wfs_date = date.fromisoformat(wfs) if isinstance(wfs, str) else wfs

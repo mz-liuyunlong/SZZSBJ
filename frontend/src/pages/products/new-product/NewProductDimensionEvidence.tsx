@@ -117,10 +117,19 @@ export default function NewProductDimensionEvidence({
     return unavailable("缺少评分原始数据，暂不展示计算明细。");
   }
 
+  const adWindow = typeof raw.speed_start_source === "string";
+  if (dimension === "speed" && adWindow) {
+    if (!raw.speed_start_la) return unavailable("等待开广告或核实开启日期，暂不评分。");
+    if (num(raw.effective_orders_14d) === null) return unavailable("广告开启后的订单数据待补齐，暂不评分。");
+    if (raw.zero_sales_verified === true && num(backend.evaluation.dimensions.speed) === null) {
+      return unavailable("广告开启后尚未满14天，暂不判定零销量。");
+    }
+  }
+
   const facts: ScoringFacts = {
     firstOrderDay: num(raw.first_order_day),
-    elapsedDays: num(raw.elapsed_days),
-    ordersInWindow: num(raw.effective_orders_14d ?? raw.valid_orders_14d),
+    elapsedDays: num(adWindow ? raw.speed_elapsed_days : raw.elapsed_days),
+    ordersInWindow: num(adWindow ? raw.effective_orders_14d : raw.effective_orders_14d ?? raw.valid_orders_14d),
     adStatus:
       raw.ad_status === "active" || raw.ad_status === "not_run"
         ? raw.ad_status
@@ -194,6 +203,13 @@ export default function NewProductDimensionEvidence({
   return (
     <div className="np-evidence-visual">
       <div className="np-evidence-visual-content">
+        {dimension === "speed" && adWindow && (
+          <div className="np-evidence-visual-explanation">
+            {raw.speed_start_source === "exact" ? "广告开启" : "首次检测到广告开启"}
+            {" "}{String(raw.speed_start_la)} 起算
+            {(facts.elapsedDays ?? 0) < 14 ? "（观察中）" : ""}
+          </div>
+        )}
         {dimension === "speed" ? (
           <div className="np-evidence-visual-speed-grid">
             {details.map((x, i) => (

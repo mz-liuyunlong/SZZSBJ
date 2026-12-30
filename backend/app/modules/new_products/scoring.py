@@ -37,13 +37,19 @@ def evaluate(facts: dict[str, Any], config: dict[str, Any], rule_version: int) -
     d["market"] = dec(market) if market is not None and 0 <= dec(market) <= 10 else None
     if d["market"] is None:
         missing.append("市场竞争人工评分")
-    if facts.get("zero_sales_verified") is True:
+    ad_window = "speed_start_source" in facts
+    elapsed = facts.get("speed_elapsed_days" if ad_window else "elapsed_days")
+    qty = facts.get("effective_orders_14d")
+    if facts.get("zero_sales_verified") is True and (not ad_window or qty in (None, 0)):
         # Verified 14-day 0 paid orders: all automatic sub-scores are 0.
         # This is an explicit business rule, NOT fabricated ROI or ad ratios.
         d.update({"speed": Z, "ad": Z, "profit": Z, "trust": Z})
         grade = None
         total = None
-        if d["market"] is not None:
+        if ad_window and (qty is None or elapsed is None or elapsed < 14):
+            d["speed"] = None
+            missing.append("等待开广告或补齐广告开启后14天订单")
+        elif d["market"] is not None:
             total = Z
             grade = next(
                 (
@@ -68,11 +74,11 @@ def evaluate(facts: dict[str, Any], config: dict[str, Any], rule_version: int) -
             "observation_state": "scored" if grade else "insufficient_data",
         }
     first = facts.get("first_order_day")
-    qty = facts.get("effective_orders_14d")
-    elapsed = facts.get("elapsed_days")
     if elapsed is None or qty is None or (first is None and dec(qty) > 0):
         d["speed"] = None
-        missing.append("首次WFS可售日/14天有效订单/首单日")
+        missing.append(
+            "广告开启日/14天有效订单/首单日" if ad_window else "首次WFS可售日/14天有效订单/首单日"
+        )
     else:
         sp = p["speed"]
         o = clamp(dec(qty) / dec(sp["targetOrders"]) * TEN)

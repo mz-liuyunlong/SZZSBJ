@@ -153,6 +153,9 @@ def test_ad_enabled_positive_without_spend_and_exact_store_scope():
         and status["source_account_ref"] == "X"
     )
     assert status["evidence_json"]["coverage_verified"] is False
+    assert (
+        status["evidence_json"]["first_enabled_seen_at"] == (NOW - timedelta(minutes=1)).isoformat()
+    )
     assert not any(t == "fact_walmart_ad_item_sp_daily" for t, *_ in db.dml)
 
 
