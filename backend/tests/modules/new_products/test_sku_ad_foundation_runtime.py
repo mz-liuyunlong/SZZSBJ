@@ -156,6 +156,44 @@ def test_ad_enabled_positive_without_spend_and_exact_store_scope():
     assert not any(t == "fact_walmart_ad_item_sp_daily" for t, *_ in db.dml)
 
 
+def test_missing_sibling_listing_does_not_hide_enabled_ad():
+    class MixedListingsSession(SimulatedSession):
+        def execute(self, stmt, params=None):
+            rows = super().execute(stmt, params)
+            if rows and isinstance(rows[0], dict) and "source_line_hash" in rows[0]:
+                rows.append(
+                    dict(
+                        rows[0],
+                        source_line_hash="b" * 64,
+                        item_id="missing",
+                        ad_item_id="other",
+                        store_id=None,
+                    )
+                )
+            return rows
+
+    db = MixedListingsSession()
+    sibling = dict(ROW, itemId="missing", adItemId="other")
+    source = pages()
+    source[1][3].append(sibling)
+    result = r._write_ad_day(
+        db,
+        account=db.account,
+        day=DAY,
+        pages=source,
+        selected={("A", "a" * 64): ROW, ("A", "b" * 64): sibling},
+        complete=True,
+        now=NOW,
+    )
+    assert result == {"daily": 2, "enabled": 1, "mappings": 1}
+    statuses = [
+        (values["store_id"], values["item_id"], values["ad_enabled"])
+        for table, stmt, values in db.dml
+        if table == "mart_listing_ad_status_current" and isinstance(stmt, Insert)
+    ]
+    assert statuses == [("S", "I", True)]
+
+
 def test_unique_seller_owns_account_but_conflicting_fact_never_enabled():
     db = SimulatedSession(store="T")
     out = run(db)
