@@ -368,6 +368,8 @@ def test_budget_carry_forward_and_real_type_change(factory):
     ],
 )
 def test_same_run_correction(factory, field, metric):
+    with factory.begin() as evidence:
+        evidence.execute(text("UPDATE fact_walmart_ad_item_sp_daily SET store_id='s'"))
     with factory.begin() as db:
         data.rollup(db, DAY, apply=True)
         db.execute(
@@ -394,6 +396,7 @@ def test_empty_publish_withdraw_and_restore(factory):
     from sqlalchemy.exc import IntegrityError
 
     with factory.begin() as db:
+        db.execute(text("UPDATE fact_walmart_ad_item_sp_daily SET store_id='s'"))
         read = text("""SELECT m.metric_source,m.spend_amount,m.revision
           FROM mart_ads_campaign_daily m
           JOIN biz_ads_campaign_config c ON m.campaign_ref=c.id WHERE c.advertiser_id='888'

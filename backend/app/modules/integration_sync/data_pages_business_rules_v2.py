@@ -595,7 +595,12 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         lock_sem_mart(self.session, self.source_account_ref, self.business_date)
         from app.modules.integration_sync.wfs_rebuild_guard import snapshot, verify
 
+        import json
+        from .ad_spend_guard import paid_conflicts
+
         scope = (self.session, self.source_account_ref, self.business_date)
+        conflicts = paid_conflicts(*scope, self.business_date)
+        blocked = json.dumps([dict(aid=aid, kind=kind) for _, aid, kind in conflicts])
         previous, history = snapshot(*scope)
         prior_charges = (
             lp.previous_day(*scope) if previous or release_policy.use_order_prices() else {}
@@ -648,6 +653,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     "a as (select business_date_la,source_account_ref,store_id,item_id,trim(msku) msku,"
                     "sum(coalesce(ad_spend_amount,0)) ad_spend from fact_walmart_ad_item_sp_daily "
                     "where source_account_ref=:account and business_date_la=:day and store_id is not null "
+                    "and not exists (select from jsonb_to_recordset(cast(:blocked as jsonb)) "
+                    "as b(aid text,kind text) where b.aid=advertiser_id "
+                    "and b.kind is not distinct from ad_type) "
                     "and item_id is not null and msku is not null and trim(msku)<>'' group by 1,2,3,4,5 "
                     "having sum(coalesce(ad_spend_amount,0))>0),"
                     "sem_raw as (select task_id,created_at,nullif(row_json ->> 'Date','')::date sem_date,"
@@ -811,6 +819,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             ),
             {
                 **(sem_source.bindings() if sem_source is not None else {}),
+                "blocked": blocked,
                 "account": self.source_account_ref,
                 "day": self.business_date,
                 "runner": DAILY_SALES_V2_VERSION,
@@ -1054,6 +1063,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             .all()
         )
 
+        from .data_pages_ad_spend_recovery import unallocated_spend
+
+        pending_ads = unallocated_spend(*scope, conflicts=conflicts)
         for stmt, params in self._cost_rows(
             mart_rows,
             costs,
@@ -1066,6 +1078,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             rolling_map,
             trend_map,
             prior_charges=prior_charges,
+            pending_ads=pending_ads,
         ):
             self.session.execute(stmt, params)
 
@@ -1074,10 +1087,13 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 text(
                     "select coalesce(sum(ad_spend_amount),0) from fact_walmart_ad_item_sp_daily "
                     "where source_account_ref=:account and business_date_la=:day "
+                    "and not exists (select from jsonb_to_recordset(cast(:blocked as jsonb)) "
+                    "as b(aid text,kind text) where b.aid=advertiser_id "
+                    "and b.kind is not distinct from ad_type) "
                     "and store_id is not null and item_id is not null "
                     "and msku is not null and trim(msku)<>''"
                 ),
-                {"account": self.source_account_ref, "day": self.business_date},
+                {"account": self.source_account_ref, "day": self.business_date, "blocked": blocked},
             ).scalar_one()
         ) or Decimal("0")
         mart_spend = _decimal(
@@ -1176,6 +1192,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         trend_map,
         scoped=False,
         prior_charges=None,
+        pending_ads=None,
     ):
         mart_rows = list(mart_rows)
         order_prices = release_policy.ACTUAL_WFS_SALES_DATE_RELEASED
@@ -1396,6 +1413,18 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     warnings.append("wfs_overcharge_detected")
                 wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
 
+            # Do not make another store pay for a missing SKU. Cost-only
+            # recalculations must also retain the pending marker until a fresh day.
+            if pending_ads is None:
+                ad_pending = "ad_allocation_pending" in (row.get("missing_cost_codes_json") or [])
+            else:
+                sid, iid = row["store_id"], row["item_id"]
+                ad_pending = any(
+                    k in pending_ads for k in ((sid, iid), (None, iid), (sid, None), (None, None))
+                )
+            if ad_pending:
+                missing.append("ad_allocation_pending")
+                warnings.append("ad_allocation_pending")
             complete_costs = all(
                 value is not None
                 for value in (purchase_total, first_leg_total, wfs_total, storage_total)
@@ -1420,6 +1449,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 - wfs_total
                 - storage_total
                 if not sample_disputed
+                and not ad_pending
                 and complete_costs
                 and refund_amount is not None
                 and net_commission is not None

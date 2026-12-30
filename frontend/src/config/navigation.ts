@@ -243,7 +243,9 @@ export const navigation: NavigationGroup[] = [
     sidebarSections: [{ key: 'ads-sem', title: 'SEM' }],
     children: [
       page('ads', 'overview', '广告总览', '/ads/overview'),
-      page('ads', 'campaigns', '广告活动', '/ads/campaigns'),
+      page('ads', 'campaigns', '广告活动', '/ads/campaigns', {
+        help: { enabled: true, title: '广告组商品查询', helpUrl: '/help/ads-group-items.html', openInNewTab: true },
+      }),
       page('ads', 'keyword_library', '词库', '/ads/keyword-library'),
       page('ads', 'keyword_rank', '关键词排名', '/ads/keyword-rank'),
       page('ads', 'negative_keywords', '否定关键词', '/ads/negative-keywords'),
