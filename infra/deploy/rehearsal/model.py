@@ -70,6 +70,10 @@ for name, svc in services.items():
     }
     svc["environment"].update(
         APP_ENV="test",
+        TEST_DATABASE_URL="postgresql+psycopg://probe@db/probe",
+        SZZSBJ_WALMART_FILE_STAGE_APPROVED=(
+            "0" if name in ("celery-beat", "sync-lingxing") else "1"
+        ),
         CELERY_BROKER_URL="redis://cache:6379/0",
         PYTHONPATH="/probe:/srv/backend",
         PYTHONDONTWRITEBYTECODE="1",

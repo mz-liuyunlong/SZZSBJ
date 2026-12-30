@@ -17,6 +17,7 @@ from exercise import (
     verify_queues,
     wait_for,
 )
+from preflight import LabHost
 
 
 def consumers(action, names):
@@ -59,6 +60,16 @@ work.apply_async(args=('independent',95),queue=q,routing_key=q)""")
 work.apply_async(args=('waiting',0),queue=q,routing_key=q)""")
         assert not redis("get", "waiting:started")
 
+    host = LabHost()
+    expected = host.flags("sync-walmart", split=True)
+    host.target = target
+    host.override = {"sync-walmart": {"image": sr.PREFIX + target}}
+    assert host.flags("sync-walmart", True, split=True) == expected
+
+    def verify_worker():
+        check()
+        assert host.flags("sync-walmart", split=True) == expected
+
     sr.switch_services(
         dc,
         state,
@@ -66,7 +77,7 @@ work.apply_async(args=('waiting',0),queue=q,routing_key=q)""")
         target,
         image,
         ["sync-walmart"],
-        check,
+        verify_worker,
         lambda phase: print(phase, flush=True),
         quiesce=pause,
         resume=lambda n: consumers("resume", n),

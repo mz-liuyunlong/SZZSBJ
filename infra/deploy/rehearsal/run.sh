@@ -33,6 +33,7 @@ dc up -d --no-build --pull never --wait --wait-timeout 150 api celery-beat >api.
 dc ps --format '{{.Service}} {{.Status}}'
 dc exec -T cache redis-cli -n 3 mget beats legacy:node legacy:finished
 free -m
+python3 -B infra/deploy/rehearsal/preflight.py | tee preflight.log
 python3 -B infra/deploy/rehearsal/exercise.py | tee exercise.log
 python3 -B infra/deploy/rehearsal/independent.py | tee independent.log
 test -f pins.json

@@ -6,11 +6,12 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import release
 import release_ci as ci
-from release_host import SWITCHES, check_flags, check_patch
+from release_host import SWITCHES, Host, check_flags, check_patch
+from scoped_release import SPLIT
 
 SHA = "a" * 40
 RUN = {
@@ -82,9 +83,78 @@ class TestPlan(unittest.TestCase):
             flags.update(
                 WALMART_FILE_STAGE_APPROVED="1", OPERATING_LINKAGE_RELEASED=flag
             )
-            self.assertEqual(check_flags(flags)["OPERATING_LINKAGE_RELEASED"], flag)
+            self.assertEqual(
+                check_flags(flags, "api", split=False)["OPERATING_LINKAGE_RELEASED"],
+                flag,
+            )
         with self.assertRaises(ValueError):
-            check_flags({})
+            check_flags({}, "api", split=False)
+
+    def test_file_staging_matrix(self):
+        for svc in SPLIT:
+            flags = dict.fromkeys(SWITCHES, "0")
+            expected = "0" if svc in ("celery-beat", "sync-lingxing") else "1"
+            flags["WALMART_FILE_STAGE_APPROVED"] = expected
+            self.assertEqual(check_flags(flags, svc, split=True), flags)
+            flags["WALMART_FILE_STAGE_APPROVED"] = str(1 - int(expected))
+            with self.assertRaisesRegex(ValueError, "file staging permission"):
+                check_flags(flags, svc, split=True)
+        for name in ("sync-walmart", "sync-lingxing", "unknown"):
+            with self.assertRaisesRegex(ValueError, "unknown service"):
+                check_flags(flags, name, split=False)
+
+    def test_wfs_conflict_even_on_restricted_roles(self):
+        flags = dict.fromkeys(SWITCHES, "0")
+        flags.update(ACTUAL_WFS_SALES_DATE_RELEASED="1", WFS_PERIOD_RELEASED="1")
+        with self.assertRaisesRegex(ValueError, "WFS conflict"):
+            check_flags(flags, "celery-beat", split=True)
+
+    def test_invalid_application_config_is_sanitized(self):
+        host = Mock(target=SHA)
+        host.compose.side_effect = ValueError("private application details")
+        with self.assertRaisesRegex(
+            ValueError, "^candidate application probe failed: sync-walmart$"
+        ):
+            Host.flags(host, "sync-walmart", True, split=True)
+        args, options = host.compose.call_args
+        self.assertEqual(options["tag"], SHA)
+        self.assertIn(b"get_settings()", options["data"])
+        self.assertIn("--no-deps", args)
+        self.assertIn("--rm", args)
+
+    def test_recheck_before_switch_only_probes_affected_candidate(self):
+        host = Mock(target=SHA, release=Path("/unused"))
+        host.site_id.return_value = "site"
+        host.baseline.return_value = baseline = {
+            "flags": {"sync-walmart": {"test": "1"}}
+        }
+        scope = {
+            "tier": "backend",
+            "backup_review": False,
+            "target": SHA,
+            "affected": ["sync-walmart"],
+        }
+        manifest = {
+            "scope": scope,
+            "site": "site",
+            "ci": {"run": 5},
+            "static": {"digest": "ok"},
+            "site_digest": "ok",
+            "image": "image",
+            "baseline": baseline,
+        }
+        host.flags.return_value = {"test": "0"}
+        with (
+            patch.object(ci, "evidence", return_value=manifest["ci"]),
+            patch("frontend_release.digest", return_value="ok"),
+            patch("release.command", return_value="image"),
+            self.assertRaisesRegex(
+                ValueError, "candidate switches differ: sync-walmart"
+            ),
+        ):
+            release.validate(host, manifest)
+        host.flags.assert_called_once_with("sync-walmart", True, split=True)
+        host.policy.assert_not_called()
 
     def test_patch(self):
         path = "backend/app/api.py"
