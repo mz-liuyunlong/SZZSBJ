@@ -5,6 +5,7 @@ for (const height of [600, 900]) {
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1280, height });
     await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
+    let queries = 0;
     await page.route("**/api/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (!path.startsWith("/api/")) return route.fallback();
@@ -13,7 +14,12 @@ for (const height of [600, 900]) {
       if (path === "/api/auth/me") {
         data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] };
       } else if (path.endsWith("/summary")) {
+        queries++;
+        const params = new URL(route.request().url()).searchParams;
+        const start = (Number(params.get("page")) - 1) * 100;
+        expect(params.get("page_size")).toBe("100");
         data = {
+          stats: { item_count: 2001, sku_count: 2001, missing: { offsite: 1 }, values: { sales_usd: "840" } },
           page: Number(new URL(route.request().url()).searchParams.get("page")),
           items: Array.from({ length: 2001 }, (_, i) => ({
             ...store, item_id: String(i + 1), sku: "TEST-" + i, flags: [], data_gaps: ["ad_sp"],
@@ -23,7 +29,7 @@ for (const height of [600, 900]) {
             storage_fee_usd: "0", transfer_fee_usd: "0", review_accelerator_usd: "0", other_wfs_service_usd: "0",
             disposal_loss_usd: "0", cost_total_usd: "0", cost_total_cny: "0", display_fx_rate: "7",
             quantity: String(i + 1), settlement_profit_usd: i === 2000 ? "123.45" : "0", settlement_profit_cny: i === 2000 ? "850.67" : "0",
-          })).slice(...(new URL(route.request().url()).searchParams.get("page") === "1" ? [0, 2000] : [2000])),
+          })).sort((a,b) => params.get("sort_order") === "descend" ? Number(b.quantity) - Number(a.quantity) : 0).slice(start, start + 100),
           store_profit: { profit_usd: "100.00", profit_cny: "700.00", ads_charged_usd: "13.00", ads_difference_usd: "4.00", pending_bill_usd: "-3.00", period_count: 2 },
           bill_fx_rate: "7", bill_fx_status: "final", total: 2001, store_columns: [], months: [], totals: { quantity: "2003001", sales_usd: "120", sales_revenue_usd: "100", settlement_profit_usd: "123.45", settlement_profit_cny: "850.67", profit_margin: "1.2345" },
         };
@@ -33,19 +39,24 @@ for (const height of [600, 900]) {
       await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
     });
 
-    const secondBatch = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname.endsWith("/summary") && url.searchParams.get("page") === "2";
-    });
     await page.goto("/#/finance/settlement-profit");
-    expect((await secondBatch).ok()).toBe(true);
     const totals = page.locator("tfoot.ant-table-summary");
     await expect(totals).toContainText("合计（共 2,001 行）", { timeout: 30_000 });
     await expect(totals).toContainText("2,003,001");
     await expect(totals).toBeInViewport();
     await expect(totals).toContainText("123.45%");
     await expect(totals).toContainText("$123.45");
-    const first = page.locator(".ant-table-tbody .ant-table-row").first();
+    const first = page.locator(".ant-table-row").first();
+    await expect(first).toBeVisible();
+    expect(await page.locator(".report-table-shell .ant-table-row").count()).toBeLessThan(100);
+    const initialRequests = queries;
+    const input = page.getByPlaceholder("ItemID / SKU / MSKU");
+    const startInput = Date.now();
+    await input.pressSequentially("TEST-99");
+    await expect(input).toHaveValue("TEST-99");
+    console.log("input-ms", height, Date.now() - startInput);
+    expect(queries).toBe(initialRequests);
+    await input.fill("");
     const quantity = page.getByRole("columnheader", { name: /^件数/ }).first();
     await quantity.click();
     await expect(first).toContainText("TEST-0");
@@ -66,14 +77,16 @@ for (const height of [600, 900]) {
     await expect(period).toBeAttached();
     await expect(page.getByText(/店铺级费用：审核与待指定|对平（每店每期）|店铺合计单列/)).toHaveCount(0);
     await expect(page.getByText("ITS调拨费", { exact: true }).first()).toBeVisible();
-    const body = page.locator(".report-table-shell .ant-table-body");
-    await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").first()).toBeInViewport();
+    const body = page.locator(".report-table-shell .ant-table-tbody-virtual-holder");
+    await expect(page.locator(".report-table-shell .ant-table-row").first()).toBeInViewport();
     await expect.poll(() => body.evaluate((el) => el.clientHeight)).toBeGreaterThan(100);
     await body.hover();
     await page.mouse.wheel(400, 0);
-    await expect.poll(() => body.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => page.locator(".ant-table-header").first().evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    const startScroll = Date.now();
     await page.mouse.wheel(0, 6000);
-    await expect(page.locator(".report-table-shell .ant-table-tbody > tr.ant-table-row").last()).toBeInViewport();
+    await expect(page.getByText("TEST-99", { exact: true })).toBeInViewport();
+    console.log("scroll-ms", height, Date.now() - startScroll);
     await expect(totals.getByText("¥850.67")).toBeInViewport();
     await expect(page.getByText("全部账期").first()).toBeInViewport();
     for (const name of ["SKU", "结算利润率"]) {
@@ -139,14 +152,14 @@ test("先显示当前页入账利润，完整明细到达后仍停留在用户�
       if (full) { detailedRequests++; await waitForDetails; }
       data = {
         page: n, total: items.length, months: [], store_columns: [],
-        items: full ? items.map(r => ({ ...r, profit_margin: "0.75", sales_revenue_usd: "8" })) : items.slice((n - 1) * 100, n * 100),
+        items: full ? items.slice((n - 1) * 100, n * 100).map(r => ({ ...r, profit_margin: "0.75", sales_revenue_usd: "8" })) : items.slice((n - 1) * 100, n * 100),
         totals: { settlement_profit_usd: "7062", sales_revenue_usd: "9416", profit_margin: "0.75" },
       };
     }
     await route.fulfill({ json: { success: true, data, error: null, meta: null, request_id: "test" } });
   });
   await page.goto("/#/finance/settlement-profit");
-  const first = page.locator(".ant-table-tbody .ant-table-row").first();
+  const first = page.locator(".ant-table-row").first();
   try {
     await expect(first).toContainText("$6.00", { timeout: 15000 });
     await expect(first).not.toContainText("60.00%");
@@ -159,5 +172,5 @@ test("先显示当前页入账利润，完整明细到达后仍停留在用户�
   await expect(page.locator("tfoot.ant-table-summary")).toContainText("$7,062.00", { timeout: 15000 });
   await expect(first).toContainText("FIRST-101");
   await expect(first).toContainText("75.00%");
-  expect(detailedRequests).toBe(1);
+  expect(detailedRequests).toBe(2);
 });

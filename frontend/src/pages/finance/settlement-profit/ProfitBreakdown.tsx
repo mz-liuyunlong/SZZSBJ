@@ -1,46 +1,41 @@
 import { Typography } from "antd";
+import { LazyFee } from "./LazyFee";
 import { ProfitTip } from "./ProfitTip";
 import type { ReactNode } from "react";
 import { FinMoney } from "../FinanceBoardFrame";
-import { isGap, type ApiProfitRow } from "./settlementProfitApi";
+import type { ApiProfitRow } from "./settlementProfitApi";
 
-import { convert, type Currency } from "./profitCurrency";
+import type { Currency } from "./profitCurrency";
 
-type Part = [string, number | null];
-function Breakdown({ entries, title, cur, children, incomplete }: {
-  entries: Part[]; title: string; cur: "USD" | "CNY"; children: ReactNode; incomplete: boolean;
+const value = (amount?: string | null) => amount == null ? null : Number(amount);
+
+function Breakdown({ row, field, names, title, cur, children, incomplete }: {
+  row: ApiProfitRow; field: string; names: Record<string, string>; title: string;
+  cur: Currency; children: ReactNode; incomplete?: boolean;
 }) {
-  const total = entries.reduce((sum, [, amount]) => sum + Math.abs(amount ?? 0), 0);
-  return <ProfitTip title={title} note={incomplete ? "数据不全，暂不计算占比" : undefined} detail={
-    entries.map(([label, amount]) => <div key={label}>
-      <span>{label}</span><span>{amount == null ? "暂无金额" : <FinMoney value={amount} cur={cur} />}</span>
-      <span>{!incomplete && total && amount != null ? (100 * Math.abs(amount) / total).toFixed(2) + "%" : "—"}</span>
+  const entries = Object.entries(row.display?.components[field] ?? {});
+  if (!entries.length) return children;
+  return <ProfitTip title={title} note={incomplete || entries.some(([, part]) => part.amount == null) ? "数据不全，暂不计算占比" : undefined}
+    detail={entries.map(([key, part]) => <div key={key}>
+      <span>{names[key] ?? key}</span><span>{part.amount == null ? "暂无金额" : <FinMoney value={Number(part.amount)} cur={cur} />}</span>
+      <span>{part.percent == null ? "—" : part.percent + "%"}</span>
     </div>)}><span>{children}</span></ProfitTip>;
 }
 
-const value = (amount?: string | null) => amount == null || !amount.trim() || !Number.isFinite(Number(amount)) ? null : Number(amount);
-
 export function CostDetails({ row, cur, children }: { cur: Currency; row: ApiProfitRow; children: ReactNode }) {
-  const entries: Part[] = [["采购价", value(row.purchase_cny)], ["头程", value(row.head_cny)], ["尾程", value(row.last_leg_cny)]];
-  const converted = entries.map<Part>(([name, amount]) => [name, convert(amount, row, cur, "CNY")]);
-  if (row.cost_total_usd != null && cur === "USD" && converted.every(([, n]) => n != null)
-      && Math.abs(converted.reduce((sum, [, n]) => sum + (n ?? 0), 0) - Number(row.cost_total_usd)) >= 0.005) {
+  if (row.display?.cost_difference) {
     return <ProfitTip title="货本有差异" note="原美元货本与账单月换算金额不一致，请核对汇率。"><span>{children}</span></ProfitTip>;
   }
-  return <Breakdown title="货本构成" entries={converted} cur={cur}
-    incomplete={!!row.cost_incomplete_lines || converted.some(([, amount]) => amount == null)}>{children}</Breakdown>;
+  return <Breakdown title="货本构成" row={row} field="cost" cur={cur} incomplete={!!row.cost_incomplete_lines}
+    names={{ purchase_cny: "采购价", head_cny: "头程", last_leg_cny: "尾程" }}>{children}</Breakdown>;
 }
 
-export function OffsiteSpend({ row, cur }: { cur: Currency; row: ApiProfitRow }) {
-  const entries: Part[] = (["ad_sp_usd", "ad_sb_usd", "ad_sv_usd"] as const).map(field =>
-    [field.slice(3, 5).toUpperCase(), isGap(row, field) ? null : value(row[field])]);
-  const known = entries.flatMap(([, amount]) => amount == null ? [] : [amount]);
-  const incomplete = known.length < entries.length;
-  const converted = entries.map<Part>(([name, amount]) => [name, convert(amount, row, cur)]);
-  const sum = known.reduce((cents, amount) => cents + Math.round(amount * 10000), 0) / 10000;
-  return <Breakdown title="站外广告" entries={converted} cur={cur} incomplete={incomplete || converted.some(([, n]) => n == null)}>
-    {!!known.length && (convert(sum, row, cur) == null ? (row.income_status === "legacy" ? "未换算" : "缺汇率") : <FinMoney value={convert(sum, row, cur)} cur={cur} />)}
-    {incomplete && <Typography.Text type="secondary">{known.length ? "（部分缺数）" : "缺数据"}</Typography.Text>}
+export function OffsiteSpend({ row, cur }: { row: ApiProfitRow; cur: Currency }) {
+  const count = row.display?.ad_count ?? 0;
+  const shown = value(row.display?.values.offsite);
+  return <Breakdown title="站外广告" row={row} field="offsite" cur={cur} names={{ ad_sp_usd: "SP", ad_sb_usd: "SB", ad_sv_usd: "SV" }}>
+    {!!count && (shown == null ? (row.income_status === "legacy" ? "未换算" : "缺汇率") : <FinMoney value={shown} cur={cur} />)}
+    {count < 3 && <Typography.Text type="secondary">{count ? "（部分缺数）" : "缺数据"}</Typography.Text>}
   </Breakdown>;
 }
 
@@ -59,15 +54,14 @@ export function ProfitDetails({ row, cur, net = false }: { row: ApiProfitRow; cu
   const amount = net ? value(cny ? row.net_profit_cny : row.net_profit_usd) : profit;
   if (amount == null) return <Typography.Text type="secondary">缺金额</Typography.Text>;
   const money = <FinMoney value={amount} cur={cur} />;
+  if (!net && !row.fee_parts && row.display?.fields.includes(cny ? "settlement_profit_cny" : "settlement_profit_usd")) {
+    return <LazyFee row={row} render={loaded => <ProfitDetails row={loaded} cur={cur} />}>{money}</LazyFee>;
+  }
   const parts = row.fee_parts?.[cny ? "settlement_profit_cny" : "settlement_profit_usd"];
   if (!net && !parts) return <ProfitTip title="结算利润" note="缺少可核对的利润分项，显示原结算利润。"><span>{money}</span></ProfitTip>;
-  const company = value(cny ? row.company_cost_cny : row.company_cost_usd);
-  const entries: Part[] = net
-    ? [["结算利润", profit], ["公司分摊费用", company == null ? null : -company]]
-    : Object.entries(parts ?? {}).map(([key, n]) => [profitNames[key] ?? key, value(n)]);
-  if (!entries.length) return money;
-  return <Breakdown title={net ? "纯利构成" : "结算利润构成（原核算）"} entries={entries}
-    cur={cur} incomplete={entries.some(([, n]) => n == null)}>{money}</Breakdown>;
+  return <Breakdown title={net ? "纯利构成" : "结算利润构成（原核算）"} row={row} cur={cur}
+    field={net ? "net" : cny ? "settlement_profit_cny" : "settlement_profit_usd"}
+    names={net ? { profit: "结算利润", company: "公司分摊费用" } : profitNames}>{money}</Breakdown>;
 }
 
 const feeNames: Record<string, string> = {
@@ -103,8 +97,6 @@ const feeNames: Record<string, string> = {
   WFSWalmartFaultReturnRestockedFee: "平台责任退货重上架费",
 };
 
-export function FeeDetails({ parts, children, row, cur, title }: { row: ApiProfitRow; cur: Currency; title: string; parts: Record<string, string>; children: ReactNode }) {
-  const entries = Object.entries(parts).map<Part>(([k, v]) => [feeNames[k] ?? k, convert(value(v), row, cur)]);
-  return <Breakdown title={title} entries={entries} cur={cur}
-    incomplete={entries.some(([, amount]) => amount == null)}>{children}</Breakdown>;
+export function FeeDetails({ field, children, row, cur, title }: { row: ApiProfitRow; cur: Currency; title: string; field: string; children: ReactNode }) {
+  return <Breakdown title={title} row={row} field={field} names={feeNames} cur={cur}>{children}</Breakdown>;
 }

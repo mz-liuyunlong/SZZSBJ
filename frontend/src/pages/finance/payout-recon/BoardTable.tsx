@@ -2,7 +2,7 @@
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import type { TableRowSelection } from "antd/es/table/interface";
 import { Pagination, Table, Tooltip } from "antd";
-import { useState, type ReactNode, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
@@ -41,7 +41,8 @@ function useColumnWidths<T>(resizeKey: string | undefined, columns: ProColumns<T
   });
 }
 
-function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHints, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage, onSort }: {
+function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHints, pageSize = 50, emptyTitle, emptyText, onRow, resizeKey, autoHeight, rowSelection, totals, serverPage, onSort, virtual }: {
+  virtual?: boolean;
   label: string;
   rowKey: string | ((row: T) => string);
   rows: T[];
@@ -64,6 +65,20 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHint
   /** 后端排序：列上设 sorter: true 和受控的 sortOrder，点表头时回传列 key 和方向（取消排序时为 null） */
   onSort?: (columnKey: string, order: "ascend" | "descend" | null) => void;
 }) {
+  const marker = useRef<HTMLSpanElement>(null);
+  const [bodyHeight, setBodyHeight] = useState(300);
+  const hasTotals = !!totals;
+  useLayoutEffect(() => {
+    const shell = marker.current?.parentElement;
+    if (!virtual || !shell) return;
+    const observer = new ResizeObserver(() => {
+      const height = (selector: string) => shell.querySelector(selector)?.clientHeight ?? 0;
+      setBodyHeight(Math.max(100, shell.clientHeight - height(".ant-table-header") -
+        height(".ant-table-container > .ant-table-summary") - height(".ant-pagination") - 26));
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [virtual, hasTotals]);
   // 和 ProTable 渲染时同一个顺序：固定在左的在前、固定在右的在后（列配置里存的顺序可能把右固定列排在前面），
   // 合计行按这个顺序出格子，才不会错位
   // 带说明卡的可拖动列使用稳定业务键，不把 React 标题交给 ProTable 推断排序字段。
@@ -87,7 +102,9 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHint
   ];
   return (
     <ReportTableShell label={label} className={serverPage ? "board-table--server-page" : undefined}>
+      {virtual && <span hidden ref={marker} />}
       <ProTable<T>
+        virtual={virtual}
         rowKey={rowKey}
         search={false}
         options={false}
@@ -110,7 +127,7 @@ function BoardTable<T extends object>({ label, rowKey, rows, columns, headerHint
           </Table.Summary>
         ) : undefined}
         columns={shown}
-        scroll={autoHeight ? { x: scrollX(shown) } : { x: scrollX(shown), y: "100%" }}
+        scroll={autoHeight ? { x: scrollX(shown) } : { x: scrollX(shown), y: virtual ? bodyHeight : "100%" }}
         onRow={onRow ? (row) => ({ onDoubleClick: () => onRow(row) }) : undefined}
         onChange={onSort ? (_pagination, _filters, sorter) => {
           const one = Array.isArray(sorter) ? sorter[0] : sorter;

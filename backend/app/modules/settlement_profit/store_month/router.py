@@ -11,7 +11,7 @@ from __future__ import annotations
 import gzip
 import re
 from datetime import date
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -22,6 +22,7 @@ from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
 from app.modules.settlement_profit.store_month import review, service
+from app.modules.settlement_profit.store_month.paging import SORT_KEYS, PageRequest
 from app.modules.settlement_profit.store_month.schemas import (
     RecalcData,
     RecalcRequest,
@@ -95,8 +96,22 @@ def get_summary(
     hide_zero: bool = False,
     income_view: bool = False,
     platform_view: bool = False,
+    currency: Literal["USD", "CNY"] | None = None,
+    sort_key: Annotated[str | None, Query(max_length=40)] = None,
+    sort_order: Literal["ascend", "descend"] | None = None,
+    detail: Annotated[str | None, Query(pattern="^[0-9a-f]{64}$")] = None,
 ) -> Response:
     try:
+        if (
+            (currency and not platform_view)
+            or ((sort_key is not None or detail) and not currency)
+            or (sort_key is None) != (sort_order is None)
+            or (sort_key is not None and sort_key not in SORT_KEYS)
+        ):
+            raise service.StoreMonthError(422, "INVALID_PROFIT_VIEW", "展示模式或排序参数不正确")
+        presentation = (
+            PageRequest(currency, sort_key, sort_order == "descend", detail) if currency else None
+        )
         data = service.summary(
             session,
             bill_month=bill_month,
@@ -107,9 +122,16 @@ def get_summary(
             hide_zero=hide_zero,
             income_view=income_view,
             platform_view=platform_view,
+            presentation=presentation,
             page=page,
             page_size=page_size,
         )
+        if detail:
+            data.items = [r for r in data.items if r.display and r.display.version == detail]
+            if len(data.items) != 1:
+                raise service.StoreMonthError(
+                    409, "PROFIT_ROW_CHANGED", "商品或费用已变化，请刷新列表"
+                )
     except service.StoreMonthError as exc:
         raise _api_error(exc) from exc
     envelope = SuccessEnvelope[SummaryData, None](data=data, request_id=get_request_id(request))

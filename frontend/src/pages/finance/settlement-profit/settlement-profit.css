@@ -59,3 +59,4 @@
   .finance-board:has(.sp-total-label) :is(.finance-board__title-row, .finance-board__toolbar-card) { margin-bottom: 4px; }
   .finance-board:has(.sp-total-label) .finance-board__toolbar-card .ant-card-body { padding-block: 5px; }
 }
+.sp-open-fee { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-decoration: underline dotted #91a6bc; text-underline-offset: 3px; }

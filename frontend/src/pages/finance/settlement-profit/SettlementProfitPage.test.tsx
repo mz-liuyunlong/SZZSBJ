@@ -7,7 +7,6 @@ import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import { fetchCurrentUser } from "@/pages/auth/authApi";
 import type { NavigationPage } from "@/config/navigation";
 import SettlementProfitPage from "./SettlementProfitPage";
-import { sortProducts } from "./profitSort";
 import { readSummary } from "./settlementProfitApi";
 import { SP_ROOT_KEY, hasAdGaps, isGap, previousMonth, reconcileText, type ApiProfitRow, type ApiReconcileRow } from "./settlementProfitApi";
 
@@ -34,6 +33,8 @@ const row = (patch: Partial<ApiProfitRow> = {}): ApiProfitRow => ({
   disposal_loss_usd: zero, packing_fee_usd: null, ad_sp_usd: zero, ad_sb_usd: zero, ad_sv_usd: zero, sem_usd: zero, purchase_cny: null, head_cny: null, last_leg_cny: null,
   cost_total_cny: "21.0000", cost_total_usd: "3.0000", cost_incomplete_lines: 1, settlement_profit_usd: "20.5000", settlement_profit_cny: null, company_cost_cny: null,
   net_profit_cny: null, profit_margin: "0.6833", fx_status: "mixed", fx_rate: null, data_gaps: ["ad_sp", "ad_sv", "packing_fee", "pending_layer2"], flags: ["cost_incomplete"],
+  display: { components: {}, values: { offsite: "0", sales_usd: "30", commission_usd: "-4.5", transfer_fee_usd: "-2", sem_usd: "0" },
+    cost_difference: false, ad_count: 1, split: false, fields: [], version: null },
   calc_version: 1, updated_at: "2026-12-14T00:00:00Z", ...patch,
 });
 
@@ -73,12 +74,6 @@ const answer = (url: string) => {
 };
 
 describe("结算利润只读页", () => {
-  it("数字按实际币种排序，缺数始终排最后，不改变默认顺序", () => {
-    const rows = [row({ settlement_profit_usd: null }), row({ settlement_profit_usd: "10", settlement_profit_cny: "60" }), row({ settlement_profit_usd: "9", settlement_profit_cny: "70" }), row({ settlement_profit_usd: "-1", settlement_profit_cny: "-7" })];
-    expect(sortProducts(rows, { key: "profit_usd", order: "ascend" }, "USD")).toEqual([rows[3], rows[2], rows[1], rows[0]]);
-    expect(sortProducts(rows, { key: "profit_usd", order: "descend" }, "CNY")).toEqual([rows[2], rows[1], rows[3], rows[0]]);
-    expect(rows[0].settlement_profit_usd).toBeNull();
-  });
   it("明细还在读取时先展示原结算利润，不显示旧快照的利润率", async () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     let finish!: () => void;
@@ -148,18 +143,17 @@ describe("结算利润只读页", () => {
     await waitFor(() => expect(screen.getAllByTestId("profit_usd").map(c => c.textContent)).toEqual(["$42.00"]));
   });
 
-  it("常规整月只请求一次，排序所需的商品完整保留", async () => {
-    const items = Array.from({ length: 1177 }, (_, i) => row({ item_id: String(i) }));
-    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items, total: items.length, page: 1, totals: {} } } as never);
-    const result = await readSummary({ bill_month: previousMonth() }, new AbortController().signal);
-    expect(result.items).toHaveLength(1177);
+  it("全局排序只请求当前页，不预取 10001 行", async () => {
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: [row()], total: 10001, page: 101 } } as never);
+    const result = await readSummary({ bill_month: previousMonth(), page: 101, page_size: 100, currency: "CNY",
+      platform_view: true, sort_key: "profit_usd", sort_order: "descend" }, new AbortController().signal);
+    expect(result.items).toHaveLength(1);
     expect(backendRequest).toHaveBeenCalledTimes(1);
-    expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toContain("page_size=2000");
+    expect(String(vi.mocked(backendRequest).mock.calls[0][0])).toContain("page=101&page_size=100&currency=CNY&platform_view=true&sort_key=profit_usd&sort_order=descend");
   });
-  it("跨页合计变化时拒绝拼接", async () => {
-    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: Array(2000).fill(row()), total: 2001, page: 1, totals: { quantity: "1" } } } as never)
-      .mockResolvedValueOnce({ data: { items: [row()], total: 2001, page: 2, totals: { quantity: "2" } } } as never);
-    await expect(readSummary({ bill_month: previousMonth() }, new AbortController().signal)).rejects.toThrow();
+  it("拒绝混入其他版本的明细", async () => {
+    vi.mocked(backendRequest).mockResolvedValueOnce({ data: { items: [row()], total: 1, page: 1 } } as never);
+    await expect(readSummary({ bill_month: previousMonth(), page: 1, page_size: 100, currency: "USD", detail: "a".repeat(64) }, new AbortController().signal)).rejects.toThrow();
   });
   it("待核实的格子显示「待核实」，不是 0", () => {
     expect(isGap(row(), "ad_sp_usd")).toBe(true);
@@ -193,7 +187,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (!url.includes("/summary")) return answer(url);
-      const items = [row({ data_gaps: ["packing_fee"] }), row({ item_id: "222", sem_usd: "12.34", data_gaps: [] })];
+      const items = [row({ data_gaps: ["packing_fee"] }), row({ item_id: "222", sem_usd: "12.34", display: { ...row().display!, values: { sem_usd: "12.34" } }, data_gaps: [] })];
       return { data: { ...answer(url).data, items } };
     }) as never);
     show();
@@ -219,7 +213,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     vi.mocked(backendRequest).mockImplementation((async (url: string) => {
       if (!url.includes("/summary")) return answer(url);
-      const item = row({ ad_sb_usd: "32.4500", data_gaps: ["sem", "ad_sv", "ad_coverage_incomplete"] });
+      const item = row({ display: { ...row().display!, ad_count: 2, values: { offsite: "32.45" } }, ad_sb_usd: "32.4500", data_gaps: ["sem", "ad_sv", "ad_coverage_incomplete"] });
       return { data: { ...answer(url).data, items: [item], total: 1 } };
     }) as never);
     show();
@@ -252,7 +246,7 @@ describe("结算利润只读页", () => {
     vi.mocked(fetchCurrentUser).mockResolvedValue({ permissions: [VIEW] } as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const filter = { bill_month: previousMonth() };
-    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, platform_view: true, income_view: true, split_fees: true, hide_zero: true }, undefined], answer("/summary").data);
+    client.setQueryData([...SP_ROOT_KEY, "summary", { ...filter, platform_view: true, income_view: true, split_fees: true, hide_zero: true, currency: "USD", page: 1, page_size: 100 }, undefined], answer("/summary").data);
     client.setQueryData([...SP_ROOT_KEY, "reconcile", filter], answer("/reconcile").data.items);
     let deny!: (error: BackendRequestError) => void;
     const pending = new Promise<never>((_, reject) => { deny = reject; });
