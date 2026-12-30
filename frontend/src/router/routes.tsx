@@ -229,7 +229,7 @@ function BusinessRoute({
         ) : page.key === "operations_log" ? (
           <OperationLogPage page={page} />
         ) : page.key === "operations_plan" ? (
-          <OperationPlanPage page={page} />
+          <OperationPlanPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "warehouse_wfs_fee_alert" ? (
           <WfsFeeAlertPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "pmc_purchase_board" ? (

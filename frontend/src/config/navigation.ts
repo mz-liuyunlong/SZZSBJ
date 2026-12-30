@@ -227,7 +227,7 @@ export const navigation: NavigationGroup[] = [
       page('warehouse', 'inbound_difference', '入库差异', '/warehouse/inbound-difference', { viewPermissionKey: 'page:warehouse:inbound-difference:view' }),
       page('warehouse', 'inventory_age', '库存库龄', '/warehouse/inventory-age', { viewPermissionKey: 'page:warehouse:inventory-age:view' }),
       page('operations', 'log', '运营日志', '/operations/log', { viewPermissionKey: 'page:operations:log:view' }),
-      page('operations', 'plan', '运营计划', '/operations/plan', { viewPermissionKey: 'page:operations:plan:view' }),
+      page('operations', 'plan', '运营计划', '/operations/plan', { viewPermissionKey: 'page:operations:plan:view', help: { enabled: true, title: '商品计划销量与导出', helpUrl: '/help/operation-plan-export.html', openInNewTab: true } }),
       page('operations', 'todo', '运营待办', '/operations/todo', { viewPermissionKey: 'page:operations:todo:view' }),
       page('operations', 'calendar', '运营日历', '/operations/calendar', { viewPermissionKey: 'page:operations:calendar:view' }),
       page('operations', 'promotion_center', '推广中心', '/operations/promotion-center', {

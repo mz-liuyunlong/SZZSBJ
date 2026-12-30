@@ -43,6 +43,7 @@ import {
   fetchOperationPlanEvents,
   fetchOperationPlanOptions,
   fetchOperationPlanProducts,
+  exportOperationPlanProducts,
   fetchOperationPlanSummary,
   importOperationPlans,
   updateOperationPlanTargets,
@@ -61,6 +62,7 @@ import {
   type StockStatus,
 } from "@/api/operationPlansApi";
 import ReportFacetSelect, { type ReportFacetSelectValue } from "@/shared/report-filters/ReportFacetSelect";
+import { hasPermission } from "@/shared/permissions/mockAccess";
 import "@/pages/operations/OperationPlanPage.css";
 
 type PeriodMode = "月度" | "季度";
@@ -68,6 +70,7 @@ type TabKey = "dashboard" | "products";
 type SearchTypeLabel = "商品ID" | "SKU" | "品名";
 
 interface OperationPlanPageProps {
+  permissions: readonly string[];
   page: NavigationPage;
 }
 
@@ -135,6 +138,7 @@ const productColumnFields = [
   { key: "product", title: "商品" },
   { key: "store", title: "店铺" },
   { key: "lastPerformance", title: "上月表现" },
+  { key: "salesQty", title: "本期销量（件）" },
   { key: "salesPlan", title: "销售计划" },
   { key: "profitPlan", title: "毛利润计划" },
   { key: "inventory", title: "库存支撑" },
@@ -146,21 +150,20 @@ const productColumnGroup: RuntimeColumnGroup[] = [{ title: "商品计划字段",
 const defaultProductColumnKeys = productColumnFields.map((field) => field.key);
 const fixedProductColumnKeys = ["product"];
 
-const money = (value: number | string | null | undefined) => `$${Number(value || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
-const money2 = (value: number | string | null | undefined) => `$${Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const pct = (value: number | string | null | undefined) => `${Number(value || 0).toFixed(1)}%`;
+const money = (value: number | string | null | undefined) => `$${Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const pct = (value: number | string | null | undefined) => `${Number(value || 0).toFixed(2)}%`;
 const inventorySupportLabel = (value: number | string | null | undefined) => {
   const rate = Number(value || 0);
   if (rate <= 0) return "无数据";
   if (rate >= 100) return "充足";
-  return `${rate.toFixed(1)}%`;
+  return `${rate.toFixed(2)}%`;
 };
 
 const inventorySupportTimes = (value: number | string | null | undefined) => {
   const rate = Number(value || 0);
   if (rate <= 0) return "无可用支撑数据";
-  if (rate >= 100) return `库存充足，约 ${(rate / 100).toFixed(1)} 倍目标`;
-  return `库存不足，仅支撑 ${rate.toFixed(1)}% 目标`;
+  if (rate >= 100) return `库存充足，约 ${(rate / 100).toFixed(2)} 倍目标`;
+  return `库存不足，仅支撑 ${rate.toFixed(2)}% 目标`;
 };
 
 
@@ -211,7 +214,8 @@ const toValues = (value: ReportFacetSelectValue) => {
   return [];
 };
 
-function OperationPlanPage({ page }: OperationPlanPageProps) {
+function OperationPlanPage({ page, permissions }: OperationPlanPageProps) {
+  const canExport = hasPermission(permissions, "action:operations:plan:export");
   const [messageApi, contextHolder] = message.useMessage();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<TabKey>("dashboard");
@@ -260,24 +264,25 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
     queryFn: () => fetchOperationPlanOptions(periodType, periodKey),
   });
 
+  const productArgs = {
+    periodType,
+    periodKey,
+    ownerRefs: filters.owner,
+    storeId: filters.store.join(",") || undefined,
+    operationStatus: filters.operation[0] as OperationStatus | undefined,
+    planStatuses: filters.planStatus,
+    stockStatuses: filters.stockStatus,
+    searchField: searchFieldMap[filters.searchType],
+    keyword: filters.search,
+    batchValues: filters.batchValues,
+    page: pageNo,
+    pageSize,
+    sortField,
+    sortOrder,
+  };
   const productsQuery = useQuery({
     queryKey: ["operation-plans", "products", periodType, periodKey, filters, pageNo, pageSize, sortField, sortOrder],
-    queryFn: () => fetchOperationPlanProducts({
-      periodType,
-      periodKey,
-      ownerRef: filters.owner[0],
-      storeId: filters.store.join(",") || undefined,
-      operationStatus: filters.operation[0] as OperationStatus | undefined,
-      planStatus: filters.planStatus[0] as PlanStatus | undefined,
-      stockStatus: filters.stockStatus[0] as StockStatus | undefined,
-      searchField: searchFieldMap[filters.searchType],
-      keyword: filters.search,
-      batchValues: filters.batchValues,
-      page: pageNo,
-      pageSize,
-      sortField,
-      sortOrder,
-    }),
+    queryFn: () => fetchOperationPlanProducts(productArgs),
   });
 
   const historyQuery = useQuery({
@@ -336,6 +341,11 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
       }
     },
     onError: () => void messageApi.error("导入失败，请检查模板或后端接口"),
+  });
+
+  const exportMutation = useMutation({
+    mutationFn: () => exportOperationPlanProducts(productArgs),
+    onError: () => void messageApi.error("导出失败，请刷新列表后重试"),
   });
 
   const templateMutation = useMutation({
@@ -510,7 +520,7 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
     forecast: number,
     tone: "sales" | "profit" = "sales",
   ) => {
-    const rate = target ? (actual / target) * 100 : 0;
+    const rate = Number(target) ? (actual / target) * 100 : 0;
     const safeRate = Math.max(0, Math.min(100, rate));
 
     return (
@@ -518,7 +528,7 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
         <div className="plan-values">
           <span>
             <em>当前</em>
-            <b>{money2(actual)}</b>
+            <b>{money(actual)}</b>
           </span>
           <span>
             <em>目标</em>
@@ -571,6 +581,7 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
       },
     },
     lastPerformance: { key: "lastPerformance", title: periodMode === "季度" ? "上季度表现" : "上月表现", width: 150, render: (_, row) => <div className="last-perf-cell"><div><span>销售额</span><b>{money(row.last_sales_amount)}</b></div><div><span>毛利润</span><b>{money(row.last_gross_profit_amount)}</b></div><div className="last-perf-rate">毛利率 {pct(row.last_gross_profit_rate)}</div></div> },
+    salesQty: { key: "salesQty", title: "本期销量（件）", width: 122, align: "right", render: (_, row) => row.sales_actual_qty == null ? "—" : Number(row.sales_actual_qty).toLocaleString("zh-CN") },
     salesPlan: { key: "salesPlan", title: sortableColumnTitle("销售计划", "sales_completion_rate"), width: 230, render: (_, row) => renderPlanCell(row.sales_actual_amount, row.sales_target_amount, row.sales_forecast_amount, "sales") },
     profitPlan: { key: "profitPlan", title: sortableColumnTitle("毛利润计划", "gross_profit_completion_rate"), width: 230, render: (_, row) => renderPlanCell(row.gross_profit_actual_amount, row.gross_profit_target_amount, row.gross_profit_forecast_amount, "profit") },
     inventory: { key: "inventory", title: "库存支撑", width: 190, render: (_, row) => <div className="inventory-compact"><div className="inventory-line two"><span>WFS<b>{Number(row.wfs_available_qty)}</b></span><span>在途<b>{Number(row.inbound_qty)}</b></span></div><div className="inventory-line"><span>本期到仓</span><b>{Number(row.arriving_qty)}</b></div><Tooltip title={<div>{targetSupportFormulaTitle}<div style={{ marginTop: 8 }}>当前支撑：{inventorySupportTimes(row.inventory_support_rate)}</div></div>} placement="top">
@@ -615,7 +626,7 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
     const actual = isSales ? summary.sales_actual_amount : summary.gross_profit_actual_amount;
     const target = isSales ? summary.sales_target_amount : summary.gross_profit_target_amount;
     const forecast = isSales ? summary.sales_forecast_amount : summary.gross_profit_forecast_amount;
-    const rate = target ? (actual / target) * 100 : 0;
+    const rate = Number(target) ? (actual / target) * 100 : 0;
     return (
       <div className={`compact-goal-card ${type}`}>
         <div className="compact-goal-head"><span>{isSales ? "销售目标" : "毛利润目标"}</span><small>{summary.period_label}</small></div>
@@ -636,7 +647,11 @@ function OperationPlanPage({ page }: OperationPlanPageProps) {
             <button className={`operation-plan-tab ${tab === "dashboard" ? "active" : ""}`} onClick={() => setTab("dashboard")}>计划看板</button>
             <button className={`operation-plan-tab ${tab === "products" ? "active" : ""}`} onClick={() => setTab("products")}>商品计划</button>
             <div className="operation-plan-period"><Segmented size="small" value={periodMode} onChange={(value) => { setPeriodMode(value as PeriodMode); setPageNo(1); }} options={["月度", "季度"]} /><DatePicker size="small" picker={periodMode === "月度" ? "month" : "quarter"} value={period} onChange={(value) => value && setPeriod(value)} allowClear={false} style={{ width: 126 }} /></div>
-            {tab === "products" && <div className="operation-plan-tab-actions"><Button size="small" onClick={() => void messageApi.info("批量生成计划接口下一阶段接入")}>批量生成计划</Button><Button size="small" icon={<DownloadOutlined />} loading={templateMutation.isPending} onClick={() => templateMutation.mutate()}>下载模板</Button><Button size="small" type="primary" icon={<UploadOutlined />} onClick={openImportModal}>导入计划</Button></div>}
+            {tab === "products" && <div className="operation-plan-tab-actions">
+              {canExport && <Button size="small" icon={<DownloadOutlined />} loading={exportMutation.isPending}
+                disabled={productsQuery.isFetching || productsQuery.isError}
+                onClick={() => productsQuery.data?.total ? exportMutation.mutate() : void messageApi.info("当前筛选无可导出数据")}>导出计划</Button>}
+              <Button size="small" onClick={() => void messageApi.info("批量生成计划接口下一阶段接入")}>批量生成计划</Button><Button size="small" icon={<DownloadOutlined />} loading={templateMutation.isPending} onClick={() => templateMutation.mutate()}>下载模板</Button><Button size="small" type="primary" icon={<UploadOutlined />} onClick={openImportModal}>导入计划</Button></div>}
           </div>
 
           {(summaryQuery.isError || productsQuery.isError) && <Alert type="error" showIcon message="运营计划接口读取失败" description="请确认后端已应用本次补丁并完成本地 Alembic 迁移。" />}
