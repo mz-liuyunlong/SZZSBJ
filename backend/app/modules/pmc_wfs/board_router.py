@@ -28,6 +28,7 @@ from app.modules.pmc_wfs.board_models import (
     WfsShipmentBoardRow,
     WfsShipmentItemBoardRow,
 )
+from app.modules.pmc_wfs.destination_rules import RouteStatus, WarehouseKind, classify
 from app.modules.pmc_wfs.lingxing_models import LingxingWfsShipment
 from app.modules.pmc_wfs.store_defaults_router import store_scope
 
@@ -44,6 +45,8 @@ class Strict(BaseModel):
 
 
 class ShipmentQuery(Strict):
+    route_status: RouteStatus | None = None
+    warehouse_kind: WarehouseKind | None = None
     store_id: str | None = Field(default=None, max_length=64)
     status_group: (
         Literal["pending_details", "awaiting", "receiving", "closed", "cancelled", "other"] | None
@@ -107,7 +110,13 @@ def _names(session, pairs):
 
 def _labeled(session, model, rows):
     names = _names(session, {(r.source_account_ref, r.store_id) for r in rows})
-    return [{**_row(model, r), "store_name": names[r.source_account_ref, r.store_id]} for r in rows]
+    result = [
+        {**_row(model, r), "store_name": names[r.source_account_ref, r.store_id]} for r in rows
+    ]
+    if model is WfsShipmentBoardRow:
+        for item in result:
+            item["destination_info"] = classify(item["fc_code"]).model_dump()
+    return result
 
 
 def _store_options(session, publication_id, accounts, stores):
@@ -187,7 +196,35 @@ def shipments(
                 m.shipment_id.in_(item_match),
             )
         )
-    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    # Aggregate only scoped rows matching the current business filters, before pagination.
+    scoped = stmt.subquery()
+    fc = scoped.c.fc_code
+    stats = session.execute(
+        select(
+            fc,
+            func.count(),
+            func.count().filter(scoped.c.status_group.not_in(("closed", "cancelled"))),
+        ).group_by(fc)
+    )
+    distribution = {}
+    chosen = []
+    for raw, count, active in stats:
+        info = classify(raw)
+        if q.route_status and q.route_status != info.status:
+            continue
+        if q.warehouse_kind and q.warehouse_kind != info.kind:
+            continue
+        chosen.append(raw)
+        code = (raw or "").strip().upper()
+        bucket = distribution.setdefault(
+            code, dict(fc=code, destination_info=info.model_dump(), total=0, active=0)
+        )
+        bucket["total"] += count
+        bucket["active"] += active
+    if q.route_status or q.warehouse_kind:
+        matching = m.fc_code.in_([code for code in chosen if code is not None])
+        stmt = stmt.where(or_(matching, m.fc_code.is_(None)) if None in chosen else matching)
+    total = sum(row["total"] for row in distribution.values())
     order = {
         "arrival_asc": (m.arrival_date.asc().nulls_last(), m.shipment_id),
         "arrival_desc": (m.arrival_date.desc().nulls_last(), m.shipment_id),
@@ -199,7 +236,11 @@ def shipments(
     ).all()
     return success_response(
         request,
-        data={"items": _labeled(session, m, rows), "total": total},
+        data={
+            "items": _labeled(session, m, rows),
+            "total": total,
+            "distribution": list(distribution.values()),
+        },
         meta={
             "published": True,
             "publication_id": str(current.id),

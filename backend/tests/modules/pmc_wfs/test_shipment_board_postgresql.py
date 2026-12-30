@@ -273,6 +273,23 @@ def test_range_cancelled_and_test_orders(session: Session) -> None:
             "SYNCANCELGDM",
             "SYNTESTGDM",
         }
+        assert sum(d["total"] for d in shown["distribution"]) == 3
+        assert sum(d["active"] for d in shown["distribution"]) == 1
+        status = shown["items"][0]["destination_info"]["status"]
+        filtered = client.get(
+            PREFIX + "/shipments",
+            params={
+                "show_test": True,
+                "show_cancelled": True,
+                "route_status": status,
+                "warehouse_kind": "unknown",
+                "page_size": 1,
+            },
+        ).json()["data"]
+        assert len(filtered["items"]) == 1
+        assert filtered["total"] == sum(
+            i["destination_info"]["status"] == status for i in shown["items"]
+        )
         assert client.get(PREFIX + "/shipments?page_size=201").status_code == 422
 
 

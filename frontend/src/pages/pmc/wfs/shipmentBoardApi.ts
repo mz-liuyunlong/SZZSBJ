@@ -1,3 +1,4 @@
+import type { DestinationInfo, DestinationCount, DestinationFilters } from "./destinationTypes";
 /** WFS 货件看板（PR-4）：只读接口。后端按发布版本整批算好，这里只读当前发布。 */
 import { BackendRequestError, backendRequest } from "@/api/backendApi";
 
@@ -26,6 +27,7 @@ export const segmentText: Record<Segment, string> = {
 export const listingStateText: Record<string, string> = { listed: "已上架", receiving: "已到·收货中", not_listed: "未上架", unknown: "上架未知" };
 
 export interface ShipmentRow {
+  destination_info?: DestinationInfo | null;
   id: string; source_account_ref: string; store_id: string; store_name?: string | null; shipment_id: string; inbound_order_id: string | null;
   shipment_status: string | null; status_group: StatusGroup; shipment_type: ShipmentType; fc_code: string | null; region: string | null;
   main_shipping_list_code: string | null; other_shipping_list_codes: string[]; ship_date: string | null; shipped: boolean;
@@ -53,7 +55,7 @@ export interface BoardMeta {
   sources: Record<string, SourceStatus>; counts: Record<string, number | string[]>;
   last_failure: { built_at: string; error_code: string | null } | null; rules: Record<string, unknown>;
 }
-export interface ShipmentFilters {
+export interface ShipmentFilters extends DestinationFilters {
   store_id?: string; status_group?: StatusGroup; shipment_type?: ShipmentType; in_transit?: boolean; arrival_source?: string;
   keyword: string; show_cancelled: boolean; show_test: boolean;
 }
@@ -65,7 +67,7 @@ function query(values: Record<string, string | number | boolean | undefined>) {
   return params.toString();
 }
 export const listShipments = (f: ShipmentFilters, page: number, size: number, signal?: AbortSignal) =>
-  backendRequest<{ items: ShipmentRow[]; total: number }, { published: boolean }>(`${boardPrefix}/shipments?${query({ ...f, keyword: f.keyword.trim(), page, page_size: size })}`, { signal });
+  backendRequest<{ items: ShipmentRow[]; total: number; distribution?: DestinationCount[] }, { published: boolean }>(`${boardPrefix}/shipments?${query({ ...f, keyword: f.keyword.trim(), page, page_size: size })}`, { signal });
 export const getShipment = (storeId: string, shipmentId: string, signal?: AbortSignal) =>
   backendRequest<{ shipment: ShipmentRow; items: ItemRow[] }>(`${boardPrefix}/shipments/${encodeURIComponent(storeId)}/${encodeURIComponent(shipmentId)}`, { signal });
 export const listProducts = (f: ProductFilters, page: number, size: number, signal?: AbortSignal) =>

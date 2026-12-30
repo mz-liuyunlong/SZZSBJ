@@ -1,3 +1,4 @@
+import { DestinationTags, WarehouseFilters, DestinationSummary } from "./DestinationTags";
 /**
  * WFS · WFS 货件看板（PR-4）：货件 / 产品两个视角 + 详情抽屉。只读，后台按发布版本整批算好。
  * 到仓日、可售日、类型的规则见「规则说明」（和后端同一份常量）。沃尔玛签收（PR-2）、众壹（PR-3）
@@ -77,6 +78,7 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
           onChange={(v) => { setView(v); setPagination((p) => ({ ...p, page: 1 })); }} />
         {view === "shipments" ? <ShipmentToolbar stores={info?.stores} value={shipmentFilters} onChange={commitShipments} />
           : <ProductToolbar stores={info?.stores} value={productFilters} onChange={commitProducts} />}
+        {view === "shipments" && shipments.data?.data.distribution && <DestinationSummary rows={shipments.data.data.distribution} />}
         {view === "shipments"
           ? <Table<ShipmentRow> size="small" rowKey="id" loading={shipments.isFetching} dataSource={shipments.data?.data.items ?? []} scroll={{ x: 1500 }}
               pagination={{ current: pagination.page, pageSize: pagination.size, total: shipments.data?.data.total ?? 0, showSizeChanger: true, pageSizeOptions: [20, 50, 100, 200], onChange: (p, s) => setPagination({ page: s !== pagination.size ? 1 : p, size: s }) }}
@@ -87,7 +89,7 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
                 { title: "入库单号", dataIndex: "inbound_order_id", width: 160, render: (v) => v ?? "—" },
                 { title: "类型", width: 120, render: (_, r) => <Space size={2}><Tag>{typeText[r.shipment_type]}</Tag>{r.is_test && <Tag>测试单</Tag>}</Space> },
                 { title: "状态", width: 110, render: (_, r) => statusGroupText[r.status_group] },
-                { title: "FC", width: 110, render: (_, r) => `${r.fc_code ?? "—"}${r.region_unknown ? "（地区未知）" : ""}` },
+                { title: "FC", width: 235, render: (_, r) => <>{r.fc_code ?? "—"}{r.region_unknown && "（地区未知）"}<div><DestinationTags info={r.destination_info} /></div></> },
                 { title: "发货单", width: 150, render: (_, r) => r.main_shipping_list_code ? `${r.main_shipping_list_code}${r.other_shipping_list_codes.length ? ` 等 ${r.other_shipping_list_codes.length + 1} 张` : ""}` : "—" },
                 { title: "发货日", width: 110, render: (_, r) => day(r.ship_date) },
                 { title: "到仓日", width: 120, render: (_, r) => <Tooltip title={arrivalSourceText[r.arrival_source] ?? r.arrival_source}>{day(r.arrival_date)}</Tooltip> },
@@ -128,6 +130,7 @@ function ShipmentToolbar({ value, onChange, stores }: { stores?: StoreOption[]; 
       optionFilterProp="label" options={stores?.map(({ store_id, store_name }) => ({
         value: store_id, label: store_name ? [store_name, store_id].join(" · ") : store_id,
       }))} />
+    <WarehouseFilters value={value} update={patch => onChange({ ...value, ...patch })} />
     <Select allowClear aria-label="状态" placeholder="全部状态" style={{ width: 140 }} value={value.status_group}
       options={(Object.keys(statusGroupText) as StatusGroup[]).map((k) => ({ value: k, label: statusGroupText[k] }))} onChange={(v?: StatusGroup) => onChange({ ...value, status_group: v })} />
     <Select allowClear aria-label="类型" placeholder="全部类型" style={{ width: 150 }} value={value.shipment_type}
@@ -164,7 +167,7 @@ function ShipmentDrawer({ store, shipment, scope, onClose }: { store: string; sh
       { key: "type", label: "类型", children: typeText[row.shipment_type] },
       { key: "status", label: "状态", children: `${statusGroupText[row.status_group]}（${row.shipment_status ?? "—"}）` },
       { key: "inbound", label: "入库单号", children: row.inbound_order_id ?? "—" },
-      { key: "fc", label: "FC / 地区", children: `${row.fc_code ?? "—"} / ${row.region ?? "未知"}` },
+      { key: "fc", label: "FC / 地区", children: <>{row.fc_code ?? "—"} / {row.region ?? "未知"} <DestinationTags info={row.destination_info} /></> },
       { key: "lists", label: "发货单", children: [row.main_shipping_list_code, ...row.other_shipping_list_codes].filter(Boolean).join("、") || "—" },
       { key: "ship", label: "发货日", children: day(row.ship_date) },
       { key: "arrival", label: "到仓日", children: `${day(row.arrival_date)}（${arrivalSourceText[row.arrival_source] ?? row.arrival_source}）` },

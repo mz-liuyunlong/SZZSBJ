@@ -84,6 +84,9 @@ def test_created_scopes_filters_and_counts(monkeypatch):
         all=2, shipped=1, linked=0, unlinked=1, attention=1
     )
     assert result.destinations == ["A", "B"]
+    assert result.items[0].destination_info.status == "exception"
+    assert svc.list(board.RowQuery(created_only=True, route_status="normal")).total == 0
+    assert svc.list(board.RowQuery(created_only=True, warehouse_kind="unknown")).total == 2
     for filters in [
         dict(created_to="2026-12-27"),
         dict(shipment_type="normal"),

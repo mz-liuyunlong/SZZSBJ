@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from app.core.api import ApiError
 from app.modules.pmc_domestic.packing_service import conflict
 from app.modules.pmc_wfs.creation_schemas import AllocationCommand
+from app.modules.pmc_wfs.destination_rules import DestinationInfo, classify
 from app.modules.pmc_wfs.shipping_addresses import Address, verify_selection
 from app.modules.pmc_wfs.walmart_gateway import NotSent, inbound_order
 
@@ -43,6 +44,7 @@ class Product(BaseModel):
 
 
 class Destination(BaseModel):
+    destination_info: DestinationInfo
     node: str = Field(min_length=1, max_length=64)
     fc: str = Field(min_length=1, max_length=100)
     address: str
@@ -91,7 +93,12 @@ def destination(row):
     if total is None and len(fees) == len(items) and len({f.currency_code for f in fees}) == 1:
         total = Charge(currency_code=fees[0].currency_code, amount=sum(f.amount for f in fees))
     return Destination(
-        node=row["shipNode"], fc=a["fcName"], address=address, items=items, fee=total
+        node=row["shipNode"],
+        destination_info=classify(a["fcName"], row),
+        fc=a["fcName"],
+        address=address,
+        items=items,
+        fee=total,
     )
 
 

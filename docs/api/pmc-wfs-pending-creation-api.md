@@ -110,3 +110,11 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 预览和创建按同一票计算箱数、每箱件数与总件数。例如 4 箱各 5 件对应 vendorPackQty 4、innerPackQty 5、itemQty 20。
 
 若创建响应只含 shipmentId 而没有回显 inboundOrderId，按原单号立即回查，店铺、原单号和完整货件号集合一致才能确认。空结果或冲突保留待核验状态，不重发创建。
+
+## 目的仓提醒（只读）
+
+POST inbound-preview 的每个方案按目的仓返回 destination_info。GET rows 在 created_only=true 时支持以下两个筛选，并在分组计数和分页前生效。未创建的记录不参与筛选。
+
+- route_status 对应 destination_info.status。normal 为去除首尾空白且转大写后等于 LAX2T，exception 为其他非空仓码，pending 为缺失。
+- warehouse_kind 对应 kind，取 standard、bulky 或 unknown。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
+- 沿用原店铺与账号范围、查看和预览权限。无需新权限。筛选参数不合法返回 422。创建请求、费用计算、地址、任务和审计不变。

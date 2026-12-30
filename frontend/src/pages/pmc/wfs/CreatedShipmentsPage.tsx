@@ -1,3 +1,4 @@
+import { DestinationTags, WarehouseFilters } from "./DestinationTags";
 import { DownloadOutlined, PrinterOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, DatePicker, Input, Modal, Table, Select, Space, Typography, message } from "antd";
@@ -97,6 +98,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
             options={options({ attention: "待处理", ready: "待打印", printed: "已打印" })} onChange={label_filter => update({ label_filter })} />
           <Select allowClear showSearch aria-label="目的仓 FC" placeholder="目的仓 FC" value={filters.destination}
             options={data?.destinations.map(value => ({ value }))} onChange={destination => update({ destination })} />
+          <WarehouseFilters value={filters} update={update} />
           <DatePicker.RangePicker aria-label="创建时间" placeholder={["创建开始", "创建结束"]}
             value={filters.created_from ? [dayjs(filters.created_from), dayjs(filters.created_to)] : null}
             onChange={v => update({ created_from: v?.[0]?.format("YYYY-MM-DD"), created_to: v?.[1]?.format("YYYY-MM-DD"), destination: undefined })} />
@@ -123,7 +125,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
     </div>
     {record?.source === "lingxing" && <Modal open width={820} footer={null}
       title={`领星历史货件 · ${record.shipment_id}`} onCancel={() => open(undefined)}>
-      <p>{record.store_name ?? record.store_id} · {record.fc ?? "目的仓未知"} · {platformStatus(record) || "状态未知"}</p>
+      <p>{record.store_name ?? record.store_id} · {record.fc ?? "目的仓未知"} <DestinationTags info={record.destination_info} /> · {platformStatus(record) || "状态未知"}</p>
       <Table size="small" pagination={{ pageSize: 10 }} scroll={{ x: 680 }}
         dataSource={record.history_items?.map((item, key) => ({ ...item, key }))}
         locale={{ emptyText: "暂无商品明细" }}

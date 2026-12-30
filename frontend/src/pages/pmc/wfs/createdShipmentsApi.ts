@@ -1,10 +1,11 @@
+import type { DestinationFilters } from "./destinationTypes";
 import * as xlsx from "xlsx";
 import { backendDownload, backendRequest } from "@/api/backendApi";
 import { pendingPrefix, type BoardRow, type BoardRowList } from "./pendingCreationApi";
 
 export type Dispatch = "unlinked" | "linked" | "shipped";
 export type Summary = "all" | Dispatch | "attention";
-export type Filters = {
+export type Filters = DestinationFilters & {
   store_id?: string; shipment_type?: "normal" | "its"; destination?: string;
   dispatch_filter?: Dispatch; label_filter?: "attention" | "ready" | "printed";
   created_from?: string; created_to?: string; keyword?: string;

@@ -63,6 +63,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     queryFn: ({ signal }) => readAddresses(account, store, signal), enabled: !!store, retry: false,
   });
   const selected = choice ?? (addresses.isSuccess ? addresses.data?.items[0] : undefined);
+  const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const key = useRef<{ signature: string; key: string } | undefined>(undefined);
@@ -192,7 +193,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
         <p>本次模拟未占箱、未提交 Walmart，不会出现在「已创建货件」。正式建单请点击「确认创建」。</p></> });
     })}>模拟分箱</Button>
     {valid && check.isError && <Button disabled={busy} onClick={() => void check.refetch()}>重新核对</Button>}
-    <InboundPreview key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}
+    <InboundPreview noticeHost={noticeHost} its={!!its} key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}
       disabled={busy || !preview || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
       allocation={allocation} preview={preview} account={account} selected={selected} deliveryDate={deliveryDate}
       storeName={row.order.store_name ?? store} />
@@ -214,6 +215,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
         <Col xs={24} md={10}><Form.Item name="delivery_date" label="预计到仓日期" rules={[{ required: true }]}><Input type="date" /></Form.Item></Col>
       </Row>
     </Form>
+    <div ref={setNoticeHost} />
     {rows.some((r) => r.business_test) && <Alert type="info" message="测试单仅可模拟，不推送到店铺。" />}
     {capabilityAlert && <Alert type={defaultsFetching ? "info" : "warning"} showIcon message={capabilityAlert} />}
     {!canSubmit && <Alert type="info" showIcon message={previewOnlyText} />}

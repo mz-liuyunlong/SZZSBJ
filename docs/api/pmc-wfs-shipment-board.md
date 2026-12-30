@@ -46,3 +46,11 @@
 ## 货件看板店铺中文名
 
 GET /api/pmc/wfs/shipments、/products 和货件详情按已授权的来源账号和店铺编号从 dim_lingxing_stores 取 Walmart 名称。store_name 可空，列表 meta.stores 返回当前发布内的可见选项。只读，沿用 page:pmc:wfs-shipment-board:view。
+
+## 目的仓提醒（只读）
+
+GET shipments 和货件详情返回 destination_info。列表 distribution 按本次筛选和权限范围在分页前汇总 fc、destination_info、total、active。active 排除 closed 和 cancelled。尚无已发布看板时沿用空结果。
+
+- route_status 对应 destination_info.status。normal 为去除首尾空白且转大写后等于 LAX2T，exception 为其他非空仓码，pending 为缺失。
+- warehouse_kind 对应 kind，取 standard、bulky 或 unknown。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
+- 沿用原店铺与账号范围、查看和预览权限。无需新权限。筛选参数不合法返回 422。创建请求、费用计算、地址、任务和审计不变。

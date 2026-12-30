@@ -20,6 +20,12 @@ from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_schemas import Strict
 from app.modules.pmc_wfs.board_rules import is_its
 from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
+from app.modules.pmc_wfs.destination_rules import (
+    DestinationInfo,
+    RouteStatus,
+    WarehouseKind,
+    classify,
+)
 from app.modules.pmc_wfs.history_repository import history_lines
 from app.modules.pmc_wfs.pending import BUSINESS_TZ, PendingFilter, PendingReader, PendingRow
 from app.modules.pmc_wfs.pending_shipping import Shipping, attach_shipping
@@ -89,6 +95,7 @@ class HistoryItem(Strict):
 
 
 class BoardRow(Strict):
+    destination_info: DestinationInfo | None = None
     source: Literal["system", "lingxing"] = "system"
     platform_status: str | None = None
     history_items: list[HistoryItem] = Field(default_factory=list)
@@ -150,6 +157,8 @@ class BoardRowList(Strict):
 
 
 class RowQuery(PendingFilter):
+    route_status: RouteStatus | None = None
+    warehouse_kind: WarehouseKind | None = None
     created_only: bool = False
     created_from: date | None = None
     created_to: date | None = None
@@ -544,6 +553,20 @@ class CreationRows:
             for row in rows:
                 row.group_count = groups[row.order_id]
             destinations = sorted({r.fc for r in rows if r.fc})
+            for row in rows:
+                row.destination_info = classify(row.fc)
+            if query.route_status:
+                rows = [
+                    r
+                    for r in rows
+                    if r.destination_info and r.destination_info.status == query.route_status
+                ]
+            if query.warehouse_kind:
+                rows = [
+                    r
+                    for r in rows
+                    if r.destination_info and r.destination_info.kind == query.warehouse_kind
+                ]
             if query.destination:
                 rows = [r for r in rows if r.fc == query.destination]
         rows = [r for r in rows if self._matches(r, query.keyword)]

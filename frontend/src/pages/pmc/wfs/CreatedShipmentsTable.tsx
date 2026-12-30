@@ -1,3 +1,4 @@
+import { DestinationTags } from "./DestinationTags";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Pagination, Space, Tag, Tooltip } from "antd";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
@@ -55,7 +56,7 @@ export default function CreatedShipmentsTable(p: Props) {
       <Button type="link" size="small" onClick={() => p.open(r)}>{r.shipment_id ?? "待返回"}</Button>
       {!r.uniform && sub(typeName(r))}{sub(time(r.sort_at))}
     </> },
-    { title: "目的仓 FC", width: 104, render: (_, r) => r.fc ?? "待返回" },
+    { title: "目的仓 FC", width: 232, render: (_, r) => <>{r.fc ?? "—"}<div><DestinationTags info={r.destination_info} /></div></> },
     { title: "箱数 / 件数", width: 133, render: (_, r) => <>
       <strong>{r.shipment_boxes ?? "—"}</strong> 箱 / {r.shipment_units ?? "—"} 件
       {r.source === "lingxing" ? sub("申报件数") : (r.shipment_boxes == null || r.shipment_units == null) && sub("待核实")}
@@ -86,7 +87,7 @@ export default function CreatedShipmentsTable(p: Props) {
   ];
   return <ReportTableShell label="已创建货件表格" className="wfs-create__table-shell">
     <ProTable<Row> rowKey="key" columns={columns} search={false} options={false} toolBarRender={false}
-      tableAlertRender={false} pagination={false} size="small" bordered scroll={{ x: 1620, y: "100%" }}
+      tableAlertRender={false} pagination={false} size="small" bordered scroll={{ x: 1750, y: "100%" }}
       loading={p.loading} dataSource={groupRows(p.rows)}
       rowSelection={canSelect ? { selectedRowKeys: p.selected, onChange: keys => p.select(keys.map(String)),
         getCheckboxProps: r => ({ disabled: p.busy || !ready(r), "aria-label": "选择货件" + r.shipment_id }) } : false}
