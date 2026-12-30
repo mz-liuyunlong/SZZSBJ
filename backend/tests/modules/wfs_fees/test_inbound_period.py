@@ -134,3 +134,45 @@ def test_closed_source_cannot_move_and_edited_summary_cannot_be_hidden(
     )
     reconcile_inbound(session, S.STORE_A, {RK_1020, RK_1103})
     assert item.report_key == RK_1103 and SUPERSEDED_BY_KEY not in summary.extra
+
+
+def test_scoped_transport_import_checks_lingxing_and_settlement(session, service, monkeypatch):
+    from app.core.api import ApiError
+    from tests.modules.integration_sync import test_pmc_wfs_shipment_sync_postgresql as lx
+
+    monkeypatch.setattr(lx, "ACCOUNT", "primary")
+    lx.add_store(session, S.STORE_A, "ZZ0001-合成店铺", lx.MAPPED_SID)
+    lx.bootstrap(session)
+    monkeypatch.setattr(lx.LingxingWfsShipmentListSyncHandler, "_acquire_lock", lambda *_: True)
+    lx.sync(session, lx.LingxingWfsShipmentListSyncHandler, [lx.ship_page([lx.cargo(S.CARGO)])])
+
+    def check(data, allowed):
+        return service.checked_upload_store(data, None, None, None, allowed)
+
+    with pytest.raises(ApiError):
+        check(monthly(), {S.STORE_A})
+    _upload(service, S.settlement([charge("7", "S1"), charge("3", "S2")]), store_id=S.STORE_A)
+    assert check(monthly(), {S.STORE_A}) == S.STORE_A
+    for content, allowed in [(monthly("9"), {S.STORE_A}), (monthly(), {S.STORE_B})]:
+        with pytest.raises(ApiError):
+            check(content, allowed)
+    _upload(service, monthly(), store_id=S.STORE_A, inbound_only=True)
+    assert check(monthly(), {S.STORE_A}) == S.STORE_A
+    assert _upload(service, monthly(), store_id=S.STORE_A, inbound_only=True).duplicate_of_file
+    assert len(_lines(session, fee_source="inbound")) == 1
+
+
+def test_recover_unassigned_does_not_move_existing_or_other_period(session, service):
+    _upload(
+        service,
+        S.settlement([charge("7", "S1"), charge("3", "S2", day="2026-10-23")]),
+        store_id=S.STORE_A,
+    )
+    lines = _lines(session, fee_source="settlement")
+    for row in lines:
+        row.report_key = row.report_date = None
+    session.flush()
+    match_late_bills(session, S.STORE_A, {RK_1020}, recover_unassigned=True)
+    assert {r.transaction_date.day: r.report_key for r in lines} == {9: RK_1020, 23: None}
+    match_late_bills(session, S.STORE_A, {RK_1020}, recover_unassigned=True)
+    assert {r.transaction_date.day: r.report_key for r in lines} == {9: RK_1020, 23: None}
