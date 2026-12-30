@@ -107,3 +107,49 @@ def test_dev_gate(monkeypatch, env, host, allowed):
     monkeypatch.setattr(config, "get_database_url", lambda _: SimpleNamespace(host=host, query={}))
     assert policy.local_linkage_enabled() is allowed
     assert policy.ACTUAL_WFS_SALES_DATE_RELEASED is False
+
+
+def test_lock_wait_warns_once_then_resets_after_progress():
+    busy = BatchOutcome(0, 0, 0, 214, 0, 0, lock_wait=True)
+    state = {}
+    for seconds, expected in [
+        (0, "LOCK_WAIT"),
+        (60, "LOCK_WAIT"),
+        (599, "LOCK_WAIT"),
+        (600, "LOCK_STALLED"),
+        (660, "LOCK_STILL_WAITING"),
+    ]:
+        status, code, _, event, state = tc._batch_report(
+            busy, NOW + timedelta(seconds=seconds), state
+        )
+        assert event == "BASE_LINKAGE_" + expected
+        assert state["wait_since"] == NOW.isoformat()
+        assert (status, code) == (("failed", event) if seconds == 600 else ("succeeded", None))
+    progress = BatchOutcome(4, 4, 0, 210, 0, 0, sku_progress=True)
+    resumed = tc._batch_report(progress, NOW + timedelta(minutes=12), state)
+    assert resumed[3] == "BASE_LINKAGE_LOCK_RESUMED"
+    assert (
+        tc._batch_report(busy, NOW + timedelta(minutes=13), resumed[4])[3]
+        == "BASE_LINKAGE_LOCK_WAIT"
+    )
+    empty = BatchOutcome(0, 0, 0, 0, 0, 0)
+    assert (
+        tc._batch_report(empty, NOW + timedelta(minutes=12), state)[3]
+        == "BASE_LINKAGE_LOCK_DRAINED"
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        BatchOutcome(0, 0, 0, 214, 0, 0),
+        BatchOutcome(0, 0, 0, 214, 1, 0, lock_wait=True),
+        BatchOutcome(1, 0, 1, 214, 0, 0, lock_wait=True),
+        BatchOutcome(0, 0, 0, 214, 0, 1, lock_wait=True),
+    ],
+)
+def test_lock_wait_does_not_suppress_other_failures(result):
+    prior = {"wait_since": NOW.isoformat(), "wait_alerted": True}
+    report = tc._batch_report(result, NOW, prior)
+    assert report[:3] == tc.batch_terminal(result)
+    assert report[0] == "failed" and "wait_since" not in report[4]

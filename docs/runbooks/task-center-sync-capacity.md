@@ -31,3 +31,11 @@ API、控制调度、执行 worker 和其他能发起同步的进程必须使用
 5. 如失败增加或出现并发冲突，暂停新增投递，等待已运行和已预约的任务释放，再将各进程容量与专用 worker 并发一致调回 1。需回退代码时还原上一版本，无数据库结构回滚。已写入业务数据按原模块核对。
 
 参考 [Celery 5.6 Worker 参数](https://docs.celeryq.dev/en/v5.6.3/userguide/workers.html#concurrency) 和 [SQLAlchemy 2.0 窗口函数](https://docs.sqlalchemy.org/en/20/tutorial/data_select.html#using-window-functions)。
+
+## 基础资料运营联动等锁处理
+
+任务中心按批次记录执行情况。只在首次领取 SKU 工作遇到锁冲突、本批没有处理子项，且没有运行中、重试中、失败或非 SKU 阻塞项时，记录 BASE_LINKAGE_LOCK_WAIT。该轮调度成功表示已安全让路，待处理项仍留在队列中。无需手工补跑。
+
+同一来源连续等锁且队列没有减少，从第一次观察起满 10 分钟的首轮记为 BASE_LINKAGE_LOCK_STALLED。巡检按原周期读取这条失败。后续等待仅记录 BASE_LINKAGE_LOCK_STILL_WAITING。恢复处理记为 BASE_LINKAGE_LOCK_RESUMED，直接清空记为 BASE_LINKAGE_LOCK_DRAINED。恢复事件仅留在运行日志中。核查积压时先看队列数量和同期占用经营数据锁的任务，真实错误仍按原流程处理。
+
+仅使用现有运行事件保存等待起点、告警标记和队列计数，不改变锁、排期、重试次数和业务数据。回滚时恢复原后端版本即可，历史事件保留。
