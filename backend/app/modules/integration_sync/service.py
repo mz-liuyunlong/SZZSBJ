@@ -893,6 +893,20 @@ class IntegrationSyncService:
             and interface.request_kind == pmc_wfs_spec.request_kind
             and interface.handler_key == pmc_wfs_spec.handler_key
         )
+        from app.modules.integration_sync.ad_delivery_contract import SPECS as delivery_specs
+        from app.modules.integration_sync.ad_delivery_contract import (
+            matches_contract,
+            valid_window,
+        )
+
+        is_delivery = interface.provider == "lingxing" and interface.interface_key in delivery_specs
+        if is_delivery and (
+            not matches_contract(interface, config.source_account_ref)
+            or not valid_window(
+                delivery_specs[interface.interface_key], trigger.value, window_start, window_end
+            )
+        ):
+            raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422)
         is_campaign = False
         if interface.provider == "lingxing" and interface.interface_key == "walmartCampaignSpList":
             from app.modules.integration_sync.ad_campaign_job import matches
@@ -902,6 +916,7 @@ class IntegrationSyncService:
                 raise ApiError(code=SYNC_PRODUCTLIST_ONLY, status_code=409)
         if productlist_only and not (
             is_campaign
+            or is_delivery
             or is_productlist
             or is_productinfo
             or is_pmc_purchase

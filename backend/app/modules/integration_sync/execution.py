@@ -246,6 +246,26 @@ class SyncRunExecutionService:
             ):
                 self._fail(run, "ADS_TASK_CONTRACT_INVALID")
                 return
+        is_delivery = family == "ads_delivery"
+        if is_delivery:
+            from app.modules.integration_sync.ad_delivery_contract import SPECS as delivery_specs
+            from app.modules.integration_sync.ad_delivery_contract import (
+                matches_contract,
+                valid_window,
+            )
+
+            if (
+                interface.interface_key != run.interface_key
+                or not matches_contract(interface, run.source_account_ref)
+                or not valid_window(
+                    delivery_specs[run.interface_key],
+                    run.trigger_type,
+                    run.window_start,
+                    run.window_end,
+                )
+            ):
+                self._fail(run, "ADS_DELIVERY_CONTRACT_INVALID")
+                return
         is_campaign = family == "ads_campaign"
         if is_campaign:
             from app.modules.integration_sync.ad_campaign_job import matches
@@ -431,6 +451,7 @@ class SyncRunExecutionService:
             or is_linkage
             or is_data_pages
             or is_campaign
+            or is_delivery
             or is_wfs
             or is_fx
             or is_walmart_bill
@@ -453,7 +474,7 @@ class SyncRunExecutionService:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
             if (
-                is_campaign or run.interface_key in AD_INTERFACES
+                is_campaign or is_delivery or run.interface_key in AD_INTERFACES
             ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
                 return
@@ -522,6 +543,11 @@ class SyncRunExecutionService:
 
         try:
             # All task-center handlers share the durable lease and failure boundary.
+            if is_delivery:
+                from app.modules.integration_sync.ad_delivery_job import execute_delivery
+
+                execute_delivery(self, run)
+                return
             if is_campaign:
                 from app.modules.integration_sync.ad_campaign_job import execute_campaign
 
