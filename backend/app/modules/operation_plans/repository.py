@@ -954,6 +954,7 @@ class OperationPlanRepository:
         period_id: UUID,
         query: OperationPlanProductQuery,
         account_refs: frozenset[str],
+        export_all: bool = False,
     ) -> tuple[list[RowMapping], int]:
         clauses = [
             "p.period_id = :period_id",
@@ -962,8 +963,8 @@ class OperationPlanRepository:
         params: dict[str, Any] = {
             "period_id": period_id,
             "account_refs": tuple(sorted(account_refs)),
-            "limit": query.page_size,
-            "offset": (query.page - 1) * query.page_size,
+            "limit": None if export_all else query.page_size,
+            "offset": 0 if export_all else (query.page - 1) * query.page_size,
         }
         sort_direction = "asc" if query.sort_order == "asc" else "desc"
         default_order_sql = """
@@ -1044,7 +1045,10 @@ class OperationPlanRepository:
 
         owner_expr = "coalesce(li.owner_ref, 'unassigned')"
 
-        if query.owner_ref:
+        if query.owner_refs:
+            clauses.append(f"{owner_expr} = ANY(:owner_refs)")
+            params["owner_refs"] = query.owner_refs
+        elif query.owner_ref:
             clauses.append(f"{owner_expr} = :owner_ref")
             params["owner_ref"] = query.owner_ref
         store_ids = tuple(
@@ -1065,10 +1069,15 @@ class OperationPlanRepository:
         if query.operation_status:
             clauses.append("p.operation_status = :operation_status")
             params["operation_status"] = query.operation_status
-        if query.plan_status:
+        if query.plan_statuses:
+            clauses.append("coalesce(cs.plan_status, p.plan_status) = ANY(:plan_statuses)")
+            params["plan_statuses"] = query.plan_statuses
+        elif query.plan_status:
             clauses.append("coalesce(cs.plan_status, p.plan_status) = :plan_status")
             params["plan_status"] = query.plan_status
-        if query.stock_status:
+        stocks = set(query.stock_statuses)
+        stock = next(iter(stocks)) if len(stocks) == 1 else None if stocks else query.stock_status
+        if stock:
             stock_risk_sql = """
                     (
                         p.stock_status = 'risk'
@@ -1101,7 +1110,7 @@ class OperationPlanRepository:
                     )
             """
 
-            if query.stock_status == "risk":
+            if stock == "risk":
                 clauses.append(stock_risk_sql)
             else:
                 clauses.append(
@@ -1112,7 +1121,7 @@ class OperationPlanRepository:
                     )
                     """
                 )
-                params["stock_status"] = query.stock_status
+                params["stock_status"] = stock
         if query.keyword:
             column_map = {
                 "item_id": "p.item_id",
@@ -1356,6 +1365,9 @@ class OperationPlanRepository:
         simple_count = not any(
             (
                 query.owner_ref,
+                query.owner_refs,
+                query.plan_statuses,
+                query.stock_statuses,
                 store_ids,
                 query.plan_status,
                 query.stock_status,

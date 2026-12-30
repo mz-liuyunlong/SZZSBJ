@@ -174,6 +174,20 @@ export const apiDocModules: ApiDocModule[] = [
   notificationPilotApiDocs,
   studioDocs,
   {
+    key: "tracking-period", name: "打品详情周期", icon: "报表", desc: "打品详情周期",
+    levels: [{ name: "打品详情周期", desc: "打品详情周期", apis: [{
+      id: "tracking-period", moduleKey: "tracking-period", moduleName: "打品详情周期",
+      levelName: "打品详情周期", levelDesc: "打品详情周期", method: "GET",
+      title: "打品详情周期", path: "/api/new-products/tracking/listings",
+      purpose: "在打品跟踪中打开打品详情。选择 30、60 或 180 天，销量和利润率都从追踪起点当天开始累计。比如 1 月 1 日起算的前 30 天截至 1 月 30 日。未满期显示已统计天数。原有导出使用同一周期。", requestMode: "GET", successReturn: "JSON 分页列表",
+      scenario: "以洛杉矶业务日为准，最多统计至昨日和店铺最近有销售日表数据的日期中较早的一天。利润率为同期毛利润合计除以销售额合计。无追踪起点、无数据、成本不全、销售额为零或无利润权限时，对应指标显示 —。真实零销量保留 0。切换周期不会修改打品判定、ACOS 或当前库存。", authScope: "page:products:launch-tracking:view，沿用利润字段权限",
+      queryParams: [{name:"period",type:"integer",required:false,description:"30、60 或 180 天"}],
+      bodyParams: [], returnFields: [{name:"items[].tracking_period",type:"object",required:true,description:"周期天数、实际天数、销量和利润率"}],
+      requestExample: {method:"GET",url:"/api/new-products/tracking/listings?period=60"},
+      responseExample: {data:{items:[{tracking_period:{days:60,elapsed:50,sales_qty:10,gross_margin_pct:12.34}}]}},
+    }] }],
+  },
+  {
     key: "products",
     name: "产品",
     icon: "📦",
@@ -316,11 +330,59 @@ export const apiDocModules: ApiDocModule[] = [
     ],
   },
   {
+    key: "plan-export", name: "商品计划销量与导出", icon: "报表", desc: "商品计划销量与导出",
+    levels: [{ name: "商品计划销量与导出", desc: "商品计划销量与导出", apis: [{
+      id: "operation-plan-export", moduleKey: "plan-export", moduleName: "商品计划销量与导出",
+      levelName: "商品计划销量与导出", levelDesc: "商品计划销量与导出", method: "GET",
+      title: "商品计划销量与导出", path: "/api/operations/plans/products/export",
+      purpose: "在运营计划中切换到商品计划，选择月度或季度。销售计划旁的本期销量是该周期实际售出件数，可在列配置中显示或隐藏。筛选后点击导出计划，Excel 包含所有符合条件的商品，保留排序，不受当前页、勾选行和列配置限制。", requestMode: "GET", successReturn: "XLSX 文件",
+      scenario: "导出需要管理员授予导出运营计划权限。未授权的毛利润、毛利率列不会写入文件。没有匹配记录时请调整筛选。", authScope: "page:operations:plan:view 和 action:operations:plan:export",
+      queryParams: [{name:"period_key",type:"string",required:true,description:"周期键，其他筛选与商品计划列表相同"}],
+      bodyParams: [], returnFields: [{name:"file",type:"binary",required:true,description:"全部匹配行"}],
+      requestExample: {method:"GET",url:"/api/operations/plans/products/export?period_key=2026-12"},
+      responseExample: {format:"xlsx"},
+    }] }],
+  },
+  {
     key: "sales",
     name: "销售",
     icon: "📈",
     desc: "每日销售、订单利润、Review和补货建议相关接口",
     levels: [
+      {
+        name: "每日销售列配置",
+        desc: "当前账号的列顺序和个人模板",
+        apis: (["GET", "PUT", "DELETE"] as const).map((method) => {
+          const path = "/api/sales/daily-sales/table-views";
+          const keys = ["image", "mskuProductId", "skuProductName", "date"];
+          const name = "我的销售";
+          const title = { GET: "读取列配置", PUT: "应用列或新建模板", DELETE: "删除指定模板" }[method];
+          return {
+            ...makeApi({
+              id: "daily-sales-table-views-" + method.toLowerCase(), method, title, path,
+              moduleKey: "sales", moduleName: "销售", levelName: "每日销售列配置",
+              levelDesc: "个人列模板", scenario: "销售 → 每日销售 → 列配置",
+              purpose: "仅操作本人配置。PUT 不传名称时应用列，传名称时新建模板。删除模板保留当前列。",
+              requestMode: method === "GET" ? "无参数" : "JSON",
+              successReturn: "更新后的列配置及模板", authScope: "page:sales:daily-sales:view",
+              queryParams: [],
+              bodyParams: [
+                ...(method === "PUT" ? [{ name: "keys", type: "string[]", required: true, description: "固定列在前，不重复" }] : []),
+                ...(method !== "GET" ? [{ name: "name", type: "string", required: method === "DELETE", description: "模板名称，1–40 字符" }] : []),
+              ],
+              returnFields: [
+                { name: "applied", type: "string[] | null", required: true, description: "已应用列，未设置时为 null" },
+                { name: "templates", type: "array", required: true, description: "每项包含 name 和 keys" },
+              ],
+            }),
+            requestExample: { method, url: path, body: method === "GET" ? null : method === "PUT" ? { name, keys } : { name } },
+            responseExample: {
+              success: true, error: null, request_id: "example", meta: { page: "sales_daily_sales" },
+              data: { applied: keys, templates: method === "DELETE" ? [] : [{ name, keys }] },
+            },
+          };
+        }),
+      },
       {
         name: "订单利润",
         desc: "商品ID维度利润、成本、广告费和退款",

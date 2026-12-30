@@ -80,7 +80,7 @@ export function validateScoringParameters(p:ScoringParameters):string|null {
 }
 export function speedResult(f:ScoringFacts,p:ScoringParameters):DimensionResult {
   const s=p.speed;
-  if(!nonnegative(f.elapsedDays)||!nonnegative(f.ordersInWindow))return missing('首次可售后的自然日天数','14天内有效订单数');
+  if(!nonnegative(f.elapsedDays)||!nonnegative(f.ordersInWindow))return missing('广告开启后的自然日天数','14天内有效订单数');
   if(f.firstOrderDay!==null&&(!Number.isInteger(f.firstOrderDay)||f.firstOrderDay<1))return missing('首单天数数据异常');
   if(f.firstOrderDay===null&&f.ordersInWindow>0)return missing('已有订单但首单日期缺失');
   const first=f.firstOrderDay===null?0:lowerBetter(f.firstOrderDay,s.firstFullDays,s.firstZeroDays);

@@ -26,6 +26,7 @@ TASK_IMPORTS = (
     "app.modules.integration_sync.tasks",
     "app.modules.integration_sync.ad_campaign_tasks",
     "app.modules.ads_billing.daily",
+    "app.modules.listing_match.tasks",
     "app.modules.walmart_scf.tasks",
     "app.modules.walmart_remote.tasks",
     "app.modules.walmart_bills.tasks",
@@ -171,6 +172,11 @@ def create_celery_app(
             "business-notifications-retry": {
                 "task": "business_connectors.notification_tick",
                 "schedule": 60.0,
+            },
+            "listing-match-tick": {
+                "task": "listing_match.tick",
+                "schedule": 15.0,
+                "options": {"expires": 14, "queue": INTEGRATION_QUEUE},
             },
             "walmart-report-429-readback": {
                 "task": "walmart_scf.reconcile_report_throttles",

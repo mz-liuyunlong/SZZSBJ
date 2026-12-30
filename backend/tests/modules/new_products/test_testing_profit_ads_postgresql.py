@@ -82,3 +82,61 @@ def test_progress_jit_setting_ends_with_read_transaction(ads_database_url):
             assert db.scalar(text("SHOW jit")) == original
     finally:
         engine.dispose()
+
+
+def test_ad_speed_postgres_window(ads_database_url):
+    from app.modules.new_products.ad_speed import load_speed
+
+    engine = create_engine(ads_database_url)
+    try:
+        with engine.connect() as db:
+            db.exec_driver_sql("""
+                create temp table biz_walmart_ad_account_store_mapping(
+                source_account_ref text, store_id text, advertiser_id text, mapping_status text
+                );
+                create temp table biz_walmart_ad_item_history(
+                advertiser_id text, item_id text, ad_item_id text, campaign_id text, ad_group_id
+                text, source_observed_at timestamptz, payload_json jsonb
+                );
+                create temp table fact_walmart_ad_item_sp_daily(
+                source_account_ref text, store_id text, item_id text, advertiser_id text,
+                business_date_la date, source_line_hash text
+                );
+                create temp table fact_walmart_ad_item_sp_daily_ext(
+                source_account_ref text, advertiser_id text, business_date_la date,
+                source_line_hash text, source_observed_at timestamptz, payload_json jsonb
+                );
+                create temp table mart_listing_ad_status_current(
+                source_account_ref text, store_id text, item_id text, source_observed_at
+                timestamptz, ad_enabled bool, evidence_json jsonb
+                );
+                create temp table biz_new_product_registry(
+                source_account_ref text, store_id text, item_id text, id int
+                );
+                create temp table biz_new_product_performance_current(
+                registry_id int, data_coverage_json jsonb
+                );
+                create temp table mart_daily_sales_item_day(
+                source_account_ref text, store_id text, item_id text, business_date_la date,
+                order_count int, sales_qty int
+                );
+                insert into biz_walmart_ad_account_store_mapping values ('a','s','x','confirmed');
+                insert into biz_walmart_ad_item_history values
+                ('x','i','1','2','3','2026-11-20 12:00Z',
+                '{"campaignStatus":"paused","adGroupStatus":"enabled",
+                "adStatus":"enabled","reviewStatus":"approved"}'),
+                ('x','i','1','2','3','2026-11-27 12:00Z',
+                '{"campaignStatus":"live","adGroupStatus":"enabled",
+                "adStatus":"enabled","reviewStatus":"approved"}');
+                insert into mart_daily_sales_item_day select 'a','s','i',date '2026-11-27'+n,1,1
+                from unnest(array[-1,3,13,14]) n;
+            """)
+            keys = [("a", "s", "i"), ("a", "other", "i")]
+            cutoff = date(2026, 12, 11)
+            result = load_speed(db, db, keys, cutoff, {key[:2]: cutoff for key in keys})
+            assert result[keys[0]]["speed_start_la"] == date(2026, 11, 27)
+            assert result[keys[0]]["first_order_day"] == 4
+            assert result[keys[0]]["effective_orders_14d"] == 2
+            assert result[keys[1]]["speed_start_source"] == "pending"
+    finally:
+        engine.dispose()

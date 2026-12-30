@@ -125,6 +125,10 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill, 
     row.tracking_listing_days,
   ] as const));
   // NP_TRACKING_SORT_CONTRACT_V10: the start-date sort uses the displayed date.
+  const periodMetrics = new Map((listingQuery.data?.items ?? []).map(row => [
+    String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
+    row.tracking_period?.days === period ? row.tracking_period : undefined,
+  ] as const));
   const trackingStarts=new Map((listingQuery.data?.items??[]).map(row=>[
     String(`${row.listing.source_account_ref}::${row.listing.store_id}::${row.listing.item_id}`),
     row.tracking_start_date,
@@ -305,24 +309,24 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill, 
     {
       title: `${period}天销量`,
       key: "periodSales",
-      width: 102,
-      render: (_unused, row) => <div>
-        <div className="np-tracking-cell-main">
-          {row.backend ? (period===30 && row.backend.available.sales30 ? row.sold30 : '—') :
-            (period === 30 ? row.sold30 : period === 60 ? row.sold60 : "—")}
-        </div>
-        {period === 180 && (
-          <div className="np-tracking-cell-sub">
-            暂无180天数据
-          </div>
-        )}
-      </div>,
+      width: 112,
+      render: (_, row) => {
+        const metrics = periodMetrics.get(row.id);
+        return <div>
+          <div className="np-tracking-cell-main">{metrics?.sales_qty ?? "—"}</div>
+          {metrics?.elapsed != null && metrics.elapsed < period &&
+            <div className="np-tracking-cell-sub">已统计 {metrics.elapsed} 天</div>}
+        </div>;
+      },
     },
-    { title: "利润率", key: "margin", width: 80,
-      render: (_unused, row) => <span>{row.backend ? (row.backend.available.margin && row.margin !== null ? `${row.margin.toFixed(2)}%` : '—') : `${Number(row.margin60 || row.margin || 0).toFixed(2)}%`}</span>,
+    { title: `${period}天利润率`, key: "margin", width: 115,
+      render: (_, row) => {
+        const margin = periodMetrics.get(row.id)?.gross_margin_pct;
+        return margin == null ? "—" : `${Number(margin).toFixed(2)}%`;
+      },
     },
     { title: "ACOS", key: "acos", width: 79,
-      render: (_unused, row) => <span>{row.backend ? (row.backend.available.acos && row.acos !== null ? `${row.acos}%` : '—') : `${Number(row.acos60 || row.acos || 0)}%`}</span>,
+      render: (_unused, row) => <span>{row.backend ? (row.backend.available.acos && row.acos !== null ? `${Number(row.acos).toFixed(2)}%` : '—') : `${Number(row.acos60 || row.acos || 0).toFixed(2)}%`}</span>,
     },
     { title: "WFS库存", key: "inventory", dataIndex: "inventory", width: 105, sorter: true,
       sortOrder: sortBy==="wfs_inventory" ? (sortOrder==="asc"?"ascend":"descend") : null,
@@ -460,7 +464,7 @@ function NewProductTrackingReport({ config, onReview, drill=null, onClearDrill, 
         start_date:dateRange?.[0],end_date:dateRange?.[1],archive_status:archiveStatus,
       }}/>}
       <div className="np-tracking-period">
-        <span className="np-tracking-period-label">数据周期：</span>
+        <span className="np-tracking-period-label">数据周期（从追踪起点算起）：</span>
         <Segmented
           className="np-tracking-period-control"
           options={[

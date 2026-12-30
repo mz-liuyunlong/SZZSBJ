@@ -1,12 +1,24 @@
 # Data Interface Registry
 
+## Listing 跨店跟卖
+
+[接口和字段](../api/listing-match.md) · [来源及权限](../data-sources/decisions/listing-match.md) · [SOP](../sop/listing-match.md)。Listing 管理使用 /api/listings/cross-sell/ 下 preview、submit、records、retry。ops_listing_matches 按每个目标持久化。listing_match.tick 只通过 V3 提交 MP_ITEM_MATCH 和 OMNI_WFS 并回读，不写销售、成本或库存事实。
+
 ## WM3-A · Walmart 业务传输退役
 
 PMC 建单、采集及 WFS 费用均沿用已登记的网关接口、操作权限及原数据源。删除废弃传输与令牌转交工具，保留归档、历史诊断和审计。见[交接与回滚](../tasks/WM3-A.md)。
 
+## 商品计划销量与导出
+
+GET `/api/operations/plans/products/export` → 运营计划商品列表导出。日销售汇总，page:operations:plan:view 和 action:operations:plan:export。见[接口说明](../api/operation-plan-export.md)。
+
 ## WM2-C · 数据中心沃尔玛四项只读采集
 
 [调用契约与回滚](../tasks/WM2-C.md)。仅变更原接口内部 V3 出站，不新增数据源、字段或迁移。
+
+## 打品详情周期
+
+GET `/api/new-products/tracking/listings` → 打品详情及现有报表导出。日销售汇总，page:products:launch-tracking:view，沿用利润字段权限。见[接口说明](../api/tracking-period.md)。
 
 ## WM-SSH-01 · PMC 待创建货件 V3
 
@@ -970,6 +982,10 @@ PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_
 ## ADS-GROUP-1230
 
 [SP 广告组商品查询](../api/ads-group-items.md) GET /api/ads/ad-groups/items，读取同步配置及日报归属，不写业务数据。
+
+## 每日销售个人列模板 #646
+
+GET / PUT / DELETE `/api/sales/daily-sales/table-views`，使用 `page:sales:daily-sales:view` 和登录主体本人范围。应用状态 NEW_SYSTEM_OWNED，复用 user_table_views，页面 sales_daily_sales。仅保存列键顺序、模板名称及必要元数据。无业务数据、外部同步、浏览器双写或迁移。参见[接口与接入说明](../api/account-table-views.md)和[来源决策](../data-sources/decisions/sales-daily-table-views-decision.md)。
 
 ### 清货单条审批调整（2026-12-30）
 

@@ -161,7 +161,9 @@ def performance(row, weights):
 
 def tracking(row, period):
     base = np_base(row)
-    listing = obj(row.get("listing"))
+    metrics = obj(row.get("tracking_period"))
+    if metrics.get("days") != period:
+        metrics = {}
     f = obj(row.get("facts"))
     analysis = obj(first(row.get("trackingRuleAnalysis"), row.get("tracking_rule_analysis")))
     raw = first(analysis.get("triggeredRules"), analysis.get("triggered_rules"))
@@ -200,8 +202,9 @@ def tracking(row, period):
             else None,
         ),
         "period": period,
-        "sales": listing.get("sales_30d") if period == 30 else None,
-        "margin": f.get("gross_margin_pct"),
+        "sales": metrics.get("sales_qty"),
+        "margin": metrics.get("gross_margin_pct"),
+        "elapsed": metrics.get("elapsed"),
         "acos": f.get("acos_pct"),
         "tracking_advice": advice if isinstance(raw, list) else None,
         "tracking_rules": joined(

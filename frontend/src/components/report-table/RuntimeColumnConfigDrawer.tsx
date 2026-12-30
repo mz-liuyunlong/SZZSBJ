@@ -1,4 +1,4 @@
-/** Edits visible report columns in memory; it never persists templates or user preferences. */
+/** Keeps edits in a draft until applied. Pages can opt into account-owned views. */
 import {
   AppstoreOutlined,
   ArrowDownOutlined,
@@ -8,6 +8,8 @@ import {
 } from "@ant-design/icons";
 import { Button, Checkbox, Drawer, Input, Select, Space, Tag, Typography } from "antd";
 import { useMemo, useState, type DragEvent } from "react";
+import { AccountTemplateTools } from "./AccountTemplateTools";
+import type { AccountTableViews } from "./useAccountTableViews";
 import "@/components/report-table/reportTable.css";
 
 export interface RuntimeColumnField {
@@ -20,16 +22,17 @@ export interface RuntimeColumnGroup {
   fields: RuntimeColumnField[];
 }
 
-interface RuntimeColumnConfigDrawerProps {
+type RuntimeColumnConfigDrawerProps = {
   open: boolean;
   groups: RuntimeColumnGroup[];
   fixedKeys: string[];
   defaultKeys: string[];
   appliedKeys: string[];
-  onApply: (keys: string[]) => void;
   onClose: () => void;
-  onSaveTemplate: () => void;
-}
+} & (
+  | { views: AccountTableViews; onApply?: never; onSaveTemplate?: never }
+  | { views?: never; onApply: (keys: string[]) => void; onSaveTemplate: () => void }
+);
 
 const withFixedColumns = (keys: string[], fixedKeys: string[]) => [
   ...fixedKeys,
@@ -45,6 +48,7 @@ function RuntimeColumnConfigDrawer({
   onApply,
   onClose,
   onSaveTemplate,
+  views,
 }: RuntimeColumnConfigDrawerProps) {
   const [search, setSearch] = useState("");
   const [draftKeys, setDraftKeys] = useState(() => withFixedColumns(appliedKeys, fixedKeys));
@@ -63,6 +67,7 @@ function RuntimeColumnConfigDrawer({
     .filter((group) => group.fields.length > 0);
 
   const closeDrawer = () => {
+    if (views?.saving) return;
     setDraftKeys(withFixedColumns(appliedKeys, fixedKeys));
     setSearch("");
     setDraggedKey(undefined);
@@ -115,9 +120,11 @@ function RuntimeColumnConfigDrawer({
             <Button onClick={closeDrawer}>取消</Button>
             <Button
               type="primary"
-              onClick={() => {
+              disabled={views?.saving}
+              onClick={async () => {
                 const nextKeys = withFixedColumns(draftKeys, fixedKeys);
-                onApply(nextKeys);
+                if (views && !(await views.save({ keys: nextKeys }))) return;
+                onApply?.(nextKeys);
                 setDraftKeys(nextKeys);
                 setSearch("");
                 setDraggedKey(undefined);
@@ -136,8 +143,15 @@ function RuntimeColumnConfigDrawer({
       </Typography.Paragraph>
       <div className="runtime-column-config__tools">
         <Typography.Text strong>选择模板</Typography.Text>
-        <Select aria-label="选择模板" disabled placeholder="选择模板" options={[]} />
-        <Button onClick={onSaveTemplate}>保存为新模板</Button>
+        {views ? (
+          <AccountTemplateTools keys={draftKeys} views={views}
+            select={(keys) => setDraftKeys(withFixedColumns(keys, fixedKeys))} />
+        ) : (
+          <>
+            <Select aria-label="选择模板" disabled placeholder="选择模板" options={[]} />
+            <Button onClick={onSaveTemplate}>保存为新模板</Button>
+          </>
+        )}
       </div>
       <Input
         allowClear

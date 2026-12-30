@@ -67,13 +67,13 @@ export default function NewProductConfirmedScoringPanel({draft,onChange,products
       <div className="np-confirm-market-copy">{draft.scoreCriteria.market.map((line,i)=><p key={i}><b>{['9–10 分','7–8 分','5–6 分','3–4 分','0–2 分'][i]}</b>{line}</p>)}</div>
     </Group></div>;
   const speed=<div className="np-confirm-tab">
-    <Group title="首单速度（40%）" description="从首次 WFS 可售起算自然日。未出单时显示暂定 0 分；第 14 天仍未出首单就是 0 分。">
+    <Group title="首单速度（40%）" description="首次开广告当天算第 1 天，缺少准确时间时按首次检测到开启的日期起算。未开广告暂不评分。">
       {field('speed','firstFullDays','首单满分天数','在这段时间内出第一单，就拿首单速度的 10 分。','设置3天，第2天和第3天出首单都得10分。','天')}
       {field('speed','firstZeroDays','首单零分天数','到了这一天才出第一单，首单速度得 0 分；中间按比例计算小数。','设置14天，第7天出首单约6.36分。','天')}
       {field('speed','firstWeight','首单速度内部权重','首单快慢占整个出单速度的多少，不是总评分的百分比。','填40，首单子项得8分时贡献3.2分。','%')}
     </Group>
     <Group title="观察期有效订单量（60%）" description="正常按14个自然日计，不因分批入库或断货延长。实时计算，观察结束保留14天窗口。">
-      {field('speed','observationDays','订单观察周期','从首次可售开始，往后数多少天的有效订单。','设置14天，只统计首次可售起14天内的有效订单。','天')}
+      {field('speed','observationDays','订单观察周期','从首次开广告当天开始统计有效订单。','设置14天，只统计首次开广告起14天内的有效订单。','天')}
       {field('speed','targetOrders','订单满分目标','观察期内有多少笔不同的有效成交订单，订单子项就得10分；不是卖了多少件。','设置20单，当前12单时订单子项得6分。','单')}
       {field('speed','ordersWeight','订单量内部权重','订单量好不好，占整个出单速度得分的多少。','填60，订单子项得6分时贡献3.6分。','%')}
     </Group><SourceCopy label="出单速度" lines={draft.scoreCriteria.speed}/></div>;

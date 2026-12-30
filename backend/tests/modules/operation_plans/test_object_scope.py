@@ -387,6 +387,24 @@ def test_plan_collection_queries_filter_complete_item_scope_before_aggregation(
     assert total_all == 3
     assert {row["item_id"] for row in rows_all} == {"item-a", "item-b", "item-mixed"}
 
+    export_query = query.model_copy(
+        update={
+            "page": 2,
+            "page_size": 1,
+            "plan_statuses": ["normal", "severe_lagging"],
+            "stock_statuses": ["normal", "risk"],
+        }
+    )
+    exported, count = repository.list_products(
+        period_id=PERIOD_FULL, query=export_query, account_refs=scope_all, export_all=True
+    )
+    assert count == 3
+    assert [r["item_id"] for r in exported] == [r["item_id"] for r in rows_all]
+    exported_a, count_a = repository.list_products(
+        period_id=PERIOD_FULL, query=export_query, account_refs=scope_a, export_all=True
+    )
+    assert count_a == 1 and exported_a[0]["item_id"] == "item-a"
+
     by_item = {row["item_id"]: row for row in rows_all}
     assert by_item["item-mixed"]["resolved_store_names"] == ["store-a", "store-b"]
 
@@ -731,3 +749,17 @@ def test_plan_period_excludes_next_period_and_forecast_day(
     assert rows[0]["gross_profit_actual_amount"] == Decimal("30")
     assert rows[0]["last_sales_amount"] == Decimal("30")
     assert rows[0]["last_gross_profit_amount"] == Decimal("3")
+
+
+def test_export_catalog_registration_is_idempotent(isolated_postgresql_session: Session):
+    from app.modules.operation_plans.register_export import EXPORT_PERMISSION, register_export
+
+    db = isolated_postgresql_session
+    db.execute(
+        text("CREATE TEMP TABLE app_permissions (LIKE public.app_permissions INCLUDING ALL)")
+    )
+    register_export(db)
+    register_export(db)
+    assert db.execute(
+        text("SELECT permission_key FROM pg_temp.app_permissions")
+    ).scalars().all() == [EXPORT_PERMISSION]

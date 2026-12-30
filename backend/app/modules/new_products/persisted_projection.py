@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
+from .ad_speed import SPEED_FIELDS
 from .models import NewProductPerformanceCurrent, NewProductRegistry
 
 Key = tuple[str, str, str]
@@ -309,6 +310,7 @@ def merge_persisted_page_row(
         saved_facts = coverage.get("new_products_score_facts_v2")
         if isinstance(saved_facts, dict):
             for field in (
+                *SPEED_FIELDS,
                 "first_order_day",
                 "elapsed_days",
                 "effective_orders_14d",

@@ -87,6 +87,12 @@ export type NewProductListing = {
   tracking_initial_grade?: RealScore["grade"] | "待评分";
   tracking_listing_days?: number | null;
   tracking_start_date?: string | null;
+  tracking_period?: {
+    days: number;
+    elapsed: number | null;
+    sales_qty: number | string | null;
+    gross_margin_pct: number | string | null;
+  };
   tracking_page_decision?: string | null;
   tracking_replenishment?: {id:string;status:string;requested_qty:number;approved_qty:number|null} | null;
   purchase_version?: number | null;

@@ -199,7 +199,7 @@ function BusinessRoute({
         ) : page.key === "products_clearance_center" ? (
           <ClearanceCenterPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "sales_daily_sales" ? (
-          <DailySalesPage page={page} />
+          <DailySalesPage key={activeUser.username} page={page} />
         ) : page.key === "sales_order_profit" ? (
           <OrderProfitPage page={page} />
         ) : page.key === "sales_performance_report" ? (
@@ -229,7 +229,7 @@ function BusinessRoute({
         ) : page.key === "operations_log" ? (
           <OperationLogPage page={page} />
         ) : page.key === "operations_plan" ? (
-          <OperationPlanPage page={page} />
+          <OperationPlanPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "warehouse_wfs_fee_alert" ? (
           <WfsFeeAlertPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "pmc_purchase_board" ? (

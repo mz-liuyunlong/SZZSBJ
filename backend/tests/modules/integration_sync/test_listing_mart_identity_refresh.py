@@ -273,6 +273,8 @@ def _create_refresh_tables(session: Session) -> None:
             owner_ref text,
             product_grade text,
             tags_json jsonb,
+            product_tags_json jsonb,
+            product_tags_match_status text,
             strike_price_amount numeric,
             strike_price_currency_code text,
             sale_price_amount numeric,

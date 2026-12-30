@@ -23,6 +23,7 @@ class BatchOutcome:
     running: int
     failed: int
     sku_progress: bool = False
+    lock_wait: bool = False
 
 
 def queue_counts(session: Session, account: str) -> dict[str, int]:
@@ -91,6 +92,7 @@ def drain_batch(
     deadline = monotonic() + 15
     priority = batched and q.release_policy.allow_wfs_period_write()
     sku_progress = False
+    lock_wait = False
     attempted = succeeded = errors = 0
     kinds: tuple[q.QueueKind, q.QueueKind] = ("intent", "work")
     for index in range(limit):
@@ -162,6 +164,7 @@ def drain_batch(
             fence()
             session.commit()
             attempted -= 1
+            lock_wait = owned.attempt == 1 and not attempted
             break
         except q.LinkageLeaseLostError:
             session.rollback()
@@ -180,6 +183,8 @@ def drain_batch(
     counts = queue_counts(session, account)
     if sku_progress and (counts["queued"] or counts["running"]):
         sku_progress = not sku_batch.has_blockers(session, account)
+    if lock_wait and counts["queued"]:
+        lock_wait = not sku_batch.has_blockers(session, account)
     return BatchOutcome(
         attempted,
         succeeded,
@@ -188,4 +193,5 @@ def drain_batch(
         counts["running"],
         counts["failed"],
         sku_progress,
+        lock_wait,
     )

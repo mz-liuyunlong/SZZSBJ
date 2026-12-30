@@ -114,6 +114,7 @@ class OperationPlanService:
         *,
         query: OperationPlanProductQuery,
         account_refs: frozenset[str],
+        export_all: bool = False,
     ) -> OperationPlanProductListData:
         period_id = self.repository.find_period_id(
             platform_code=PLATFORM_CODE,
@@ -125,7 +126,7 @@ class OperationPlanService:
                 items=[], total=0, page=query.page, page_size=query.page_size
             )
         rows, total = self.repository.list_products(
-            period_id=period_id, query=query, account_refs=account_refs
+            period_id=period_id, query=query, account_refs=account_refs, export_all=export_all
         )
         items = [self._product_row(row) for row in rows]
         return OperationPlanProductListData(

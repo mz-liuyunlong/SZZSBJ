@@ -342,6 +342,14 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
     # Never publish false based on absence. Older report days must not override newer evidence.
     day_text = day.isoformat()
     previous_day = statuses.c.evidence_json["business_date_la"].astext
+    # Preserve the first positive observation even during a pause or a refresh
+    # before the previous LA business day has been scored.
+    first_seen = sa.func.coalesce(
+        sa.cast(
+            statuses.c.evidence_json["first_enabled_seen_at"].astext, sa.DateTime(timezone=True)
+        ),
+        sa.case((statuses.c.ad_enabled.is_(True), statuses.c.source_observed_at)),
+    )
     session.execute(
         statuses.update()
         .where(
@@ -353,11 +361,14 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
             ad_status_checked_at=now,
             unknown_reason="no_current_positive_evidence",
             rule_version=RULE,
-            evidence_json={"business_date_la": day_text},
+            evidence_json=sa.func.jsonb_build_object(
+                "business_date_la", day_text, "first_enabled_seen_at", first_seen
+            ),
             updated_at=sa.func.now(),
         )
     )
     enabled = {}
+    earliest = {}
     conflicting = set()
     states = defaultdict(set)
     for _blob, _ordinal, _seen, raw in lineage.values():
@@ -390,6 +401,7 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
         ):
             continue
         ident = (sid, config["item_id"])
+        earliest[ident] = min(seen, earliest.get(ident, seen))
         old = enabled.get(ident)
         if old is None or seen > old[0]:
             enabled[ident] = (seen, blob, ordinal, key[0])
@@ -410,6 +422,7 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
                 "advertiser_id": aid,
                 "coverage_verified": False,
                 "meaning": "observed_enabled_configuration",
+                "first_enabled_seen_at": earliest[sid, iid].isoformat(),
             },
         )
         stmt = insert(statuses).values(**values)
@@ -419,6 +432,11 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
                 index_elements=keys,
                 set_={
                     **{k: stmt.excluded[k] for k in values if k not in keys},
+                    "evidence_json": stmt.excluded.evidence_json.op("||")(
+                        sa.func.jsonb_build_object(
+                            "first_enabled_seen_at", sa.func.least(first_seen, earliest[sid, iid])
+                        )
+                    ),
                     "updated_at": sa.func.now(),
                 },
                 where=sa.or_(previous_day.is_(None), previous_day <= day_text),

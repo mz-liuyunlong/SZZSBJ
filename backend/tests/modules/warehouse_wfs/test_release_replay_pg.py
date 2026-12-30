@@ -641,6 +641,9 @@ def test_sku_batch_bad_peer_and_sync_contention(sku_db, monkeypatch):
         sku_batch.acquire(db, "b")
         result = drain_sku(db, progress)
         assert result.queued == 3 and result.attempted == result.errors == 0 and not progress
+        assert result.lock_wait
+        report = task_center._batch_report(result, db.scalar(text("select now()")), {})
+        assert report[:4] == ("succeeded", None, None, "BASE_LINKAGE_LOCK_WAIT")
         assert db.scalar(text("SELECT sum(attempts) FROM gov_base_data_recalc_work")) == 0
     db.execute(text("UPDATE gov_base_data_recalc_work SET not_before=now()"))
     db.execute(
@@ -1338,3 +1341,36 @@ def test_sku_nonstandard_daily_price_independent_of_period_flag(sku_db, monkeypa
         assert len(rows) == 2 and rows[0] == rows[1]
         assert rows[0][:2] == (2, 12) and rows[0][2] == rows[0][3] is not None
         requeue_sku_work(db)
+
+
+def test_linkage_wait_history_is_account_scoped(sku_db):
+    from app.modules.base_data_linkage import task_center as tc
+
+    db = sku_db
+    db.execute(
+        text("""CREATE TEMP TABLE gov_integration_sync_runs (
+        id int, provider text, interface_key text, source_account_ref text, finished_at timestamptz
+    )""")
+    )
+    db.execute(
+        text("""CREATE TEMP TABLE gov_integration_sync_run_events (
+        run_id int, sequence_no int, event_type text, safe_details jsonb
+    )""")
+    )
+    db.execute(
+        text("""INSERT INTO gov_integration_sync_runs VALUES
+        (1,'internal','baseDataOperatingLinkage','a',now()),
+        (2,'internal','baseDataOperatingLinkage','b',now()),
+        (3,'internal','other','a',now()),
+        (4,'internal','baseDataOperatingLinkage','a',null)""")
+    )
+    db.execute(
+        text("""INSERT INTO gov_integration_sync_run_events VALUES
+        (1,1,'state_transition',null),
+        (1,2,'state_transition','{"wait_alerted": true}'),
+        (1,3,'dispatch_reserved',null)""")
+    )
+    assert tc._previous_batch(db, "a") == {"wait_alerted": True}
+    assert tc._previous_batch(db, "b") == {}
+    db.execute(text("UPDATE gov_integration_sync_runs SET finished_at=now() WHERE id=4"))
+    assert tc._previous_batch(db, "a") == {}
