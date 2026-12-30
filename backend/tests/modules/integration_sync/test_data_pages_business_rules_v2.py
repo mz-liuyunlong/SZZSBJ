@@ -534,12 +534,12 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     prices[:] = [Decimal(8), Decimal(10)]
     for _ in range(2):
         runner._refresh_daily_sales_mart()
-        assert captured[-1]["wfs_low_price_surcharge"] == Decimal(1)
-        assert captured[-1]["wfs_total"] == Decimal(11)
-        assert captured[-1]["gross_profit"] == Decimal("0.1")
+        assert captured[-1]["wfs_low_price_surcharge"] == Decimal(2)
+        assert captured[-1]["wfs_total"] == Decimal(12)
+        assert captured[-1]["gross_profit"] == Decimal("-0.9")
     prices[:] = [Decimal(9), Decimal(9)]
 
-    # A confirmed nonstandard WFS rate on the same two USD 9 sales has no add-on.
+    # The operating price stays the same even when statement eligibility changes.
     from types import SimpleNamespace
 
     from app.modules.warehouse_wfs.operating_rates import PeriodRates
@@ -558,11 +558,11 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     )
     monkeypatch.setattr(v2_module, "active_rates", lambda *_: periods)
     runner._refresh_daily_sales_mart()
-    assert captured[-1]["wfs_total"] == Decimal("10")
-    assert captured[-1]["wfs_low_price_surcharge"] == Decimal("0")
-    assert captured[-1]["gross_profit"] == Decimal("1.1")
+    assert captured[-1]["wfs_total"] == Decimal("12")
+    assert captured[-1]["wfs_low_price_surcharge"] == Decimal("2")
+    assert captured[-1]["gross_profit"] == Decimal("-0.9")
 
-    # Daily refresh and a scoped replay must both adopt newly covered paid lines.
+    # Daily average stays at the threshold regardless of order coverage.
     monkeypatch.setattr(v2_module, "active_rates", lambda *_: {})
     row.update(
         sales_qty=3, cost_quantity=3, gross_sales_qty=3, sales_amount=30, gross_sales_amount=30
@@ -574,10 +574,10 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
             ("store-a", "item-a", "msku-a"): ([(Decimal(1), p) for p in prices], 3, Decimal(3))
         },
     )
-    for amounts, expected in [([8], 1), ([8, 9], 2), ([8, 9, 13], 2), ([10, 10, 10], 0)]:
+    for amounts in ([8], [8, 9], [8, 9, 13], [10, 10, 10]):
         prices[:] = [Decimal(p) for p in amounts]
         runner._refresh_daily_sales_mart()
-        assert captured[-1]["wfs_low_price_surcharge"] == expected
+        assert captured[-1]["wfs_low_price_surcharge"] == 0
     monkeypatch.setattr(v2_module.release_policy, "WFS_PERIOD_RELEASED", False)
     monkeypatch.setattr(order_surcharge, "load_day", lambda *a: pytest.fail("order prices paused"))
     monkeypatch.setattr(v2_module, "active_rates", lambda *a: pytest.fail("period rates paused"))

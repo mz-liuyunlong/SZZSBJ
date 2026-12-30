@@ -6,6 +6,8 @@ from datetime import UTC
 from decimal import ROUND_HALF_UP
 from decimal import Decimal as D
 
+from app.modules.warehouse_wfs.order_surcharge import audit_extra, order_proof
+
 # CORE START
 # One PO, one customer and one sale. Split POs stay in split_bills.
 # Refunds affect the net sale line but do not undo a separate shipping debit.
@@ -270,6 +272,7 @@ def supplement(lines, pieces, d, links, known, allowed, taken):
             "basis",
         )
     )
+    extra = audit_extra((d.get("source_lineage_json") or {}).get("wfs_order_surcharge_v1"), extra)
     sample = d.get("sample_qty") or 0
     if (
         not qty
@@ -285,8 +288,7 @@ def supplement(lines, pieces, d, links, known, allowed, taken):
         or d.get("wfs_fee_currency_code") != "USD"
         or d.get("wfs_fee_source") != "product_management"
         or d.get("wfs_fee_actual_total_amount") not in (0, None)
-        or ((d.get("source_lineage_json") or {}).get("wfs_order_surcharge_v1") or {}).get("state")
-        in ("retained", "partial")
+        or order_proof(d).get("state") in ("retained", "partial")
     ):
         return
     if sample:
@@ -490,7 +492,10 @@ def refine_amounts(session, account, day, rates, rows):
                 rates[key],
                 pieces.get(k),
                 d["cost_quantity"],
-                d["wfs_low_price_surcharge_amount"],
+                audit_extra(
+                    (d.get("source_lineage_json") or {}).get("wfs_order_surcharge_v1"),
+                    d["wfs_low_price_surcharge_amount"],
+                ),
                 d["sales_amount"],
             )
             if rate is not None:

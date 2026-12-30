@@ -204,10 +204,11 @@ def test_flag_only_change(db, monkeypatch):
     observe(db, DAY, "4.95", "3.45", False)
     change(db)
     assert db.scalar(text("select wfs_fee_total_amount from mart_order_profit_sku_day")) == D(
-        "49.5"
+        "59.5"
     )
     assert (
-        db.scalar(text("select wfs_low_price_surcharge_amount from mart_daily_sales_item_day")) == 0
+        db.scalar(text("select wfs_low_price_surcharge_amount from mart_daily_sales_item_day"))
+        == 10
     )
 
 

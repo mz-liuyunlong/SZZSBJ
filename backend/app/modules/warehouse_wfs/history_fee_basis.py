@@ -41,6 +41,15 @@ END
 """
 
 
+# Reconcile the ledger with the operating fee above. Compare raw order
+# evidence only to the independent order allocation, including on mixed days.
+ORDER_EXTRA_SQL = """
+CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state'='daily_average_v1'
+ THEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->'orders'->>'units')::numeric
+ ELSE d.wfs_low_price_surcharge_amount END
+"""
+
+
 # Include partial and retained bookings in ordinary history only. A pending
 # review needs independent, reconciled data from the original sales date.
 def review_days(session, account, store, orders):
@@ -51,7 +60,7 @@ def review_days(session, account, store, orders):
         text(f"""
         SELECT d.item_id, trim(d.msku), d.business_date_la,
                min({BASE_UNIT_SQL}), min(d.cost_quantity),
-               min(d.wfs_low_price_surcharge_amount), min(d.sales_amount)
+               min({ORDER_EXTRA_SQL}), min(d.sales_amount)
         FROM mart_daily_sales_item_day d
         WHERE d.source_account_ref=:ac AND d.store_id=:st
           AND d.business_date_la=ANY(:days)
@@ -63,7 +72,8 @@ def review_days(session, account, store, orders):
           AND coalesce(min(d.wfs_fee_actual_total_amount),0)=0
           AND min(d.sales_qty)=min(d.cost_quantity)
           AND min(d.sales_amount)>0
-          AND coalesce(min(d.source_lineage_json->'wfs_order_surcharge_v1'->>'state'),'')
+          AND coalesce(min(d.source_lineage_json->'wfs_order_surcharge_v1'->'orders'->>'state'),
+                   min(d.source_lineage_json->'wfs_order_surcharge_v1'->>'state'),'')
               NOT IN ('partial','retained')
     """),
         dict(ac=account, st=store, days=days),
@@ -155,7 +165,13 @@ for _name in (
     _DISPLAY_BASE = _DISPLAY_BASE.replace("d." + _name, f"CAST(to_jsonb(d)->>'{_name}' AS {_type})")
 
 DISPLAY_UNIT_SQL = f"""
-CASE WHEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state')
+CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state'='daily_average_v1'
+     THEN CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->'orders'->>'state'
+                 IN ('complete','exempt')
+          THEN CASE WHEN ({ORDER_EXTRA_SQL})=0 THEN ({_DISPLAY_BASE})
+                    WHEN d.cost_quantity>0 AND ({ORDER_EXTRA_SQL})=d.cost_quantity
+                    THEN ({_DISPLAY_BASE}) + 1 END END
+     WHEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state')
             IN ('partial','retained') THEN NULL
      WHEN d.wfs_low_price_surcharge_amount=0 THEN d.wfs_fee_expected_unit_amount
      WHEN d.cost_quantity>0 AND d.wfs_low_price_surcharge_amount=d.cost_quantity

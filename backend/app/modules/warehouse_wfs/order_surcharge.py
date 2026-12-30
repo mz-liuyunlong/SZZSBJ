@@ -1,4 +1,4 @@
-"""Use original order line prices for the low-price fee, once per paid unit."""
+"""Separate operating daily averages from actual order-price evidence."""
 
 from __future__ import annotations
 
@@ -161,6 +161,10 @@ def decide(row, evidence, standard, old=None, disputed=False):
     if not full:
         previous = retained(row, old)
         prior = ((old or {}).get("source_lineage_json") or {}).get(PROOF) or {}
+        if prior.get("state") == DAILY:
+            if previous is not None:
+                previous = audit_extra(prior, previous)
+            prior = prior["orders"]
         if covered >= qty:
             # Conflicting matched total. Never treat it as a complete price allocation.
             low = D(0)
@@ -179,6 +183,53 @@ def decide(row, evidence, standard, old=None, disputed=False):
     return low * ADDON, proof
 
 
+DAILY = "daily_average_v1"
+
+
+def average_fee(amount, qty):
+    # Compare before rounding. Both values already exclude verified samples.
+    return qty * ADDON if qty > 0 and amount < qty * 10 else D(0)
+
+
+def order_proof(row):
+    proof = (row.get("source_lineage_json") or {}).get(PROOF) or {}
+    return proof.get("orders", proof)
+
+
+def audit_extra(proof, booked):
+    if proof and proof.get("state") == DAILY:
+        return D(proof["orders"]["units"]) * ADDON
+    return booked
+
+
+def operating(row, standard, old=None, disputed=False, evidence=None):
+    """Classify orders for statement review only. All paid items use the daily average."""
+    qty = D(row["sales_qty"] or 0)
+    amount = row.get("sales_amount")
+    if not qty:
+        return D(0), {"state": "exempt", "units": "0", "covered": "0"}
+    if (
+        disputed
+        or disputed_sale(row)
+        or amount is None
+        or amount < 0
+        or qty < 0
+        or qty % 1
+        or row.get("sales_currency_code") != "USD"
+        or str(row.get("platform_code") or "walmart").strip().lower() not in ("10008", "walmart")
+    ):
+        return decide(row, None, standard, old, True)
+    # Keep the prior order allocation for statement checks only. An operating
+    # daily average must never become evidence for an individual order.
+    _, orders = decide(row, evidence, standard, old)
+    fee = average_fee(amount, qty)
+    return fee, {"state": DAILY, "orders": orders, "units": str(int(fee / ADDON)), "covered": "0"}
+
+
+def uses_daily_average(row):
+    return ((row.get("source_lineage_json") or {}).get(PROOF) or {}).get("state") == DAILY
+
+
 def checked_extra(row):
     data = (row.get("source_lineage_json") or {}).get(PROOF)
     if data is None:
@@ -187,7 +238,8 @@ def checked_extra(row):
     units, covered = D(data["units"]), D(data["covered"])
     state = data["state"]
     if (
-        state not in {"complete", "retained", "partial", "exempt"}
+        (state == DAILY and (covered or units * ADDON != average_fee(row["sales_amount"], qty)))
+        or state not in {DAILY, "complete", "retained", "partial", "exempt"}
         or units < 0
         or units > qty
         or units % 1

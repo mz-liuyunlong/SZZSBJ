@@ -184,3 +184,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### OPS-SPLIT-1229-C · test(deploy): 补充 247 七容器隔离部署和回退演练
 
 范围为隔离演练脚本和[测试记录](../delivery/split247/CODEX_HANDOFF.md)。 [已确认方案](../../PRPs/sync-worker-split.md)。后端工程师，test/service-release-247-1229，工作树后缀 merge-qa-1229，基线 f5c7c73c。仅合并，不发布生产。
+
+### FIN-SP-PAGE-1230 · 结算利润服务端分页与展示
+
+后端工程师，perf/settlement-profit-server-page，工作树后缀 profit-page-1230，基线 9edc822f。[已确认方案](../../PRPs/finance-settlement-profit-paging.md)。范围限 store_month 查询、结算利润页面、表格可选虚拟滚动、对应测试及文档。本地验证通过，PR #623，未发布。
