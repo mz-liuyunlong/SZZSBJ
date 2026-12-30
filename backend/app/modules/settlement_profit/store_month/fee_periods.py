@@ -166,7 +166,7 @@ def inbound_lines(settlement: list[WalmartWfsFeeLine], plan: FeePeriods) -> list
 
 
 def load(
-    session: Session, store_id: str, bill_rows: dict[str, list[BillRow]]
+    session: Session, store_id: str, bill_rows: dict[str, list[BillRow]], *, archived=None
 ) -> tuple[FeePeriods, list[tuple[date, str, Decimal]]]:
     keys = set(bill_rows)
     plan = FeePeriods()
@@ -191,6 +191,9 @@ def load(
     plan.billing = billing
     ranges = []
     for key, a, b, start, end, evidence in windows:
+        if archived and key in archived:
+            report = archived[key]
+            a, b, evidence = report.period_start_date, report.period_end_date, report.account_rows
         billing.add_period(key, evidence or [])
         ranges.append((key, a, b, start, end))
     official = {key for key, a, b, _, _ in ranges if a and b and a <= b}

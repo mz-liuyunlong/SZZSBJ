@@ -56,7 +56,7 @@ class Period:
 
 
 def month_periods(
-    session: Session, *, store_id: str, bill_month: date, cutoff_day: int
+    session: Session, *, store_id: str, bill_month: date, cutoff_day: int, archived=None
 ) -> list[Period]:
     """这个账单月包含的期：有明细（line_count > 0），账单日按分界日归到这个月。"""
     # 账单日 > 分界日的本月日子，到次月分界日（≤ 28）为止
@@ -76,18 +76,31 @@ def month_periods(
         )
         .order_by(period.report_date, period.report_key)
     ).all()
+    from . import archive_recon
+
+    if archived is None:
+        archived = {}
+    archived.update(
+        archive_recon.for_month(
+            session, [r for r in rows if bill_month_of(r.report_date, cutoff_day) == bill_month]
+        )
+    )
     return [
         Period(
             key=row.report_key,
             report_date=row.report_date,
             start=row.period_start_date,
             end=row.period_end_date,
-            walmart_payable=row.walmart_total_payable,
+            walmart_payable=archived[row.report_key].total_payable
+            if row.report_key in archived
+            else row.walmart_total_payable,
             bill_payable=row.payable_amount,
             line_count=row.line_count,
             reserves=reserve_amounts(
-                row.walmart_account_rows,
-                complete=row.walmart_account_rows_complete,
+                archived[row.report_key].account_rows
+                if row.report_key in archived
+                else row.walmart_account_rows,
+                complete=row.report_key in archived or row.walmart_account_rows_complete,
                 currency=row.currency_code,
             ),
         )
@@ -133,11 +146,15 @@ def period_index(
     )
     if store_ids is not None:
         query = query.where(p.store_id.in_(store_ids))
-    return {
+    from .archive_recon import payable_index
+
+    result = {
         (store, key): (count, payable, day, start, end)
         for store, key, day, count, payable, start, end in session.execute(query)
         if bill_month_of(day, cutoff_day) == bill_month
     }
+    payable_index(session, result, SOURCE_REF)
+    return result
 
 
 def order_lines(
@@ -360,6 +377,9 @@ def read_ads(
         for (day, kind), valid in verified.items()
         if valid == advertisers[day] and day not in unclassified
     }
+    from .archive_ads import supplement
+
+    supplement(session, SOURCE_REF, store_id, advertiser_id, unclassified, conflicts, result)
     return result
 
 

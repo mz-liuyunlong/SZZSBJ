@@ -55,12 +55,14 @@ def read_reports(*records, paid=()):
     session = Mock()
     ownership = Mock()
     ownership.all.return_value = list(paid)
-    session.execute.side_effect = [ownership, records]
+    bindings = Mock()
+    bindings.all.return_value = []
+    session.execute.side_effect = [ownership, records, bindings]
     result = sources.read_ads(session, store_id=STORE, start=DAY, end=P1.end)
     ownership_sql, scope = session.execute.call_args_list[0].args
     assert "biz_walmart_ad_account_store_mapping" in str(ownership_sql)
     assert scope == {"account": "primary", "start": DAY, "end": P1.end, "aid": None}
-    sql, params = session.execute.call_args.args
+    sql, params = session.execute.call_args_list[1].args
     assert params == {"account": "primary", "store": STORE, "start": DAY, "end": P1.end}
     statement = str(sql.compile(dialect=postgresql.dialect()))
     assert "gov_walmart_ad_daily_coverage" in statement
