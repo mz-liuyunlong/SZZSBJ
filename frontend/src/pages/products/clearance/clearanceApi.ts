@@ -56,7 +56,7 @@ export interface ClearanceApplication {
   item_id: string;
   applicant_ref: string;
   applicant_name?: string | null;
-  status: "pending" | "rejected" | "cancelled" | "running" | "done" | "stock_closed";
+  status: "pending" | "rejected" | "cancelled" | "running" | "expired" | "done" | "stock_closed";
   title: string | null;
   local_sku: string | null;
   msku: string | null;
@@ -174,7 +174,7 @@ export async function fetchClearanceApprovals(filters: ApprovalFilters): Promise
       source_account_ref: row.source_account_ref,
       applicant_id: row.applicant_ref,
       applicant_name: row.applicant_name ?? null,
-      status: row.status === "pending" ? "submitted" : row.status === "rejected" ? "rejected" : row.status === "running" || row.status === "done" ? "approved" : "withdrawn",
+      status: row.status === "pending" ? "submitted" : row.status === "rejected" ? "rejected" : row.status === "running" || row.status === "expired" || row.status === "done" ? "approved" : "withdrawn",
       risk_level: row.risk_at_submission,
       amount: null, currency_code: null, submitted_at: row.submitted_at,
       reviewed_at: row.approved_at, reviewed_by: null, reason: row.reason,

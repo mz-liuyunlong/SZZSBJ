@@ -2,7 +2,7 @@
 export const CLEARANCE_STORAGE_KEY = "wfs_clearance_center_v4_20261024";
 export type PeriodDays = 7 | 14 | 30;
 export type RiskLevel = "high" | "medium" | "low" | "unknown" | "none";
-export type TaskStatus = "pending" | "supplement" | "ready" | "running" | "paused" | "done" | "rejected" | "cancelled";
+export type TaskStatus = "pending" | "supplement" | "ready" | "running" | "paused" | "expired" | "done" | "rejected" | "cancelled";
 export type ClearanceSource = "auto" | "manual";
 export interface SalesPeriod {
   units: number;
@@ -183,7 +183,7 @@ export const REASONS = ["库存积压","商品计划停售"];
 export const METHODS = ["降价","促销","广告清货","WFS 移除","弃置"];
 export const STATUS_NAMES: Record<TaskStatus,string> = {
   pending:"待审批",supplement:"待补资料",ready:"待执行",running:"执行中",
-  paused:"已暂停",done:"已完成",rejected:"已驳回",cancelled:"已撤回",
+  paused:"已暂停",expired:"已到期",done:"已完成",rejected:"已驳回",cancelled:"已撤回",
 };
 export const RISK_NAMES: Record<RiskLevel,string> = {high:"高风险",medium:"中风险",low:"低风险",unknown:"待评估",none:"无风险"};
 export interface RiskEvaluation {level:RiskLevel;auto:boolean;reasons:string[];business:string[]}

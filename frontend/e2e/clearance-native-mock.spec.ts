@@ -279,3 +279,27 @@ test("rules first-save through PUT, preserve hidden fields, and survive page rel
   expect(mock.config.highCoverage).toBe(200);
   expect(mock.writes).toEqual(["PUT /api/clearance/rules"]);
 });
+
+test("expired plans remain visible with their actual progress and status filter", async ({ page }) => {
+  const mock = await prepare(page);
+  for (const status of ["expired", "running"]) {
+    mock.applications.push({
+      id: status, status, source_account_ref: item.source_account_ref, store_id: item.store_id,
+      item_id: item.item_id, title: item.product_name, local_sku: item.sku, msku: item.msku,
+      store_name: item.store_name, owner_ref: item.owner_name, applicant_ref: "clearance-e2e",
+      requested_qty: 10, approved_qty: 10, sold_qty: 2, methods_json: ["广告清货"],
+      submitted_at: "2026-11-08T10:00:00Z", planned_completion_date: "2026-11-30",
+      reason: "库存滞销", note: "", version: 1,
+    });
+  }
+  await page.goto("/#/products/clearance-center");
+  await page.getByRole("tab", { name: /清货管理/ }).click();
+  const table = page.getByRole("region", { name: "清货管理表格" });
+  await expect(table).toContainText("已到期");
+  await expect(table).toContainText("执行中");
+  await page.getByText("全部状态", { exact: true }).click();
+  await page.locator(".ant-select-item-option").filter({ hasText: "已到期" }).click();
+  await expect(table).not.toContainText("执行中");
+  await expect(table).toContainText("已到期");
+  expect(mock.writes).toEqual([]);
+});

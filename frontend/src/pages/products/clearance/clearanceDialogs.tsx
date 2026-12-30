@@ -365,7 +365,7 @@ function formatClearanceTaskDateV54(value?: string | null): string {
 type ClearanceTaskEventV53 = ApplicationDetail["events"][number];
 const CLEARANCE_EVENT_LABELS_V53: Record<string, string> = {
   submitted: "提交清货申请", approved: "审批通过", running: "审批通过，开始执行",
-  rejected: "审批驳回", cancelled: "撤销清货申请", done: "完成清货",
+  rejected: "审批驳回", cancelled: "撤销清货申请", done: "完成清货", expired: "清货已到期",
   stock_closed: "库存售罄，任务关闭", sales_reconciled: "销售数量已核对",
 };
 function clearanceEventV53(event: ClearanceTaskEventV53) {
@@ -430,7 +430,7 @@ const taskProductV7 = task ? findProduct(task.lines[0]?.id) : undefined;
    ? taskEventsV53?.events.map(clearanceEventV53) ?? [] : [];
  const taskLatestV7 = taskHistoryV53[taskHistoryV53.length - 1];
  const taskApprovalV7 = !task ? "—" :
-   ["ready","running","paused","done"].includes(task.status)
+   ["ready","running","paused","expired","done"].includes(task.status)
      ? "已通过" : STATUS_NAMES[task.status];
  const confirmCompleteV53=async()=>{
    if(!task || task.status!=="running" || completingV53)return;
@@ -1005,7 +1005,7 @@ const reasonAliases: Record<string,string> = {
       <strong>{taskRecord?.display_product_name||taskProductV7?.name||"清货任务"}</strong>
       <Tag color={
         task.status==="running"?"warning":
-        task.status==="done"?"success":
+        task.status==="expired"?"orange":task.status==="done"?"success":
         task.status==="rejected"?"error":
         task.status==="ready"?"processing":"default"
       }>
@@ -1166,7 +1166,7 @@ const reasonAliases: Record<string,string> = {
               <span>
                 <Tag color={
                   task.status==="running"?"warning":
-                  task.status==="done"?"success":
+                  task.status==="expired"?"orange":task.status==="done"?"success":
                   task.status==="rejected"?"error":"default"
                 }>
                   {STATUS_NAMES[task.status]}
