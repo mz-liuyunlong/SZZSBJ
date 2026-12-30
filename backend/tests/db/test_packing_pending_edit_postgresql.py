@@ -277,7 +277,7 @@ def _listing(candidate, store_id, item_id, *, local_sku=None, fulfillment_type="
 
 
 def _exercise_split_draft(engine):
-    """Rocky 2026-11-01: modify by ItemID, reason required, WFS + SKU guards, and a
+    """Rocky 2026-11-01: modify by ItemID, reason required, GTIN + SKU guards, and a
     split draft that approves into one packing order (own PK + allocation) per line."""
     with Session(engine) as session:
         board = session.scalar(sa.select(DomesticInboundBoard))
@@ -311,7 +311,9 @@ def _exercise_split_draft(engine):
         other_store = _listing(candidate, "SYN-STORE-2", "44444444444", local_sku="")
         not_wfs = _listing(candidate, "SYN-STORE", "55555555555", fulfillment_type="2")
         other_sku = _listing(candidate, "SYN-STORE", "66666666666", local_sku="OTHER-SKU")
-        listings = [same_store, other_store, not_wfs, other_sku]
+        bad_gtin = _listing(candidate, "SYN-STORE", "77777777777", fulfillment_type="2")
+        bad_gtin.gtin = "123"
+        listings = [same_store, other_store, not_wfs, other_sku, bad_gtin]
         service = PackingService(session)
         service.guard_local = lambda: None
         service._base_candidates = lambda accounts: [candidate]
@@ -323,7 +325,9 @@ def _exercise_split_draft(engine):
 
         assert service._target_blocked(candidate, same_store) == []
         assert service._target_blocked(candidate, other_store) == []  # blank local SKU: by ItemID
-        assert service._target_blocked(candidate, not_wfs) == ["WFS_NOT_CONVERTED"]
+        # Packing can precede WFS conversion. Shipment readiness is checked separately.
+        assert service._target_blocked(candidate, not_wfs) == []
+        assert service._target_blocked(candidate, bad_gtin) == ["GTIN_INVALID"]
         assert service._target_blocked(candidate, other_sku) == ["SKU_MISMATCH"]
 
         def line(listing, qty):
@@ -353,7 +357,7 @@ def _exercise_split_draft(engine):
             return err.value.details["reason"]
 
         assert reason_of([line(same_store, 5)], reason=None) == "EDIT_REASON_REQUIRED"
-        assert reason_of([line(not_wfs, 5)]) == "WFS_NOT_CONVERTED"
+        assert reason_of([line(bad_gtin, 5)]) == "CANDIDATE_BLOCKED"
         assert reason_of([line(other_sku, 5)]) == "SKU_MISMATCH"
         assert reason_of([line(same_store, 5), line(same_store, 1)]) == "SPLIT_LINES_DUPLICATE"
         assert reason_of([line(same_store, 6), line(other_store, 5)]) == "INSUFFICIENT_STOCK"
@@ -361,12 +365,12 @@ def _exercise_split_draft(engine):
 
         saved = service.save_pending_edit(
             candidate.id,
-            draft([line(same_store, 6), line(other_store, 4)]),
+            draft([line(not_wfs, 6), line(other_store, 4)]),
             "synthetic-user",
             accounts,
         )
         assert [(x.store_id, x.item_id, x.qty) for x in saved.snapshot.split_lines] == [
-            ("SYN-STORE", "33333333333", 6),
+            ("SYN-STORE", "55555555555", 6),
             ("SYN-STORE-2", "44444444444", 4),
         ]
         assert saved.snapshot.default_quantity == 10
@@ -399,7 +403,7 @@ def _exercise_split_draft(engine):
             )
         )
         assert [(o.store_id, o.item_id, o.qty) for o in orders] == [
-            ("SYN-STORE", "33333333333", 6),
+            ("SYN-STORE", "55555555555", 6),
             ("SYN-STORE-2", "44444444444", 4),
         ]
         assert {o.candidate_id for o in orders} == {
