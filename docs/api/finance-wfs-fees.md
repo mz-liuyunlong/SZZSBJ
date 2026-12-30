@@ -135,3 +135,16 @@ GET /api/finance/wfs-fees/periods 另返回可空的 storage_start_date 和 stor
 账期、金额、历史、明细及任务须同时具备页面、金额字段、primary 和有效店铺。个人拒绝优先，个人指定替代角色范围。混合越界批次或归属不明的上传整批拒绝。全量拉取只允许有 sync 和全部店铺范围的有效账号，定向补拉继续受任务中心校验。任务执行和重试重新核权。
 
 动作前缀 action:finance:wfs-fees:。adjust 仅调整旧明细，check-verify 标核实，period-confirm 确认差异，amount-edit 编辑金额，review1、review2 各自通过或驳回。普通用户不能自审或兼任两级审核。有效超级管理员可经办及完成两级审核，仍按账期、状态和版本校验并留痕。amount-revoke、review1-revert、review2-revert 独立登记，分别允许在金额弹窗预览并撤销编辑、在审核菜单撤销初审、撤销终审。先撤终审再撤初审，校验版本和账期。未启用审核规则时仍不能审核。
+
+## 跨期核对证据
+
+`GET /api/finance/wfs-fees/periods/reconciliation` 在每个返回账期增加 `cross_period` 数组，默认空。只在已授权店铺内按当前页账期查关联证据，不返回订单号、货件号或商品标识。原权限与金额可见范围不变。
+
+| 字段 | 含义 |
+|---|---|
+| kind | disposal 表示处置费跨期，inbound 表示入库运输费跨期 |
+| total | 带符号的处置费跨期合计或单票运输专报合计，USD 十进制字符串 |
+| bill_date / settlement_date | 处置费的领星账单日和结算行所属账单日。运输费为空 |
+| shares | 已计入各账期的结算明细汇总。report_date 为账单日，amount 为该期金额，rows 为笔数 |
+
+处置费只关联同店相邻有效账期。按订单号、去前导零的 GTIN、金额及出现次数先核销同一期，再检查两期剩余项是否互相匹配。存在歧义或编辑的证据不采用。运输按同货件在专报期间内的有效结算行分期，专报无重叠、各行可唯一归期且原额合计完全一致时才展示。证据为只读解释，不能再次累加到费用合计，不改变 status、missing_sources、审核签名、月结或利润。

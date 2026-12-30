@@ -173,6 +173,9 @@ def reconcile_periods(
         data.page = page
         data.page_size = page_size
         data.items = items[(page - 1) * page_size : page * page_size]
+    from app.modules.wfs_fees.cross_period import annotate_cross_period
+
+    annotate_cross_period(session, data.items)
     return success_response(request, data=data, meta=period_read.PeriodMeta())
 
 
