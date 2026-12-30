@@ -312,13 +312,13 @@ def test_preview_and_lock_retry(db_factory, monkeypatch):
 
 
 def test_store_only_charges_do_not_acquire_another_sku(shops):
-    seller_page(shops, "My Shop")
     shops.execute(
         text("""
         UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=15.04;
         UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=15.04;
     """)
     )
+    seller_page(shops, "My Shop")
     repair.bind(shops, "888", "s")
     result = repair.repair_day(shops, "888", ITEM_DAY, "s", True)
     assert str(result["pending_spend"]) == "15.0400"
@@ -531,6 +531,10 @@ def test_old_config_revision_preserves_newer_run_and_bid(shops):
 
 def seller_page(db, seller):
     db.execute(
+        text("UPDATE fact_walmart_ad_item_sp_daily SET source_line_hash=:digest"),
+        dict(digest=_ad_identity_hash(dict(itemId="321", campaignId="123"))),
+    )
+    db.execute(
         text("""
         WITH origin AS (
           INSERT INTO dwd_walmart_ad_source_observations
@@ -539,7 +543,10 @@ def seller_page(db, seller):
           VALUES(md5(CAST(:seller AS text))||md5(CAST(:seller AS text)),
             'primary','walmart_ad_item_sv_list','2026-11-27',
             gen_random_uuid(),1,now(),now(),jsonb_build_object('advertiserId','888',
-             'mpSellerName',CAST(:seller AS text))) RETURNING source_blob_id
+             'mpSellerName',CAST(:seller AS text),'itemId','321','campaignId','123',
+             'campaignType','video','adSpend',(SELECT ad_spend_amount::text
+              FROM fact_walmart_ad_item_sp_daily WHERE advertiser_id='888' AND ad_type='sv'
+                AND business_date_la='2026-11-27'))) RETURNING source_blob_id
         )
         UPDATE gov_walmart_ad_daily_coverage
         SET pages=jsonb_build_array(jsonb_build_object('id',origin.source_blob_id))

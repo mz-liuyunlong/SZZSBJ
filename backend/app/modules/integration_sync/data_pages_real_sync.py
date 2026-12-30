@@ -1632,7 +1632,11 @@ class DataPagesRealSyncRunner:
                 unallocated,
             )
         max_tolerated_unresolved = Decimal("20")
-        if positive_unresolved > max_tolerated_unresolved:
+        from .ad_spend_guard import published_pending
+
+        if positive_unresolved > max_tolerated_unresolved and not published_pending(
+            self.session, self.source_account_ref, self.business_date, positive_unresolved
+        ):
             raise DataPagesRealSyncError("DATA_PAGES_POSITIVE_AD_SPEND_UNRESOLVED")
 
     def _refresh_daily_sales_mart(self) -> int:

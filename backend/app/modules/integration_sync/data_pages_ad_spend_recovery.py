@@ -57,6 +57,36 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
     if unallocated_spend(session, account, day):
         raise ValueError("DATA_PAGES_SP_RECOVERY_PENDING_ALLOCATION")
 
+    from .ad_spend_guard import paid_conflicts
+
+    if paid_conflicts(session, account, day, day):
+        raise ValueError("DATA_PAGES_SP_RECOVERY_STORE_CONFLICT")
+    # This narrow recovery cannot create missing rows or certify a previously
+    # incomplete cost calculation. Only the normal full refresh may clear it.
+    incomplete = session.execute(
+        text("""
+        WITH daily AS (
+            SELECT store_id,item_id,trim(msku) msku,coalesce(nullif(local_sku,''),item_id) sku,
+                   missing_cost_codes_json
+            FROM mart_daily_sales_item_day
+            WHERE source_account_ref=:account AND business_date_la=:day
+        ), profit AS (
+            SELECT local_sku,count(*) n FROM mart_order_profit_sku_day
+            WHERE source_account_ref=:account AND business_date_la=:day GROUP BY 1
+        )
+        SELECT EXISTS (SELECT FROM fact_walmart_ad_item_sp_daily f
+            LEFT JOIN daily d ON d.store_id=f.store_id AND d.item_id=f.item_id
+                   AND d.msku=trim(f.msku)
+            LEFT JOIN profit p ON p.local_sku=d.sku
+            WHERE f.source_account_ref=:account AND f.business_date_la=:day
+              AND f.ad_spend_amount<>0 AND p.n IS DISTINCT FROM 1)
+          OR EXISTS (SELECT FROM daily WHERE missing_cost_codes_json ? 'ad_allocation_pending')
+    """),
+        params,
+    ).scalar_one()
+    if incomplete:
+        raise ValueError("DATA_PAGES_SP_RECOVERY_INCOMPLETE_MART")
+
     # Source facts and their normalized keys are authoritative. Mismatched or
     # no-sale ads stay in the fact table, never redistributed to other items.
     session.execute(
@@ -185,9 +215,11 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
         params,
     )
 
-    daily_spend, profit_spend = session.execute(
+    source_spend, daily_spend, profit_spend = session.execute(
         text(
             "select "
+            "(select coalesce(sum(ad_spend_amount),0) from fact_walmart_ad_item_sp_daily "
+            "where source_account_ref=:account and business_date_la=:day),"
             "(select coalesce(sum(ad_spend_amount),0) "
             "from mart_daily_sales_item_day "
             "where source_account_ref=:account and business_date_la=:day),"
@@ -197,27 +229,33 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
         ),
         params,
     ).one()
-    if Decimal(str(daily_spend)) != Decimal(str(profit_spend)):
+    if not source_spend == daily_spend == profit_spend:
         raise ValueError("DATA_PAGES_SP_RECOVERY_PROFIT_ROLLUP_MISMATCH")
     return Decimal(str(daily_spend))
 
 
-def unallocated_spend(session, account, day):
+def unallocated_spend(session, account, day, *, conflicts=None):
     """One disjoint partition per charge. No campaign or SEM amounts enter this sum."""
     rows = session.execute(
         text("""
         SELECT nullif(trim(store_id),'') sid,nullif(trim(item_id),'') iid,
-          nullif(trim(msku),'') IS NOT NULL has_sku,sum(ad_spend_amount) amount
+          nullif(trim(msku),'') IS NOT NULL has_sku,sum(ad_spend_amount) amount,
+          advertiser_id,ad_type
         FROM fact_walmart_ad_item_sp_daily
         WHERE source_account_ref=:account AND business_date_la=:day AND ad_spend_amount<>0
-        GROUP BY 1,2,3
+        GROUP BY 1,2,3,5,6
     """),
         dict(account=account, day=day),
     ).all()
     pending = {}
     allocated = 0
-    for sid, iid, sku, amount in rows:
-        if sid and iid and sku:
+    for sid, iid, sku, amount, aid, kind in rows:
+        disputed = (conflicts or {}).get((day, aid, kind))
+        if disputed:
+            # Count once. Mark all possible affected links without spreading the charge.
+            for candidate in disputed:
+                pending.setdefault((candidate, iid), 0)
+        if not disputed and sid and iid and sku:
             allocated += amount
         elif amount:
             pending[sid, iid] = pending.get((sid, iid), 0) + amount

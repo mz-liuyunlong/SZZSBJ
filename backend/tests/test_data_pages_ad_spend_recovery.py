@@ -17,9 +17,9 @@ def _result(value):
 
 
 def _spend_partition(*rows):
-    partition = namedtuple("Partition", "sid iid has_sku amount")
+    partition = namedtuple("Partition", "sid iid has_sku amount advertiser_id ad_type")
     result = Mock()
-    result.all.return_value = [partition(*row) for row in rows]
+    result.all.return_value = [partition(*row, "a", "sp") for row in rows]
     return result
 
 
@@ -37,18 +37,22 @@ def test_recovery_updates_daily_and_profit_only_when_totals_agree():
         _result(285),
         _result(6185),
         _spend_partition(("s", "1", True, Decimal("2020.51"))),
+        _spend_partition(),  # no disputed paid batches
+        _result(False),  # all source keys and cost markers checked
         _result(None),  # update Daily Sales SP spend
         _result(None),  # reconcile Daily Sales profit, margin and ROI
         _result(None),  # roll up SKU-day SP spend and profit
-        _result((Decimal("2020.51"), Decimal("2020.51"))),
+        _result((Decimal("2020.51"), Decimal("2020.51"), Decimal("2020.51"))),
     ]
     assert recover_standard_ad_spend(session, "account", "2026-10-29") == Decimal("2020.51")
     sql = [str(call.args[0]).lower() for call in session.execute.call_args_list]
     _assert_lock(session)
-    assert len(sql) == 9
+    assert len(sql) == 11
     assert "has_sku" in sql[4]
     assert "fact_walmart_ad_item_sp_daily" in sql[4]
-    sql = sql[1:]
+    assert "missing_cost_codes_json" in sql[6]
+    assert "fact_walmart_ad_item_sp_daily" in sql[-1]
+    sql = sql[1:5] + sql[7:]
     assert len(sql) == 8
     assert "update mart_daily_sales_item_day" in sql[4]
     assert "update mart_daily_sales_item_day" in sql[5]
@@ -89,15 +93,17 @@ def test_recovery_refuses_inconsistent_profit_rollup():
         _result(285),
         _result(6185),
         _spend_partition(("s", "1", True, Decimal("2020.51"))),
+        _spend_partition(),  # no disputed paid batches
+        _result(False),  # all source keys and cost markers checked
         _result(None),  # update Daily Sales SP spend
         _result(None),  # reconcile Daily Sales profit, margin and ROI
         _result(None),  # roll up SKU-day SP spend and profit
-        _result((Decimal("2020.51"), Decimal("0"))),
+        _result((Decimal("2020.51"), Decimal("2020.51"), Decimal("0"))),
     ]
     with pytest.raises(ValueError, match="PROFIT_ROLLUP_MISMATCH"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
     _assert_lock(session)
-    assert session.execute.call_count == 9
+    assert session.execute.call_count == 11
 
 
 def test_recovery_refuses_missing_source_snapshot():

@@ -454,3 +454,129 @@ def test_partial_campaign_preserves_end_date_until_complete_update(shops):
         assert (
             shops.scalar(text("SELECT end_date_la::text FROM biz_ads_campaign_config")) == expected
         )
+
+
+@pytest.mark.parametrize("change", ["item", "hash", "spend", "group", "currency", "seller_only"])
+def test_paid_repair_requires_same_published_line(shops, change):
+    from app.modules.integration_sync.data_pages_real_sync import _ad_identity_hash
+
+    repair.bind(shops, "888", "s")
+    shops.execute(
+        text("""
+        UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=11;
+        UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=11
+    """)
+    )
+    seller_page(shops, "My Shop")
+    assert repair.repair_day(shops, "888", ITEM_DAY, "s")["items"] == 1
+    if change == "hash":
+        shops.execute(
+            text("UPDATE fact_walmart_ad_item_sp_daily SET item_id='9876',source_line_hash=:h"),
+            dict(h=_ad_identity_hash({"itemId": "9876", "campaignId": "123"})),
+        )
+    else:
+        shops.execute(
+            text(
+                {
+                    "item": "UPDATE fact_walmart_ad_item_sp_daily SET item_id='9876'",
+                    "group": "UPDATE fact_walmart_ad_item_sp_daily SET ad_group_id='9'",
+                    "spend": """UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=98;
+                     UPDATE gov_walmart_ad_daily_coverage SET ad_spend_amount=98""",
+                    "currency": """UPDATE dwd_walmart_ad_source_observations
+                      SET payload_json=jsonb_set(payload_json,'{currency}','"CNY"')""",
+                    "seller_only": """UPDATE dwd_walmart_ad_source_observations
+                      SET payload_json=payload_json - 'itemId'""",
+                }[change]
+            )
+        )
+    for apply in (False, True):
+        with pytest.raises(InvalidReport, match="historical paid line"):
+            repair.repair_day(shops, "888", ITEM_DAY, "s", apply)
+        assert shops.scalar(text("SELECT store_id FROM fact_walmart_ad_item_sp_daily")) is None
+
+
+def test_paid_store_conflict_isolated_in_sales_profit_month_and_recovery(shops):
+    from app.modules.settlement_profit.store_month.sources import read_ads
+
+    day = DAY + timedelta(days=15)
+    db = shops
+    repair.bind(db, "888", "s")
+    db.execute(
+        text("""
+       UPDATE fact_walmart_ad_item_sp_daily SET business_date_la='2026-12-20',
+         store_id='s',msku='sku1',ad_spend_amount=11;
+       UPDATE gov_walmart_ad_daily_coverage SET business_date_la='2026-12-20',
+         ad_spend_amount=11;
+       INSERT INTO fact_walmart_ad_item_sp_daily
+         (id,business_date_la,source_account_ref,advertiser_id,store_id,msku,source_line_hash,
+         ad_type,campaign_id,item_id,ad_spend_amount,ad_spend_currency_code,synced_at,created_at,updated_at)
+       VALUES(gen_random_uuid(),'2026-12-20','primary','888','s','sku1',repeat('b',64),
+         'sp','124','321',19,'USD',now(),now(),now());
+       INSERT INTO gov_walmart_ad_daily_coverage
+         (source_account_ref,business_date_la,ad_type,advertiser_id,run_id,pages,row_count,
+          ad_spend_amount,currency_code,fetched_at,published_at)
+       VALUES ('primary','2026-12-20','sp','888',gen_random_uuid(),'[]',1,19,'USD',now(),now());
+       INSERT INTO fact_walmart_sales_item_daily
+       (id,business_date_la,business_timezone,source_account_ref,store_id,item_id,msku,local_sku,
+        allocation_status,synced_at,created_at,updated_at,sales_amount,sales_qty,order_count)
+       SELECT gen_random_uuid(),'2026-12-20','America/Los_Angeles','primary',sid,'321',m,l,
+         'direct',now(),now(),now(),100,1,1 FROM
+       (VALUES ('s','sku1','L1'),('b','other','L2'),('third','ok','L3')) t(sid,m,l)
+    """)
+    )
+    runner = Runner(
+        session=db,
+        client=None,
+        source_account_ref="primary",
+        business_date=day,
+        page_size=200,
+        campaign_type="SV",
+        max_advertisers=10,
+    )
+
+    def refresh(expected):
+        with patch.object(
+            rules,
+            "load_daily_sales_costs",
+            return_value={rules.normalize_sku_key(k): cost for k in ("L1", "L2", "L3")},
+        ):
+            assert runner._refresh_daily_sales_mart() == runner._refresh_order_profit_mart() == 3
+        for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+            assert db.execute(
+                text(
+                    "SELECT local_sku,ad_spend_amount,gross_profit_amount,roi FROM "
+                    + table
+                    + " ORDER BY local_sku"
+                )
+            ).all() == [*expected, ("L3", 0, 55, Decimal("2.2"))]
+
+    ok = [("L1", 30, 25, 1), ("L2", 0, 55, Decimal("2.2"))]
+    refresh(ok)
+    rollup(db, day, apply=True)
+    db.commit()
+    assert not needs_day(db, day)
+    db.execute(
+        text(
+            "UPDATE fact_walmart_ad_item_sp_daily SET store_id='b',msku='other' WHERE ad_type='sv'"
+        )
+    )
+    assert needs_day(db, day)
+    with pytest.raises(InvalidReport, match="conflict"):
+        rollup(db, day, apply=True)
+    with pytest.raises(ValueError, match="STORE_CONFLICT"):
+        recover_standard_ad_spend(db, "primary", day)
+    refresh([("L1", 19, None, None), ("L2", 0, None, None)])
+    report = read_ads(db, store_id="b", start=day, end=day)
+    assert not report.spend and report.issues[day] and (day, "sv") not in report.covered
+    assert db.scalar(text("select sum(ad_spend_amount) from fact_walmart_ad_item_sp_daily")) == 30
+    db.execute(
+        text("UPDATE fact_walmart_ad_item_sp_daily SET store_id='s',msku='sku1' WHERE ad_type='sv'")
+    )
+    with pytest.raises(ValueError, match="INCOMPLETE_MART"):
+        recover_standard_ad_spend(db, "primary", day)
+    refresh(ok)
+    assert recover_standard_ad_spend(db, "primary", day) == 30
+    db.execute(text("UPDATE fact_walmart_ad_item_sp_daily SET item_id='9876' WHERE ad_type='sv'"))
+    with pytest.raises(ValueError, match="INCOMPLETE_MART"):
+        recover_standard_ad_spend(db, "primary", day)
+    assert db.scalar(text("SELECT sum(ad_spend_amount) FROM mart_daily_sales_item_day")) == 30

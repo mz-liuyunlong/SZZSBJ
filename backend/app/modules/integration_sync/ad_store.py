@@ -182,8 +182,18 @@ def check_history(db, aid, day, store, *, account="primary", require=False):
     ):
         raise InvalidReport("missing historical seller evidence")
 
+    from .ad_spend_guard import check_paid_lines
+
+    check_paid_lines(db, p, store, active, names)
+
 
 def validate_day(db, day, aid=None):
+    from .ad_campaign_data import InvalidReport
+    from .ad_spend_guard import paid_conflicts
+
+    if paid_conflicts(db, "primary", day, day, aid):
+        raise InvalidReport("historical paid store conflict")
+
     for advertiser, store in db.execute(
         text("""
         SELECT DISTINCT g.advertiser_id,m.store_id FROM gov_walmart_ad_daily_coverage g

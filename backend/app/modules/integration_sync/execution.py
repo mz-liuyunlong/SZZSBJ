@@ -1273,6 +1273,18 @@ class SyncRunExecutionService:
             runner.summary.ad_rows = runner._write_ads(ad_rows)
             heartbeat()
             runner._resolve_ads(ad_rows)
+            if runner.summary.ad_unresolved_positive_spend:
+                self._event(
+                    run_id,
+                    "running",
+                    "running",
+                    "ADS_DAILY_ALLOCATION_PENDING",
+                    safe_details={
+                        "business_date": runner.business_date.isoformat(),
+                        "unresolved_rows": runner.summary.ad_unresolved_rows,
+                        "pending_usd": str(runner.summary.ad_unresolved_positive_spend),
+                    },
+                )
 
         else:
             raise ValueError("unsupported Data Pages interface")

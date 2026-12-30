@@ -140,7 +140,11 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
             resolved += 1
 
         max_tolerated_unresolved = Decimal("20")
-        if unresolved_positive > max_tolerated_unresolved:
+        from .ad_spend_guard import published_pending
+
+        if unresolved_positive > max_tolerated_unresolved and not published_pending(
+            self.session, self.source_account_ref, self.business_date, unresolved_positive
+        ):
             raise DataPagesRealSyncError("DATA_PAGES_POSITIVE_AD_SPEND_HISTORY_UNRESOLVED")
 
         return resolved

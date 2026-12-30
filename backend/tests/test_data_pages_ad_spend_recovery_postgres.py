@@ -6,12 +6,31 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.modules.integration_sync.data_pages_ad_spend_recovery import (
     recover_standard_ad_spend,
 )
+
+
+def _ownership_tables(conn):
+    conn.execute(
+        text("""
+        ALTER TABLE pg_temp.fact_walmart_ad_item_sp_daily ADD advertiser_id text DEFAULT 'a',
+            ADD ad_type text DEFAULT 'sp';
+        UPDATE pg_temp.fact_walmart_ad_item_sp_daily SET advertiser_id=store_id;
+        ALTER TABLE pg_temp.mart_daily_sales_item_day
+            ADD missing_cost_codes_json jsonb DEFAULT '[]';
+        CREATE TEMP TABLE gov_walmart_ad_daily_coverage(source_account_ref text,
+            business_date_la date, advertiser_id text,ad_type text,pages jsonb,
+            published_at timestamptz);
+        CREATE TEMP TABLE biz_walmart_ad_account_store_mapping(source_account_ref text,
+            advertiser_id text, mapping_status text,store_id text);
+        CREATE TEMP TABLE dim_walmart_advertisers(
+            source_account_ref text,advertiser_id text,store_id text)
+    """)
+    )
 
 
 @pytest.mark.integration
@@ -91,7 +110,30 @@ def test_sp_recovery_recalculates_profit_roi_and_multi_store_rollup_idempotently
                     ),
                     {"day": day},
                 )
+                _ownership_tables(conn)
                 with Session(bind=conn) as session:
+                    with pytest.raises(ValueError, match="INCOMPLETE_MART"):
+                        recover_standard_ad_spend(session, "account", day)
+                    assert conn.scalar(
+                        text("select sum(ad_spend_amount) from mart_daily_sales_item_day")
+                    ) == Decimal("14.91")
+                    conn.execute(
+                        text("delete from fact_walmart_ad_item_sp_daily where item_id='unsold'")
+                    )
+                    conn.execute(
+                        text(
+                            "update mart_order_profit_sku_day set local_sku='wrong' "
+                            "where local_sku='ZERO'"
+                        )
+                    )
+                    with pytest.raises(ValueError, match="INCOMPLETE_MART"):
+                        recover_standard_ad_spend(session, "account", day)
+                    conn.execute(
+                        text(
+                            "update mart_order_profit_sku_day set local_sku='ZERO' "
+                            "where local_sku='wrong'"
+                        )
+                    )
                     assert recover_standard_ad_spend(session, "account", day) == Decimal("18.91")
                     first = conn.execute(
                         text(
@@ -187,7 +229,7 @@ def test_sp_recovery_rejects_missing_profit_rollup_and_rollback_is_atomic():
                     )
                 )
                 # Intentionally absent mart_order_profit_sku_day: recovery must fail
-                # after the daily update and roll back on the caller's transaction.
+                # during validation and roll back on the caller's transaction.
                 conn.execute(
                     text(
                         "insert into mart_daily_sales_item_day values "
@@ -203,11 +245,36 @@ def test_sp_recovery_rejects_missing_profit_rollup_and_rollback_is_atomic():
                     ),
                     {"day": day},
                 )
+                _ownership_tables(conn)
                 savepoint = conn.begin_nested()
                 try:
                     with Session(bind=conn) as session:
                         with pytest.raises(ProgrammingError):
                             recover_standard_ad_spend(session, "account", day)
+                finally:
+                    savepoint.rollback()
+
+                # A real SKU write failure after Daily Sales was updated is atomic too.
+                conn.execute(
+                    text("""
+                  CREATE TEMP TABLE mart_order_profit_sku_day (
+                    source_account_ref text,business_date_la date,local_sku text,
+                    ad_spend_amount numeric CHECK(ad_spend_amount=0),
+                    gross_profit_amount numeric,gross_margin numeric,roi numeric,
+                    updated_at timestamptz)
+                """)
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO mart_order_profit_sku_day "
+                        "VALUES ('account',:day,'SKU',0,7,0.7,3.5,now())"
+                    ),
+                    dict(day=day),
+                )
+                savepoint = conn.begin_nested()
+                try:
+                    with Session(bind=conn) as session, pytest.raises(IntegrityError):
+                        recover_standard_ad_spend(session, "account", day)
                 finally:
                     savepoint.rollback()
 
