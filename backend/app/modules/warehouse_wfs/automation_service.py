@@ -11,7 +11,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.data_pages.models import WalmartListingDimension
-from app.modules.warehouse_wfs.anomaly_detection import WfsSalesEvidence, detect_wfs_anomalies
+from app.modules.warehouse_wfs.anomaly_detection import (
+    REVIEW_FLOOR,
+    WfsSalesEvidence,
+    detect_wfs_anomalies,
+)
 from app.modules.warehouse_wfs.auto_case_writer import (
     CaseDisplayCache,
     create_wfs_case,
@@ -221,6 +225,23 @@ def detect_store_from_persisted_evidence(
             skipped += 1
             continue
         candidate = detection.candidates[0]
+        if candidate.rule_version.startswith(REVIEW_FLOOR):
+            # Do not link an imprecise estimate to a case or feed it into bill voting.
+            candidates += 1
+            if not detection.unresolved_price:
+                review_required += 1
+            record_wfs_detection_evidence(
+                session,
+                collection_id=collection.id,
+                item_id=item_id,
+                candidate=candidate,
+                case_id=None,
+                business_as_of_date=effective_date,
+                detected_at=executed_at,
+                persist=persist_evidence,
+                is_backtest=backtest,
+            )
+            continue
         case_candidate = candidate
         if candidate.case_eligible and not backtest:
             from dataclasses import replace

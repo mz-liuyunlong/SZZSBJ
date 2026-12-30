@@ -58,7 +58,7 @@ def test_disputed_po_is_not_a_vote_and_does_not_hide_valid_peer(other):
     for order in permutations([x, y, peer]):
         result = choose(order)
         assert [(r["value"], r["sale_date"]) for r in result] == [("3.11", "2026-12-04")]
-        assert cost.period_adjustment(D(result[0]["value"]), D(result[0]["standard"]))
+        assert not cost.period_adjustment(D(result[0]["value"]), D(result[0]["standard"]))
         assert result.decisions["i", "m", "P"][1] == 1
 
 

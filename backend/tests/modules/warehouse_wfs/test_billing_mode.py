@@ -261,3 +261,24 @@ def test_live_with_statement_fixture(monkeypatch, amount):
     )
     assert decisions["i", "m", "statement"][:2] == (D(amount), 1)
     db.execute.assert_not_called()
+
+
+def test_recovery_and_recurrence_inside_one_bill():
+    rows = (
+        vote(1, "3.11", day=date(2026, 11, 20))
+        + vote(2, "7", day=date(2026, 11, 21))
+        + vote(3, "7", day=date(2026, 11, 21))
+        + vote(4, "3.45", day=date(2026, 11, 22))
+        + vote(5, "7", day=date(2026, 11, 23))
+    )
+    decisions, out = run(rows)
+    assert [D(x["value"]) for x in out] == [D("3.45"), 7, D("3.45"), 7]
+    db = N(execute=lambda *args: [("i", "m", date(2026, 11, 22), D("3.45"), D("3.45"), True)])
+    b.check_existing(db, "a", "s", decisions)
+    assert decisions["i", "m", "A"][0] == 7
+
+
+def test_all_high_day_cannot_close_a_prior_period_on_normal_bill():
+    rows = vote(1, "7", day=date(2026, 11, 20)) + vote(2, "3.45") + vote(3, "3.45")
+    _, out = run(rows)
+    assert [(x["sale_date"], x["value"]) for x in out] == [(str(DAY), "3.45")]

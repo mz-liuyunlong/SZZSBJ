@@ -14,13 +14,13 @@ from app.modules.warehouse_wfs.operating_rates import PeriodRates, protected_cos
     "actual,expected",
     [
         ("4.01", "4.01"),
-        ("3.01", "3.01"),
+        ("3.01", None),
         ("3.45", None),
         ("0", None),
         ("-1", None),
         ("3.4501", None),
         ("3.4499", None),
-        ("3.4498", "3.4498"),
+        ("3.4498", None),
         ("139.50", "139.50"),
     ],
 )

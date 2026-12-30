@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from app.modules.product_management.calculations import (
     WFS_LOW_PRICE_RULE_VERSION,
+    WFS_LOW_PRICE_SURCHARGE_USD,
     wfs_low_price_surcharge_usd,
 )
 from app.modules.warehouse_wfs.fee_detection import (
@@ -19,6 +20,7 @@ from app.modules.warehouse_wfs.fee_detection import (
 )
 
 MONEY = Decimal("0.01")
+REVIEW_FLOOR = "wfs_excess_floor_v1:"
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,63 @@ class WfsDetectionSummary:
     normal_evidence: tuple[WfsAnomalyCandidate, ...] = ()
 
 
+def _review_floor(
+    actual: ResolvedWfsFee, standard: WfsStandardFee, today: date, max_age: int
+) -> WfsAnomalyCandidate | None:
+    """A bound can flag an overcharge, never establish an exact base or recovery."""
+    if actual.fee_scope_status != "verified_wfs" or standard.low_price_surcharge_applicable is None:
+        return None
+    ceiling = standard.unit_fee + WFS_LOW_PRICE_SURCHARGE_USD
+    hits = []
+    for sample in actual.order_samples:
+        qty = sample.sales_units
+        if not qty.is_finite() or qty <= 0 or qty % 1 or not sample.platform_order_no.strip():
+            continue
+        if not sample.unit_fee.is_finite() or not is_wfs_overcharge(
+            actual_unit_fee=sample.unit_fee, standard_unit_fee=ceiling
+        ):
+            continue
+        total = sample.settled_amount
+        if total is None:
+            total = sample.unit_fee * qty
+        if total.is_finite() and total > ceiling * qty:
+            hits.append((sample, total - ceiling * qty))
+    if not hits:
+        return None
+    latest = max(x.settlement_date for x, _ in hits)
+    age = (today - latest).days
+    counts = Counter(x.unit_fee for x, _ in hits)
+    fee = max(counts, key=lambda f: (counts[f], f))
+    floor = sum((excess for _, excess in hits), Decimal(0)).quantize(MONEY, rounding=ROUND_DOWN)
+    if not floor:
+        return None
+    return WfsAnomalyCandidate(
+        source_account_ref=actual.source_account_ref,
+        store_id=actual.store_id,
+        msku=actual.msku,
+        actual_unit_fee=fee,
+        standard_unit_fee=ceiling,
+        unit_overcharge=fee - ceiling,
+        sample_units=sum((x.sales_units for x, _ in hits), Decimal(0)),
+        sample_orders=len(hits),
+        mode_count=counts[fee],
+        estimated_sample_overcharge=floor,
+        theoretical_overcharge=floor,
+        net_sample_difference=floor,
+        latest_settlement_date=latest,
+        evidence_age_days=age,
+        evidence_status="FUTURE_EVIDENCE"
+        if age < 0
+        else "STALE"
+        if age > max_age
+        else "REVIEW_REQUIRED",
+        case_eligible=False,
+        standard_source=standard.source,
+        rule_version=REVIEW_FLOOR + standard.rule_version[:40],
+        fee_scope_status=actual.fee_scope_status,
+    )
+
+
 def detect_wfs_anomalies(
     actual_fees: list[ResolvedWfsFee],
     standard_fees: list[WfsStandardFee],
@@ -141,11 +200,18 @@ def detect_wfs_anomalies(
             raise ValueError("WFS_DUPLICATE_ACTUAL_IDENTITY")
         seen_actual.add(key)
 
+        matched_standard = standard_by_key.get(key)
         if actual.unit_fee is None:
             insufficient_samples += 1
+            if matched_standard and matched_standard.calculation_status == "ok":
+                bound = _review_floor(actual, matched_standard, detection_date, max_stale_days)
+                if bound:
+                    candidates.append(bound)
+                    unresolved_price += int(
+                        any(x.retail_unit_price_usd is None for x in actual.order_samples)
+                    )
             continue
 
-        matched_standard = standard_by_key.get(key)
         if matched_standard is None or matched_standard.calculation_status != "ok":
             missing_standard += 1
             continue
@@ -170,7 +236,12 @@ def detect_wfs_anomalies(
                     sample.retail_unit_price_usd,
                     standard_item=matched_standard.low_price_surcharge_applicable is True,
                 )
-                if surcharge is None:
+                if (
+                    surcharge is None
+                    or sample.retail_unit_price_usd is None
+                    or not sample.retail_unit_price_usd.is_finite()
+                    or sample.retail_unit_price_usd <= 0
+                ):
                     missing = True
                     continue
                 expected = matched_standard.unit_fee + surcharge
@@ -180,6 +251,9 @@ def detect_wfs_anomalies(
                 unresolved_price += 1
             if not priced or sample_units < min_sample_units:
                 insufficient_samples += 1
+                bound = _review_floor(actual, matched_standard, detection_date, max_stale_days)
+                if bound:
+                    candidates.append(bound)
                 continue
             positive = [
                 (sample, expected, difference)
@@ -232,6 +306,9 @@ def detect_wfs_anomalies(
             )
             if not positive:
                 if missing:
+                    bound = _review_floor(actual, matched_standard, detection_date, max_stale_days)
+                    if bound:
+                        candidates.append(bound)
                     continue
                 normal += 1
                 is_normal = True

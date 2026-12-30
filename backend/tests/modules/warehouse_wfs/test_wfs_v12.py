@@ -140,6 +140,8 @@ def facts(monkeypatch):
 
 def test_first_drop_and_legacy_replay(db, monkeypatch):
     facts(monkeypatch)
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        db.execute(text("UPDATE " + table + " SET roi=2"))
     observe(db, DAY, "3.01", "3.45")
     assert selected(db) == 1
     change(db)
@@ -149,8 +151,8 @@ def test_first_drop_and_legacy_replay(db, monkeypatch):
     assert d["updated_at"] is None and d["wfs_fee_expected_unit_amount"] == D("3.45")
     for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
         r = db.execute(text("select * from " + table)).mappings().one()
-        assert r["wfs_fee_total_amount"] == D("40.05") and r["gross_profit_amount"] == D("24.45")
-        assert r["wfs_low_price_surcharge_amount"] == 10 and r["roi"] == D("2.445")
+        assert r["wfs_fee_total_amount"] == D("44.50") and r["gross_profit_amount"] == D("20")
+        assert r["wfs_low_price_surcharge_amount"] == 10 and r["roi"] == D("2")
         assert r["owner_name"] == "original" and r["fx"] == D("7.2")
         assert (
             r["purchase_cost_total_usd"],
@@ -161,7 +163,7 @@ def test_first_drop_and_legacy_replay(db, monkeypatch):
 
 def test_refresh_rounding_before_and_after_old_anomaly(db, monkeypatch):
     facts(monkeypatch)
-    observe(db, DAY, "3.01", "3.45")
+    observe(db, DAY, "4.95", "3.45")
     for expected in (False, True):
         prev, history = rebuild.snapshot(db, "a", DAY)
         assert bool(prev) == expected
@@ -170,11 +172,11 @@ def test_refresh_rounding_before_and_after_old_anomaly(db, monkeypatch):
         fresh = dict(
             row, wfs_fee_expected_unit_amount=None, wfs_fee_source=None, wfs_fee_total_amount=None
         )
-        assert replay.refine_row(rates, fresh, 10) * 10 + 10 == D("40.05")
+        assert replay.refine_row(rates, fresh, 10) * 10 + 10 == D("59.50")
         if not expected:
             change(db)
         rebuild.verify(db, "a", DAY, prev, rates)
-    assert period_rates(db, "a", date(2026, 12, 4), True)[KEY] == D("3.01")
+    assert period_rates(db, "a", date(2026, 12, 4), True)[KEY] == D("4.95")
 
 
 def test_same_actual_new_standard_restores(db, monkeypatch):
@@ -214,7 +216,7 @@ def test_flag_only_change(db, monkeypatch):
 
 def test_profit_mismatch_stops_before_update(db, monkeypatch):
     facts(monkeypatch)
-    observe(db, DAY, "3.01", "3.45")
+    observe(db, DAY, "4.95", "3.45")
     db.execute(text("update mart_order_profit_sku_day set gross_profit_amount=999"))
     with pytest.raises(ValueError, match=guard.ERROR):
         change(db)
@@ -404,7 +406,7 @@ def test_wfs_task_excludes_foreign_sales_and_preserves_sku_total(db, monkeypatch
     from app.modules.base_data_linkage import queue, scoped
 
     facts(monkeypatch)
-    observe(db, DAY, "3.01", "3.45")
+    observe(db, DAY, "4.95", "3.45")
     db.execute(
         text("""insert into mart_daily_sales_item_day
         (id,item_id,msku,platform_code,sales_qty,cost_quantity,sales_amount,wfs_fee_total_amount,
@@ -428,9 +430,7 @@ def test_wfs_task_excludes_foreign_sales_and_preserves_sku_total(db, monkeypatch
     assert db.scalar(
         text("SELECT wfs_fee_total_amount FROM mart_daily_sales_item_day WHERE id=2")
     ) == D("44.5")
-    assert db.scalar(text("SELECT gross_profit_amount FROM mart_order_profit_sku_day")) == D(
-        "44.45"
-    )
+    assert db.scalar(text("SELECT gross_profit_amount FROM mart_order_profit_sku_day")) == D("25")
     assert (
         db.scalar(
             text(
@@ -440,3 +440,123 @@ def test_wfs_task_excludes_foreign_sales_and_preserves_sku_total(db, monkeypatch
         )
         > 0
     )
+
+
+@pytest.mark.parametrize("recovery", ["3.11", "3.45"])
+def test_high_only_period_lifecycle(db, monkeypatch, recovery):
+    from datetime import timedelta
+
+    facts(monkeypatch)
+    observe(db, DAY - timedelta(days=31), "4.95", "3.45")
+    assert period_rates(db, "a", DAY, True)[KEY] == D("4.95")
+    change(db)
+    change(db)
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        assert db.execute(
+            text(
+                "SELECT wfs_fee_total_amount,gross_profit_amount,wfs_low_price_surcharge_amount "
+                "FROM " + table
+            )
+        ).one() == (D("59.50"), 5, 10)
+    observe(db, DAY, recovery, "3.45")
+    assert selected(db) == 1
+    change(db)
+    change(db)
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        assert db.execute(
+            text(
+                "SELECT wfs_fee_total_amount,gross_profit_amount,wfs_low_price_surcharge_amount "
+                "FROM " + table
+            )
+        ).one() == (D("44.50"), 20, 10)
+    assert period_rates(db, "a", DAY + timedelta(days=1), True)[KEY] is None
+    observe(db, DAY + timedelta(days=2), "6", "3.45")
+    assert period_rates(db, "a", DAY + timedelta(days=2), True)[KEY] == 6
+
+
+def test_missing_price_isolated_review_is_idempotent(db, monkeypatch):
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from sqlalchemy.schema import CreateTable
+
+    from app.modules.warehouse_wfs import automation_service as service
+    from app.modules.warehouse_wfs import operating_rates
+    from app.modules.warehouse_wfs.anomaly_detection import WfsStandardFee
+    from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
+    from app.modules.warehouse_wfs.models import WfsFeeDetectionEvidence
+
+    db.exec_driver_sql(
+        "CREATE TEMP TABLE dim_walmart_listings AS SELECT 'a'::text "
+        "source_account_ref,'s'::text store_id,'i'::text item_id,'m'::text msku"
+    )
+    ddl = CreateTable(WfsFeeDetectionEvidence.__table__, include_foreign_key_constraints=[])
+    db.exec_driver_sql(
+        str(ddl.compile(dialect=db.dialect)).replace("CREATE TABLE", "CREATE TEMP TABLE")
+    )
+    batch = N(
+        id=uuid4(),
+        collection_status="verified",
+        wfs_scope_status="verified_wfs",
+        finished_at=datetime.now(UTC),
+    )
+    rows = [
+        SettlementFeeRow(
+            "a", "s", "m", str(i), D(1), D(0), D("290.70"), DAY.isoformat(), str(i), "verified_wfs"
+        )
+        for i in range(24)
+    ]
+    repository = N(
+        get_detection_collection=lambda **kw: batch,
+        list_rows=lambda **kw: rows,
+        isolated_skus=lambda c: (),
+    )
+    monkeypatch.setattr(service, "WfsSettlementRepository", lambda session: repository)
+    standard = WfsStandardFee(
+        "a",
+        "s",
+        "m",
+        D("5.75"),
+        "product_management_rule",
+        "v1",
+        low_price_surcharge_applicable=True,
+    )
+    monkeypatch.setattr(
+        service, "read_product_management_wfs_fees", lambda *a, **kw: {("a", *KEY): standard}
+    )
+    monkeypatch.setattr(service, "read_walmart_lifetime_sales_batch", lambda *a, **kw: {})
+    monkeypatch.setattr(operating_rates, "matched_orders", lambda *a: {})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Review evidence cannot create cases, rate observations or work")
+
+    monkeypatch.setattr(service, "create_wfs_case", forbidden)
+    monkeypatch.setattr(operating_rates, "observe", forbidden)
+    monkeypatch.setattr(operating_rates, "save_batch", forbidden)
+    for persist in (False, True, True):
+        preview = service.detect_store_from_persisted_evidence(
+            db,
+            settings=N(wfs_detect_min_sample_units=10, wfs_detect_max_stale_days=14),
+            source_account_ref="a",
+            store_id="s",
+            start_date=DAY,
+            end_date=DAY,
+            detection_executed_at=datetime(2026, 12, 3, tzinfo=UTC),
+            persist_evidence=persist,
+            execute_cases=persist,
+        )
+        assert (preview.overcharge_candidates, preview.review_required, preview.would_create) == (
+            1,
+            1,
+            0,
+        )
+        assert db.scalar(text("SELECT count(*) FROM ops_wfs_fee_detection_evidence")) == int(
+            persist
+        )
+    assert db.execute(
+        text(
+            "SELECT case_id,evidence_status,theoretical_overcharge "
+            "FROM ops_wfs_fee_detection_evidence"
+        )
+    ).one() == (None, "REVIEW_REQUIRED", D("6814.80"))
+    assert db.scalar(text("SELECT count(*) FROM ops_wfs_operating_rates")) == 0

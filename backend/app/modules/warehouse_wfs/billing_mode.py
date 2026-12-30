@@ -407,12 +407,39 @@ def resolve(db, account, store, seeds, origin, *, as_of=None):
     return {k: v for k, v in decisions.items() if k in touched}, links
 
 
+def _sale_day_rates(winner, members):
+    """Never extend a winning high fee across a day with only normal debits."""
+    from app.modules.warehouse_wfs.settled_basis import period_adjustment
+
+    daily = defaultdict(list)
+    for r in members:
+        daily[r["sale_date"]].append(r)
+    rates = {}
+    for day, rows in daily.items():
+        rates[day] = winner
+        if winner is None:
+            continue
+        bases = {D(r["standard"]) for r in rows}
+        if len(bases) != 1:
+            rates[day] = None
+            continue
+        standard = bases.pop()
+        high = {period_adjustment(D(r["value"]), standard) for r in rows}
+        if high == {False} and period_adjustment(winner, standard):
+            rates[day] = standard
+        elif high == {True} and not period_adjustment(winner, standard):
+            # A day of high debits alone cannot certify recovery.
+            rates[day] = None
+    return rates
+
+
 def observations(decisions, links, seeds):
-    """Apply the same base to each covered sale date. Ties add no rate boundary."""
+    """Respect confirmed recovery days inside a statement. Ties add no rate boundary."""
     days = defaultdict(list)
     for (i, sku, _period), (winner, _, members) in decisions.items():
+        rates = _sale_day_rates(winner, members)
         for r in members:
-            days[i, sku, r["sale_date"]].append((winner, r))
+            days[i, sku, r["sale_date"]].append((rates[r["sale_date"]], r))
     result = []
     touched = {identity(r) for r in seeds if identity(r) in links}
     for key, group in sorted(days.items()):
@@ -505,12 +532,13 @@ def check_existing(db, account, store, decisions):
         (i, m, d.isoformat()): (fee, *basis) for i, m, d, fee, *basis in db.execute(stmt, params)
     }
     for (i, m, p), (winner, n, group) in list(decisions.items()):
+        rates = _sale_day_rates(winner, group)
 
-        def conflict(row, i=i, m=m, winner=winner):
+        def conflict(row, i=i, m=m, rates=rates):
             prior = recorded.get((i, m, row["sale_date"]))
             if prior is None:
                 return False
-            return prior[0] != winner or (
+            return prior[0] != rates[row["sale_date"]] or (
                 len(prior) == 3
                 and prior[1] is not None
                 and prior[1:] != (D(row["standard"]), row["low_price_applicable"])
