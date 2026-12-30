@@ -49,8 +49,11 @@ def test_two_plans_and_partial():
         inboundOrderId="PV", orderItems=[dict(sku="MSKU-1", productId="00123456789012", itemQty=4)]
     )
     data = response("PV")
+    data["payload"][0]["previews"][0]["preview"][0].update(isSortable=False, isNonSortable=True)
     result = parse(data, order, 1)
     assert [d.fc for d in result.ordinary.destinations] == ["A", "B"]
+    assert result.ordinary.destinations[0].destination_info.kind == "bulky"
+    assert result.ordinary.destinations[1].destination_info.kind == "unknown"
     assert result.ordinary.destinations[0].fee is None
     assert str(result.its.destinations[0].fee.amount) == "2.50"
     assert result.its.total_fee == result.its.destinations[0].fee
@@ -238,3 +241,17 @@ def test_production_uses_normal_creation_permissions(monkeypatch):
     service.recover.assert_called_once_with(ident, "operator", "retry")
     allowed.clear()
     assert not router.capabilities(service, actor, snapshot)["create"]["enabled"]
+
+
+def test_warehouse_classification_does_not_infer_from_suffix():
+    from app.modules.pmc_wfs.destination_rules import classify
+
+    assert classify(" lax2t ").status == "normal"
+    assert classify(None).status == classify(" ").status == "pending"
+    for code in ["PHL4N", "IND2T", "ORD1s", "NEW"]:
+        assert classify(code).status == "exception"
+        assert classify(code).kind == "unknown"
+    for flag in (True, False, "false", 0, None):
+        assert classify("X", dict(isSortable=flag, isNonSortable=flag)).kind == "unknown"
+    assert classify("X", dict(isSortable=True, isNonSortable=False)).kind == "standard"
+    assert classify("X", dict(isNonSortable=True)).kind == "unknown"

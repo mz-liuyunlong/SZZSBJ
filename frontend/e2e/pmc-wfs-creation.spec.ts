@@ -2870,6 +2870,7 @@ test("测试单无法正式提交", async ({ page }) => {
 function inboundResult(ticket: number, units = 10) {
   const fee = { currency_code: "USD", amount: "2.5000" };
   const node = (fc: string, address: string, count: number, its = false) => ({
+    destination_info: { status: fc === "LAX2T" ? "normal" : "exception", kind: fc === "ORD1s" ? "bulky" : "standard", basis: "preview" },
     node: fc, fc, address, fee: its ? fee : null,
     items: [{ sku: "TEST-SKU", gtin: "00000000000001", units: count, fee: its ? fee : null }],
   });
@@ -2922,7 +2923,7 @@ test("预览分仓多票手动请求，限流不回退，切换后不沿用上�
   await expect(modal.getByText("ORD1s")).toHaveCount(0);
   expect(calls).toBe(2);
   await modal.getByText("预览本票").click();
-  await expect(modal.getByText("ORD1s")).toBeVisible();
+  await expect(modal.getByText("ORD1s", { exact: true })).toBeVisible();
   expect(requests.filter((r) => r.path.endsWith("/inbound-preview")).at(-1)?.body).toMatchObject({ ticket_number: 2 });
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
@@ -3069,6 +3070,7 @@ test("已创建货件只读用户不显示箱唛与导出操作", async ({ page 
 test("已创建货件显示领星历史明细且不提供箱唛操作", async ({ page }) => {
   const history = shipmentRow(ticketView({ state: "SUCCEEDED" }), {
     source: "lingxing", key: "lingxing:1", order_id: "lingxing:1", ticket: null, pk: "",
+    fc: "SYN1", destination_info: { status: "exception", kind: "unknown", basis: "unknown" },
     shipment_id: "HISTORY-WFS", platform_status: "CANCELLED", label_state: null,
     shipment_boxes: null, shipment_units: 12, status: "created",
     history_items: [
@@ -3080,6 +3082,8 @@ test("已创建货件显示领星历史明细且不提供箱唛操作", async ({
   await page.goto("/#/pmc/wfs/created-shipments");
   await expect(page.getByText("领星历史", { exact: true })).toBeVisible();
   await expect(page.getByText("已取消", { exact: true })).toBeVisible();
+  await expect(page.getByText("分仓异常 · 非 LAX2T", { exact: true })).toBeVisible();
+  await expect(page.getByText("仓型待核实", { exact: true })).toBeVisible();
   await expect(page.getByLabel("选择货件HISTORY-WFS")).toBeDisabled();
   await expect(page.getByText("不适用", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^(补取箱唛|下载箱唛|打印)$/ })).toHaveCount(0);
@@ -3139,6 +3143,34 @@ test("自动核对失败后可重新核对，通过前不能提交", async ({ pa
   await expect(confirm).toBeEnabled();
 });
 
+test("非默认大件仓只提醒，返回创建保留当前方案并允许创建", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const { requests } = await installApi(page, { permissions: [VIEW, ACT("create")], inbound: n => {
+    const data = inboundResult(n);
+    Object.assign(data.ordinary.destinations[0], { fc: "DEMO1", node: "DEMO1" });
+    return { data };
+  } });
+  await page.goto("/#/pmc/wfs/pending-packing");
+  const dialog = await openCreateDialog(page);
+  await dialog.getByRole("button", { name: "预览分仓" }).click();
+  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
+  await expect(modal.getByText("大件仓", { exact: true })).toBeVisible();
+  await expect(modal.getByText(/分仓异常，非默认仓/)).toBeVisible();
+  await modal.screenshot({ path: info.outputPath("fc-preview.png"), animations: "disabled" });
+  await modal.getByText(/关\s*闭/).last().click();
+  await expect(modal).toHaveCount(0);
+  await expect(dialog.getByText(/分仓异常，非默认仓/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
+  await dialog.screenshot({ path: info.outputPath("fc-confirm.png"), animations: "disabled" });
+  await dialog.getByText(/ITS（中转仓/).click();
+  await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
+  await expect(dialog.getByText(/ITS · LAX2T/)).toBeVisible();
+  await expect(dialog.getByText(/分仓异常，非默认仓/)).toHaveCount(0);
+  await dialog.getByLabel("本次发货箱数").fill("1");
+  await expect(dialog.getByText(/ITS · LAX2T/)).toHaveCount(0);
+  expect(requests.filter(r => r.path.endsWith("/inbound-preview"))).toHaveLength(1);
+  expect(requests.some(r => r.method === "POST" && r.path.endsWith("/creation-operations"))).toBe(false);
+});
 
 test("整单取消必须确认包含分页外子货件并填写原因", async ({ page }) => {
   const ticket = ticketView({ state: "SUCCEEDED", shipments: [{ shipment_id: "S1" }, { shipment_id: "S2" }] });

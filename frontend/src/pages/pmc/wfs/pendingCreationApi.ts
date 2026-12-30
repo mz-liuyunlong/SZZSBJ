@@ -1,3 +1,4 @@
+import type { DestinationInfo } from "./destinationTypes";
 /** 待创建货件（Rocky 2026-12-08 第一期）：只读列表接口。只走登录后的同源接口，不用示例数据。 */
 import { BackendRequestError, backendRequest } from "@/api/backendApi";
 import type { PackingWarehouseRow } from "../domestic-warehouse/packing/packingWarehouseTypes";
@@ -144,6 +145,7 @@ export interface TicketRow {
   expected_delivery_at: string | null; created_at: string; created_by: string; created_by_name: string | null;
 }
 export interface BoardRow {
+  destination_info?: DestinationInfo | null;
   source?: "system" | "lingxing";
   platform_status?: string | null;
   history_items?: { sku: string | null; msku: string; gtin: string; product_name: string | null; declared_qty: number | null }[];

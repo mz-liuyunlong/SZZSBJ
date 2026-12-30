@@ -22,3 +22,9 @@ PMC 负责，范围为确认单、票和子货件。原始来源键和请求摘�
 按票汇总同一卖家 SKU 的整箱商品，itemQty 为总件数，innerPackQty 为每箱件数，vendorPackQty 为箱数。件数须整除，合计箱数须等于本票分配数。来源见 [Walmart Create Inbound Shipment](https://developer.walmart.com/us-marketplace/reference/createshipment)。这里是请求字段，平台回查结果沿用上表的独立读取规则。
 
 新确认快照保存 case_count_version = 1。旧快照回查同时核验新旧两种精确请求摘要，仍须核对店铺、操作、原单号、审批引用和执行身份。旧算法仅用于匹配历史摘要，不再用于发送。
+
+## 目的仓判定
+
+按 [Walmart 分仓预览](https://developer.walmart.com/us-marketplace/docs/fetch-inbound-preview) 的 shipToAddress.fcName 识别仓码，领星历史取 fc_code。保留原始显示值。规则在 destination_rules.py 中集中维护。仓码为空时不判异常。非默认仓与大件仓相互独立，不使用州、货件类型或仓码后缀推算仓型。
+
+isSortable / isNonSortable 仅是本次方案的分拣属性。按业务展示约定，严格布尔 true / false 提示标准仓，false / true 提示大件仓；其他组合为待核实。这是推定，不是永久仓库档案。已核实映射优先，暂未取得仓型对照表，不把示例或本次预览写回历史。无新增落库字段。
