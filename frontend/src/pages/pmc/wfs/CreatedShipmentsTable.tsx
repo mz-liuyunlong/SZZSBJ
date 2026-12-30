@@ -3,13 +3,14 @@ import { Button, Pagination, Space, Tag, Tooltip } from "antd";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import EmptyState from "@/shared/states/EmptyState";
-import { ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
+import { cancelled, ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
 import type { BoardRow } from "./pendingCreationApi";
 
 type Props = {
   rows: BoardRow[]; total: number; loading: boolean; error?: string; busy: boolean;
   page: number; size: number; onPage: (page: number, size: number) => void;
   selected: string[]; select: (ids: string[]) => void;
+  refreshStatus?: (row: BoardRow) => void;
   may: (action: string) => boolean; open: (row: BoardRow) => void;
   file: (rows: BoardRow[], action: "download" | "print") => void;
 };
@@ -40,7 +41,7 @@ export default function CreatedShipmentsTable(p: Props) {
   const canSelect = p.may("download") || p.may("print");
   const columns: ProColumns<Row>[] = [
     { title: "来源 / 系统打包单", width: 172, onCell: merge, render: (_, r) => <>
-      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag>{sub(platformStatus(r))}</> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
+      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag></> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
       {r.uniform && sub(typeName(r))}
       {(r.group_count ?? 1) > 1 && <Tag color="blue" bordered={false}>{r.summary}</Tag>}
       {r.span > 1 && sub(r.groupTotal)}
@@ -55,6 +56,11 @@ export default function CreatedShipmentsTable(p: Props) {
       <Button type="link" size="small" onClick={() => p.open(r)}>{r.shipment_id ?? "待返回"}</Button>
       {!r.uniform && sub(typeName(r))}{sub(time(r.sort_at))}
     </> },
+    { title: "平台状态", width: 130, render: (_, r) => <Space direction="vertical" size={0}>
+      <Tag color={cancelled(r) ? "red" : "default"}>{platformStatus(r) || "待返回"}</Tag>
+      {r.ticket && r.source !== "lingxing" && p.may("reconcile") && p.refreshStatus &&
+        <Button size="small" type="link" disabled={p.busy} onClick={() => p.refreshStatus?.(r)}>刷新状态</Button>}
+    </Space> },
     { title: "目的仓 FC", width: 104, render: (_, r) => r.fc ?? "待返回" },
     { title: "箱数 / 件数", width: 133, render: (_, r) => <>
       <strong>{r.shipment_boxes ?? "—"}</strong> 箱 / {r.shipment_units ?? "—"} 件

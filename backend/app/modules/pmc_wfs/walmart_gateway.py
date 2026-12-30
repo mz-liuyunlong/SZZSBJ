@@ -307,7 +307,7 @@ class WalmartCreationGateway:
             )
         ):
             raise ResultUnknown()
-        if self.factory and self.heartbeat is None:
+        if self.factory and key != READ_BACK and self.heartbeat is None:
             raise ResultUnknown()
         if self.heartbeat:
             self.heartbeat()

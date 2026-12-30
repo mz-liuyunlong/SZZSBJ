@@ -110,3 +110,6 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 预览和创建按同一票计算箱数、每箱件数与总件数。例如 4 箱各 5 件对应 vendorPackQty 4、innerPackQty 5、itemQty 20。
 
 若创建响应只含 shipmentId 而没有回显 inboundOrderId，按原单号立即回查，店铺、原单号和完整货件号集合一致才能确认。空结果或冲突保留待核验状态，不重发创建。
+
+### 整票回查
+POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/refresh`，需要页面查看和 reconcile 权限，按账号、店铺限制。返回 ticket_id、statuses、released_boxes、cancelled。409 表示关联或回查不完整，502/503 表示平台不可用。仅 Walmart 全部子货件已取消时原子释放本票占箱并记录 shipment_status。已取消再次刷新释放 0 箱。回退代码不会恢复占箱。
