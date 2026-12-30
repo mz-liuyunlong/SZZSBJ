@@ -174,6 +174,20 @@ export const apiDocModules: ApiDocModule[] = [
   notificationPilotApiDocs,
   studioDocs,
   {
+    key: "tracking-period", name: "打品详情周期", icon: "报表", desc: "打品详情周期",
+    levels: [{ name: "打品详情周期", desc: "打品详情周期", apis: [{
+      id: "tracking-period", moduleKey: "tracking-period", moduleName: "打品详情周期",
+      levelName: "打品详情周期", levelDesc: "打品详情周期", method: "GET",
+      title: "打品详情周期", path: "/api/new-products/tracking/listings",
+      purpose: "在打品跟踪中打开打品详情。选择 30、60 或 180 天，销量和利润率都从追踪起点当天开始累计。比如 1 月 1 日起算的前 30 天截至 1 月 30 日。未满期显示已统计天数。原有导出使用同一周期。", requestMode: "GET", successReturn: "JSON 分页列表",
+      scenario: "以洛杉矶业务日为准，最多统计至昨日和店铺最近有销售日表数据的日期中较早的一天。利润率为同期毛利润合计除以销售额合计。无追踪起点、无数据、成本不全、销售额为零或无利润权限时，对应指标显示 —。真实零销量保留 0。切换周期不会修改打品判定、ACOS 或当前库存。", authScope: "page:products:launch-tracking:view，沿用利润字段权限",
+      queryParams: [{name:"period",type:"integer",required:false,description:"30、60 或 180 天"}],
+      bodyParams: [], returnFields: [{name:"items[].tracking_period",type:"object",required:true,description:"周期天数、实际天数、销量和利润率"}],
+      requestExample: {method:"GET",url:"/api/new-products/tracking/listings?period=60"},
+      responseExample: {data:{items:[{tracking_period:{days:60,elapsed:50,sales_qty:10,gross_margin_pct:12.34}}]}},
+    }] }],
+  },
+  {
     key: "products",
     name: "产品",
     icon: "📦",

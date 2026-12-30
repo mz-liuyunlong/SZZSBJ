@@ -118,7 +118,9 @@ CATALOG: dict[str, list[tuple[str, list[Field]]]] = {
         ),
         (
             "经营数据",
-            fields("period#:数据周期（天）|sales#:周期销量|acos#:ACOS（%）|wfs#:当前库存")
+            fields(
+                "period#:数据周期（天）|elapsed#:实际天数|sales#:周期销量|acos#:ACOS（%）|wfs#:当前库存"
+            )
             + fields("margin#:利润率（%）", permission=(MARGIN,)),
         ),
         (

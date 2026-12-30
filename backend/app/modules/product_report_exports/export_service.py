@@ -321,7 +321,7 @@ def new_product_rows(report, db, source, accounts, query, selected, *, woo_store
         return
     from app.modules.new_products.tracking_read import detail_list
 
-    filters = query.model_dump(exclude={"period"})
+    filters = query.model_dump()
 
     def fetch(page, size):
         return detail_list(source, db, accounts, page=page, page_size=size, **filters)

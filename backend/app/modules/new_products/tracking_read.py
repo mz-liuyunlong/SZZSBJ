@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -386,6 +386,7 @@ def detail_list(
     sort_by: str = "default",
     sort_order: str = "asc",
     sku_sources: str = "",
+    period: int = 30,
 ) -> dict:
     if sort_by not in (
         "default",
@@ -532,6 +533,9 @@ def detail_list(
         saved["tracking_replenishment"] = replenishments.get(tuple(row["identity"]))
         saved["tracking_archive"] = row.get("archive", ARCHIVE_EMPTY)
         ordered.append(saved)
+    from .tracking_period import attach_period
+
+    attach_period(source, ordered, period, datetime.now(LA).date() - timedelta(days=1))
     payload = {
         "items": ordered,
         "total": total,

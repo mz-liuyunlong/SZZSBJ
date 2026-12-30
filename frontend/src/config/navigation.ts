@@ -172,7 +172,7 @@ export const navigation: NavigationGroup[] = [
       }),
       page('products', 'claim_center', '认领中心', '/products/claim-center'),
       page('products', 'new_product_analysis', '新品表现', '/products/new-product-analysis', {status:'testing',migrationMode:'native',source:'pending'}),
-      page('products', 'launch_tracking', '打品跟踪', '/products/launch-tracking', {status:'testing',migrationMode:'native',source:'pending',viewPermissionKey:'page:products:launch-tracking:view'}),
+      page('products', 'launch_tracking', '打品跟踪', '/products/launch-tracking', {status:'testing',migrationMode:'native',source:'pending',viewPermissionKey:'page:products:launch-tracking:view', help: { enabled: true, title: '打品详情周期', helpUrl: '/help/tracking-period.html', openInNewTab: true }}),
       page('products', 'lifecycle', '产品生命周期', '/products/lifecycle'),
       page('products', 'grade', '产品等级', '/products/grade'),
     ],

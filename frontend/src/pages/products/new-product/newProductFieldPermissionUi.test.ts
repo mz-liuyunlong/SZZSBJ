@@ -75,7 +75,9 @@ describe("new-product field permission null semantics", () => {
   });
 
   it("does not call toFixed on a null margin", () => {
-    expect(report).toContain("row.margin !== null");
+    expect(report).toContain("periodMetrics.get(row.id)?.gross_margin_pct");
+    expect(report).toContain('margin == null ? "—"');
+    expect(report).not.toContain("row.margin.toFixed");
     expect(report).toContain("row.acos !== null");
   });
 });

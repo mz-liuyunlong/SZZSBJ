@@ -210,6 +210,7 @@ def tracking_listings(
         source,
         db,
         accounts,
+        period=period,
         page=page,
         page_size=page_size,
         keyword=keyword,

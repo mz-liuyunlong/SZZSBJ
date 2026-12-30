@@ -2,7 +2,17 @@
 
 from datetime import date
 
+import pytest
+
 from app.modules.new_products import tracking_read as reader
+
+
+@pytest.fixture(autouse=True)
+def stub_period_source(monkeypatch):
+    # Projection tests do not open a MART connection.
+    monkeypatch.setattr(
+        "app.modules.new_products.tracking_period.attach_period", lambda *args: None
+    )
 
 
 def _row(item, outcome="未判定", arrival="2026-09-01", owner="运营A", grade="A"):
