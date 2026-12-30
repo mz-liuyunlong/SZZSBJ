@@ -185,7 +185,9 @@ def dispatch_group(row: BoardRow) -> DispatchFilter:
 
 
 def label_group(row: BoardRow) -> LabelFilter | None:
-    if row.source == "lingxing":
+    from app.modules.pmc_wfs.shipment_status import cancelled
+
+    if row.source == "lingxing" or cancelled(row.platform_status):
         return None
     if row.label_state != "READY":
         return "attention"

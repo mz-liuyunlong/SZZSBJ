@@ -38,7 +38,7 @@ export const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", 
 export const dispatchName = { unlinked: "待关联发货单", linked: "已关联待发货", shipped: "已发货" };
 export const cancelled = (r: BoardRow) => ["CANCELLED", "CANCELED", "已取消"].includes(r.platform_status?.trim().toUpperCase() ?? "");
 export const ready = (r: BoardRow) => !cancelled(r) && r.source !== "lingxing" && !!r.ticket?.operation_id && !!r.shipment_id && r.label_state === "READY";
-export const labelName = (r: BoardRow) => cancelled(r) ? "已失效" : r.source === "lingxing" ? "不适用" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
+export const labelName = (r: BoardRow) => r.source === "lingxing" ? "不适用" : cancelled(r) ? "已失效" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
   : r.label_state === "FAILED" ? "待补取" : "获取中";
 export const dispatchGroup = (r: BoardRow): Dispatch => r.status === "shipped" ? "shipped"
   : r.shipping?.dispatches.length ? "linked" : "unlinked";
