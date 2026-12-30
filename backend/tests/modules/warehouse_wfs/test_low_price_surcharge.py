@@ -259,3 +259,45 @@ def test_big_and_bulky_uses_base_without_price_addon() -> None:
     )
     assert result.candidates[0].unit_overcharge == D("1")
     assert result.candidates[0].case_eligible
+
+
+@pytest.mark.parametrize(
+    "qty,fee,base,minimum",
+    [
+        ("24", "290.70", "5.75", "6814.80"),
+        ("15", "139.50", "4.95", "2003.25"),
+        ("1", "290.70", "5.75", "283.95"),
+    ],
+)
+def test_missing_price_proven_excess_is_review_only(qty, fee, base, minimum):
+    result = detect_wfs_anomalies(
+        [resolved(("missing", qty, None, fee))], [replace(standard(), unit_fee=D(base))], as_of=DAY
+    )
+    (candidate,) = result.candidates
+    assert candidate.evidence_status == "REVIEW_REQUIRED" and not candidate.case_eligible
+    assert candidate.theoretical_overcharge == D(minimum)
+    assert candidate.legacy_estimated_overcharge is None
+    assert result.unresolved_price == 1 and not result.normal_evidence
+
+
+@pytest.mark.parametrize(
+    "age,status", [(15, "STALE"), (-1, "FUTURE_EVIDENCE"), (14, "REVIEW_REQUIRED")]
+)
+def test_floor_never_approves_or_recovers(age, status):
+    from datetime import timedelta
+
+    a = resolved(("missing", "10", None, "5.90"), ("normal", "10", "11", "3.45"))
+    result = detect_wfs_anomalies([a], [standard()], as_of=DAY + timedelta(days=age))
+    (c,) = result.candidates
+    assert c.evidence_status == status and not c.case_eligible
+    assert not result.normal_evidence and c.theoretical_overcharge == D("14.50")
+    assert not detect_wfs_anomalies(
+        [replace(a, fee_scope_status="unverified")], [standard()], as_of=DAY
+    ).candidates
+
+
+def test_review_uses_actual_multi_unit_debit():
+    result = detect_wfs_anomalies(
+        [resolved(("multi", "10", None, "5.009"))], [standard()], as_of=DAY
+    )
+    assert result.candidates[0].theoretical_overcharge == D("5.59")

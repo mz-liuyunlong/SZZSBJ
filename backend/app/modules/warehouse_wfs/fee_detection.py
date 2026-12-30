@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -34,6 +34,8 @@ class ResolvedOrderFeeSample:
     sales_units: Decimal
     settlement_date: date
     retail_unit_price_usd: Decimal | None = None
+    # Keep exact money for conservative review of multi-unit charges.
+    settled_amount: Decimal | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ def resolve_wfs_fees(
                     unit_fee=fee,
                     sales_units=quantity,
                     settlement_date=latest_date,
+                    settled_amount=abs(amount),
                     retail_unit_price_usd=(
                         order_rows[0].retail_unit_price_usd if len(order_rows) == 1 else None
                     ),

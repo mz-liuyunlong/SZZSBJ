@@ -755,7 +755,8 @@ def requeue_sku_work(db):
 
 
 @pytest.mark.parametrize("extra", [0, 1])
-def test_sku_cost_after_wfs_recovery(sku_db, monkeypatch, extra):
+@pytest.mark.parametrize("charge", ["3.00", "2.65"])
+def test_sku_cost_after_wfs_recovery(sku_db, monkeypatch, extra, charge):
     from datetime import date
 
     from app.modules.base_data_linkage import scoped
@@ -778,6 +779,10 @@ def test_sku_cost_after_wfs_recovery(sku_db, monkeypatch, extra):
         wfs_fee_expected_total_amount=6,wfs_fee_total_amount=11,wfs_fee_unit_amount=5.5,
         wfs_low_price_surcharge_amount=1,gross_profit_amount=23 WHERE source_account_ref='a';
     """)
+    db.execute(
+        text("UPDATE ops_wfs_operating_rates SET charged_base=:fee WHERE sale_day='2020-01-01'"),
+        dict(fee=charge),
+    )
     if not extra:
         db.execute(
             text("""UPDATE mart_daily_sales_item_day SET wfs_fee_total_amount=10,
