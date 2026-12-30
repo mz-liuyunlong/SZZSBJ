@@ -72,3 +72,5 @@ pending/orders：page>=1，page_size=50且<=200，sort=created_desc/created_asc�
 
 ## 原单复审
 在 /api/pmc/domestic/packing-approval/orders/{order_id} 下提供 GET targets、POST return、POST reapprove。退回用 packing-reject，目标商品和复审用 packing-approve。限当前来源账号。请求 version、reason、idempotency_key，复审另传 store_id、item_id、listing_version、qty。响应为 ListingChoice 列表或 OrderRead。订单查询 returned_only=true 查看退回队列，keyword 多行精确匹配。review_reason 标记退回，保留库存和 PK。WFS_BOXES_OCCUPIED、ORDER_VERSION_CHANGED 和 INSUFFICIENT_STOCK 返回 409。审批后按当前商品主数据重验 WFS 资格。
+
+POST /api/pmc/domestic/packing-approval/orders/{order_id}/switch 使用复审请求和响应，须 packing-approve，qty 必须保持不变。更新原 PK 的目标店铺、ItemID 和标签信息，记录 link 事件。装箱总量沿用装箱明细与现有数量差异接口。
