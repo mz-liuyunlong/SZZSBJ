@@ -86,6 +86,8 @@ class ClearanceApply(Strict):
 
 
 class ClearanceDecision(Strict):
+    approved_qty: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    planned_completion_date: date | None = None
     decision: Literal["approved", "rejected"]
     note: str = Field(default="", max_length=4000)
     expected_version: int = Field(ge=1)
@@ -391,6 +393,8 @@ def review_one(
                 payload.decision,
                 payload.note,
                 payload.expected_version,
+                approved_qty=payload.approved_qty,
+                due=payload.planned_completion_date,
             ),
             meta=None,
         )

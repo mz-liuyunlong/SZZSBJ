@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -132,6 +133,17 @@ def _snapshot_saved_fields(row: Mapping[str, Any], snapshot: object) -> dict:
     return result
 
 
+def apply_event_date(plan: dict, event: Mapping[str, Any]) -> None:
+    details = event["detail_json"]
+    due = _saved_date(details.get("planned_completion_date")) if isinstance(details, dict) else None
+    if not due:
+        return
+    if event["event_type"] == "submitted" and not plan.get("planned_completion_date"):
+        plan["planned_completion_date"] = due
+    elif event["event_type"] == "running":
+        plan["planned_completion_date"] = due
+
+
 def application_saved_metadata(
     session: Session, rows: list[Mapping[str, Any]], snapshots: dict[str, object] | None = None
 ) -> dict[str, dict]:
@@ -156,33 +168,29 @@ def application_saved_metadata(
         str(row["id"]): _snapshot_saved_fields(row, snapshots.get(str(row["approval_id"])))
         for row in rows
     }
-    missing = [
-        row["id"] for row in rows if result[str(row["id"])]["planned_completion_date"] is None
+    # Submitted dates fill legacy gaps. A review overrides the plan without
+    # changing the signed application snapshot, even after task completion.
+    ids = [
+        row["id"]
+        for row in rows
+        if row.get("approved_qty") is not None
+        or result[str(row["id"])]["planned_completion_date"] is None
     ]
-    if missing:
+    if ids:
         events = (
             session.execute(
                 text("""
-            SELECT application_id, detail_json FROM biz_clearance_events
-            WHERE application_id=ANY(:ids) AND event_type='submitted'
+            SELECT application_id, event_type, detail_json FROM biz_clearance_events
+            WHERE application_id=ANY(:ids) AND event_type IN ('submitted', 'running')
             ORDER BY created_at ASC, id ASC
         """),
-                {"ids": missing},
+                {"ids": ids},
             )
             .mappings()
             .all()
         )
         for event in events:
-            app_id = str(event["application_id"])
-            details = event["detail_json"]
-            if (
-                app_id in result
-                and result[app_id]["planned_completion_date"] is None
-                and isinstance(details, dict)
-            ):
-                result[app_id]["planned_completion_date"] = _saved_date(
-                    details.get("planned_completion_date")
-                )
+            apply_event_date(result[str(event["application_id"])], event)
     return result
 
 
@@ -928,6 +936,24 @@ def cancel_application(
     return {"id": str(app_id), "status": "cancelled"}
 
 
+def review_terms(
+    decision: str, requested: int, available: int, approved_qty: int | None, due: date | None
+) -> tuple[int | None, dict]:
+    if decision != "approved":
+        if approved_qty is not None or due is not None:
+            invalid(422)
+        return None, {}
+    if available == 0:
+        return None, {}
+    if approved_qty is not None and not 1 <= approved_qty <= available:
+        invalid(409)
+    if due is not None and due < datetime.now(ZoneInfo("Asia/Taipei")).date():
+        invalid(422)
+    # Old clients and bulk review still use the inventory-capped request.
+    qty = approved_qty if approved_qty is not None else min(requested, available)
+    return qty, {"planned_completion_date": due.isoformat()} if due else {}
+
+
 def review_application(
     session: Session,
     app_id: UUID,
@@ -937,6 +963,8 @@ def review_application(
     note: str,
     expected_version: int,
     *,
+    approved_qty: int | None = None,
+    due: date | None = None,
     commit: bool = True,
 ) -> dict:
     if not commit:
@@ -976,6 +1004,7 @@ def review_application(
     available = current_available(session, listing)
     if available is None:
         invalid()  # Unknown inventory blocks approval, never treated as zero.
+    qty, changes = review_terms(decision, int(row["requested_qty"]), available, approved_qty, due)
     if available == 0:
         status = "stock_closed"
         qty = None
@@ -1000,8 +1029,7 @@ def review_application(
             {"id": app_id},
         )
     else:
-        approved = min(int(row["requested_qty"]), available)
-        status, qty, approval_status = "running", approved, "approved"
+        status, approval_status = "running", "approved"
         now = datetime.now(UTC)
         session.execute(
             text("""
@@ -1011,7 +1039,7 @@ def review_application(
             WHERE id=:id
         """),
             {
-                "qty": approved,
+                "qty": qty,
                 "now": now,
                 "day": now.astimezone(
                     __import__("zoneinfo").ZoneInfo("America/Los_Angeles")
@@ -1058,7 +1086,7 @@ def review_application(
         app_id,
         status,
         actor,
-        {"approved_qty": qty, "latest_available": available, "decision": decision},
+        {**changes, "approved_qty": qty, "latest_available": available, "decision": decision},
     )
     _approval_event(
         session,
@@ -1066,7 +1094,7 @@ def review_application(
         approval_status,
         actor,
         note,
-        {"approved_qty": qty, "latest_available": available},
+        {**changes, "approved_qty": qty, "latest_available": available},
     )
     if commit:
         session.commit()

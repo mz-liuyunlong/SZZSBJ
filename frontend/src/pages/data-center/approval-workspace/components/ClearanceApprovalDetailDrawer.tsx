@@ -3,8 +3,10 @@
  * Reuses ApprovalBusinessDetailDrawer.css for presentation ONLY; never uses demo records
  * or demo decision state.  All decisions call the live clearance endpoint.
  */
-import { Button, Drawer, Input, Modal, Spin, Table, Tag, message } from "antd";
+import { Button, DatePicker, Drawer, Input, Modal, Spin, Table, Tag, message } from "antd";
 import { useEffect, useState, type ReactNode } from "react";
+import dayjs from "dayjs";
+import { chinaToday } from "@/pages/products/clearance/clearanceModel";
 import type { ApprovalItem } from "../approvalTypes";
 import {
   getClearanceApplication, reviewClearanceApplication,
@@ -171,6 +173,7 @@ function LiveBody({detail}:{detail:ApplicationDetail}) {
     ["清货方式",a.methods_json?.join("、") || "—"], ["申请清货数量",quantity(a.requested_qty)],
     ["计划完成日期",when(due)], ["申请状态",<Tag key="status">{statusText[a.status]||a.status}</Tag>],
   ];
+  if(a.approved_qty != null) fields.push(["批准清货数量",quantity(a.approved_qty)]);
   const tiles: Array<[string,string,string]> = [
     ["WFS 可售库存",quantity(row.available),"实时可售"],
     ["预计售罄天数",metric(row,"sellout_is_infinite") === true ? "无限" : display(metric(row,"sellout_days")),"按现有规则计算"],
@@ -257,6 +260,8 @@ function ClearanceApprovalContent({selected,onClose,onUpdated,directReviewAction
   const [loading,setLoading]=useState(Boolean(selected));
   const [action,setAction]=useState<Action | undefined>(directReviewAction);
   const [note,setNote]=useState("");
+  const [qty,setQty]=useState<string>();
+  const [due,setDue]=useState<string>();
   const [saving,setSaving]=useState(false);
   const [messageApi,holder]=message.useMessage();
   const selectedId=selected?.id;
@@ -275,15 +280,27 @@ function ClearanceApprovalContent({selected,onClose,onUpdated,directReviewAction
   },[selectedId,messageApi]);
   const app=detail?.application;
   const canReview=Boolean(selected?.can_review && app?.status === "pending");
+  const available=nonnegative(detail?.current.available);
+  const qtyText=qty ?? String(app?.requested_qty ?? "");
+  const approvedQty=/^[0-9]+$/.test(qtyText) ? Number(qtyText) : null;
+  const plannedDate=due ?? app?.planned_completion_date;
+  const editPlan=action==="approved" && canReview && available!==0;
+  const error= !editPlan ? "" :
+    available===null ? "未获取到可售库存，请刷新后重试" :
+    !approvedQty || !Number.isInteger(approvedQty) || approvedQty<1 || approvedQty>available
+      ? `请输入 1 至 ${available} 之间的整数` :
+    !plannedDate || plannedDate<chinaToday() ? "请选择今天或之后的计划完成日期" : "";
   const decide=async()=>{
-    if(!app||!action||!canReview||saving)return;
+    if(!app||!action||!canReview||saving||error)return;
     if(action==="rejected" && !note.trim()){void messageApi.warning("驳回原因必填");return;}
     setSaving(true);
     try{
-      await reviewClearanceApplication(app.id,app.version,action,note.trim());
+      const plan=editPlan && approvedQty && plannedDate
+        ? { approved_qty:approvedQty, planned_completion_date:plannedDate } : undefined;
+      const result=await reviewClearanceApplication(app.id,app.version,action,note.trim(),plan);
       // CLEARANCE_APPROVAL_REFRESH_V36: notify clearance center after confirmed server success
       window.dispatchEvent(new Event("szzsbj-clearance-application-updated"));
-      void messageApi.success(action==="approved"?"审批通过，清货期状态已提交":"已驳回，Listing 生命周期保持不变");
+      void messageApi.success(result.status==="stock_closed"?"库存已售罄，申请已自动关闭":action==="approved"?"审批通过，清货期状态已提交":"已驳回，Listing 生命周期保持不变");
       setAction(undefined);
       onClose();
       onUpdated();
@@ -322,10 +339,10 @@ function ClearanceApprovalContent({selected,onClose,onUpdated,directReviewAction
       <footer className="approval-demo__clearance-footer">
         <span>{app?.status !== "pending" ? "该申请已审批或结束，不可重复审批" :
           !selected?.can_review ? "当前账号没有此申请的审批权限" :
-          "审批结果写入本地清货测试库；只有审批通过才改变测试 Listing 生命周期状态。"}</span>
+          "审批通过前可调整清货数量和计划完成日期。"}</span>
         <div>
           <Button disabled={!canReview} onClick={()=>{setAction("rejected");setNote("");}}>驳回</Button>
-          <Button type="primary" disabled={!canReview} onClick={()=>{setAction("approved");setNote("");}}>审批通过</Button>
+          <Button type="primary" disabled={!canReview} onClick={()=>{setQty(undefined);setDue(undefined);setAction("approved");setNote("");}}>审批通过</Button>
         </div>
       </footer>
     </div>}
@@ -338,6 +355,27 @@ function ClearanceApprovalContent({selected,onClose,onUpdated,directReviewAction
           {loading ? "正在核对申请状态与审批权限…" : app?.status !== "pending" ? "该申请已审批或结束，不允许重复审批" : "当前账号无审核权限，或审批列表需要刷新"}
         </div> : null}
         <div className="approval-demo__clearance-action-body">
+          {editPlan && app && <div style={{marginBottom:16}}>
+            <div style={{fontSize:12,color:"#526984",marginBottom:12}}>
+              原申请 {app.requested_qty} 件 · {when(app.planned_completion_date)} · 可售 {quantity(available)}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"2fr 3fr",gap:12}}>
+              <div>
+                <label htmlFor="clearance-review-qty">清货数量（件）</label>
+                <Input inputMode="numeric" id="clearance-review-qty" style={{width:"100%"}} disabled={saving}
+                  value={qtyText} onChange={e=>setQty(e.target.value)}/>
+              </div>
+              <div>
+                <label htmlFor="clearance-review-due">计划完成日期</label>
+                <DatePicker id="clearance-review-due" style={{width:"100%"}} disabled={saving}
+                  value={plannedDate ? dayjs(plannedDate) : null} format="YYYY/MM/DD"
+                  disabledDate={d=>d.isBefore(dayjs(chinaToday()),"day")}
+                  onChange={d=>setDue(d?.format("YYYY-MM-DD") ?? "")}/>
+              </div>
+            </div>
+            {error && <div role="alert" className="approval-demo__clearance-action-error">{error}</div>}
+          </div>}
+          {action==="approved" && canReview && available===0 && <p>当前可售库存为零，确认后将关闭申请。</p>}
           <label htmlFor="clearance-live-action-note">{action==="approved"?"审批意见（选填）":"驳回原因（必填）"}</label>
           <Input.TextArea id="clearance-live-action-note" rows={4} maxLength={4000}
             value={note} onChange={e=>setNote(e.target.value)} style={{resize:"none"}}
@@ -346,7 +384,7 @@ function ClearanceApprovalContent({selected,onClose,onUpdated,directReviewAction
         </div>
         <div className="approval-demo__clearance-action-footer">
           <Button disabled={saving} onClick={()=>{setAction(undefined);if(directReviewAction) onClose();}}>取消</Button>
-          <Button type="primary" loading={saving} disabled={!canReview || saving} onClick={()=>void decide()}>
+          <Button type="primary" loading={saving} disabled={!canReview || saving || Boolean(error)} onClick={()=>void decide()}>
             {action==="approved"?"确认通过":"确认驳回"}
           </Button>
         </div>

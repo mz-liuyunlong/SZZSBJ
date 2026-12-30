@@ -355,7 +355,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
   <BulkApprovalModal permissions={permissions} rows={bulkRows} onCancel={() => setBulkRows([])}
    onUpdated={() => {setSelectedBulkKeys([]);reload();}}/>
   <ApprovalBusinessDetailDrawer
-    selected={selected && (isDemoApproval(selected) || selected.approval_type === "clearance_request" || selected.approval_type === "new_product_purchase") ? selected : undefined}
+    selected={selected && (isDemoApproval(selected) || selected.approval_type === "new_product_purchase") ? selected : undefined}
     onClose={() => setSelected(undefined)}
      // PR337_PURCHASE_DECISION_DETAIL_V3_PARENT: reuse existing mock confirmation modal.
      onAction={(item, action) => {

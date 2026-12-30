@@ -970,3 +970,7 @@ PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_
 ## ADS-GROUP-1230
 
 [SP 广告组商品查询](../api/ads-group-items.md) GET /api/ads/ad-groups/items，读取同步配置及日报归属，不写业务数据。
+
+### 清货单条审批调整（2026-12-30）
+
+[POST /api/clearance/applications/{application_id}/review](../api/clearance-review-plan.md) 沿用清货审批权限和店铺范围。批准数量取 biz_clearance_applications.approved_qty，计划日期优先取 biz_clearance_events 的 running 事件，缺失时沿用申请快照或 submitted 事件。
