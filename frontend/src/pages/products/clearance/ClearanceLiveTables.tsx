@@ -12,7 +12,7 @@ import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagina
 import { ANALYSIS_FIELDS, MANAGEMENT_FIELDS, money, percent } from "./clearanceUiConfig";
 import type { PeriodDays } from "./clearanceModel";
 import type { ClearanceApplication, ClearanceListing } from "./clearanceApi";
-import { systemClearanceReason } from "./clearanceApplicationSource";
+import { applicationOwner, systemClearanceReason } from "./clearanceApplicationSource";
 
 export interface LiveTableState { page: number; pageSize: number; columns: string[] }
 interface BaseProps { state: LiveTableState; onPage(page: number, pageSize: number): void; total: number }
@@ -157,7 +157,7 @@ export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loa
     switch(key){
       case "identity":return <><strong>{row.display_product_name||"—"}</strong><Typography.Text className="clearance-subline" type="secondary">{row.item_id}</Typography.Text></>;
       case "sku":return <><strong>{row.local_sku||"—"}</strong><Typography.Text className="clearance-subline" type="secondary">{row.msku||"—"}</Typography.Text></>;
-      case "store":return <>{row.store_name||row.store_id}<Typography.Text className="clearance-subline" type="secondary">{row.display_owner_name||row.owner_ref||"—"}</Typography.Text></>;
+      case "store":return <>{row.store_name||row.store_id}<Typography.Text className="clearance-subline" type="secondary">{applicationOwner(row)}</Typography.Text></>;
       case "source":return systemClearanceReason(row)?<Tag color="blue">系统自动清货</Tag>:<Tag color="purple">运营主动申请</Tag>;
       case "reason":return systemClearanceReason(row)??row.reason;
       case "method":return row.methods_json.join(" / ");
