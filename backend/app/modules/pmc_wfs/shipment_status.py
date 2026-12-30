@@ -153,6 +153,9 @@ def refresh_due(factory, gateway, account, lease):
         with factory() as session:
             try:
                 op = session.get(WfsCreation, ident)
+                from app.modules.pmc_wfs.shipment_cancel import dispatch_once
+
+                dispatch_once(session, gateway, op, ticket_id, lease)
                 refresh_ticket(session, gateway, op, ticket_id, "wfs-worker")
                 lease.guard(session)
                 session.commit()

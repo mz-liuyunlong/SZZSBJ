@@ -34,6 +34,7 @@ from app.modules.pmc_wfs.creation_task import get_creation_dispatcher
 from app.modules.pmc_wfs.gateway import get_creation_gateway
 from app.modules.pmc_wfs.inbound_preview import PreviewCommand, PreviewResult, estimate
 from app.modules.pmc_wfs.pending import PendingOptions, PendingReader
+from app.modules.pmc_wfs.shipment_cancel import CancelCommand, CancelResult, request_cancel
 from app.modules.pmc_wfs.shipment_status import StatusResult, refresh_ticket
 from app.modules.pmc_wfs.store_defaults_router import VIEW_PERMISSION as STORE_SETTINGS_VIEW
 from app.modules.pmc_wfs.store_defaults_router import store_scope
@@ -375,3 +376,21 @@ def refresh_status(request: Request, ident: UUID, ticket_id: UUID, svc: Creation
     result = refresh_ticket(svc.s, svc.gateway, svc.operation(ident), ticket_id, actor.user_id)
     svc.s.commit()
     return success_response(request, data=result, meta={})
+
+
+@router.post(
+    "/creation-operations/{ident}/tickets/{ticket_id}/cancel",
+    response_model=SuccessEnvelope[CancelResult, dict],
+    responses=ERRORS,
+)
+def cancel_order(
+    request: Request,
+    ident: UUID,
+    ticket_id: UUID,
+    body: CancelCommand,
+    svc: Creation,
+    actor: Annotated[Principal, Depends(require_capability(VIEW_PERMISSION, ACTION + "cancel"))],
+):
+    return success_response(
+        request, data=request_cancel(svc, ident, ticket_id, body, actor.user_id), meta={}
+    )

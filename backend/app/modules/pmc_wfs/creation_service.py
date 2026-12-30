@@ -629,6 +629,8 @@ class CreationService:
             labels = dict((ticket.result or {}).get("labels") or {})
             from app.modules.pmc_wfs.shipment_status import cancelled
 
+            if ticket.result.get("cancel_pending") and shipment_id in labels:
+                conflict("WFS_CANCEL_PENDING")
             if cancelled((ticket.result.get("shipments", {}).get(shipment_id) or {}).get("status")):
                 conflict("WFS_SHIPMENT_CANCELLED")
             entry = labels.get(shipment_id)

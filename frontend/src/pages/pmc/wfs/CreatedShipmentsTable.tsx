@@ -10,6 +10,7 @@ type Props = {
   rows: BoardRow[]; total: number; loading: boolean; error?: string; busy: boolean;
   page: number; size: number; onPage: (page: number, size: number) => void;
   selected: string[]; select: (ids: string[]) => void;
+  cancel?: (row: BoardRow) => void;
   refreshStatus?: (row: BoardRow) => void;
   may: (action: string) => boolean; open: (row: BoardRow) => void;
   file: (rows: BoardRow[], action: "download" | "print") => void;
@@ -58,6 +59,12 @@ export default function CreatedShipmentsTable(p: Props) {
     </> },
     { title: "平台状态", width: 130, render: (_, r) => <Space direction="vertical" size={0}>
       <Tag color={cancelled(r) ? "red" : "default"}>{platformStatus(r) || "待返回"}</Tag>
+      {r.ticket?.cancellation === "requested" && <Tag>取消待处理</Tag>}
+      {r.ticket?.cancellation === "verifying" && <Tag>取消待核验</Tag>}
+      {r.ticket?.cancellation === "blocked" && <Tag>不符合取消条件</Tag>}
+      {r.ticket?.inbound_order_id && !!r.ticket.shipments?.length && !r.ticket.cancellation && !cancelled(r)
+        && r.source !== "lingxing" && p.may("cancel") && p.cancel &&
+        <Button size="small" danger type="link" disabled={p.busy} onClick={() => p.cancel?.(r)}>取消整单</Button>}
       {r.ticket && r.source !== "lingxing" && p.may("reconcile") && p.refreshStatus &&
         <Button size="small" type="link" disabled={p.busy} onClick={() => p.refreshStatus?.(r)}>刷新状态</Button>}
     </Space> },

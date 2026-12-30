@@ -12,6 +12,7 @@ from uuid import uuid4
 from app.core.api import ApiError
 from app.integrations.walmart.client import WriteLeaseLost
 
+CANCEL = "wfs_inbound_shipment_cancel"
 CREATE = "wfs_inbound_shipment_create"
 LABEL = "wfs_shipment_label"
 READ_BACK = "inbound_shipments"
@@ -247,7 +248,7 @@ class WalmartCreationGateway:
         return Actor.system(ACTOR_UID, operations={key}, store_codes={store})
 
     def check(self, snapshot, action):
-        key = {"create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
+        key = {"cancel": CANCEL, "create": CREATE, "labels": LABEL, "reconcile": READ_BACK}[action]
         try:
             store = self.store_code(snapshot)
             if self.factory and key != READ_BACK:
@@ -277,6 +278,7 @@ class WalmartCreationGateway:
             raise ApiError(code=error.code, status_code=409) from None
         except Exception:
             code = {
+                CANCEL: "WFS_CANCEL_UNAVAILABLE",
                 CREATE: "WFS_GATEWAY_UNAVAILABLE",
                 READ_BACK: "WFS_READBACK_UNAVAILABLE",
                 LABEL: "WFS_LABEL_UNAVAILABLE",
@@ -365,6 +367,15 @@ class WalmartCreationGateway:
 
     def unused(self, order):
         return self._walmart.ledger.status("create:" + order) is None
+
+    def cancel_order(self, order_id, snapshot):
+        return self._call(
+            snapshot,
+            "cancel",
+            CANCEL,
+            params={"inboundOrderId": order_id},
+            idempotency_key="cancel:" + order_id,
+        )
 
     def create(self, order_id, snapshot, allocation):
         if not self.unused(order_id):

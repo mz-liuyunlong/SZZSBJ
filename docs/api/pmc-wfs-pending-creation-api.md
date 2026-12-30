@@ -113,3 +113,6 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 
 ### 整票回查
 POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/refresh`，需要页面查看和 reconcile 权限，按账号、店铺限制。返回 ticket_id、statuses、released_boxes、cancelled。409 表示关联或回查不完整，502/503 表示平台不可用。仅 Walmart 全部子货件已取消时原子释放本票占箱并记录 shipment_status。已取消再次刷新释放 0 箱。回退代码不会恢复占箱。
+
+### 取消整张入仓单
+POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/cancel`。需查看和 action:pmc:wfs-pending-packing:cancel，沿用账号店铺范围。提交 inbound_order_id、完整 shipment_ids、reason、confirmed=true，返回 ticket_id 和 state。requested 待任务回查审批条件，verifying 已进入发送阶段，cancelled 已取消。列表 cancellation=blocked 表示状态不允许。403 权限不足，409 单号、占箱或范围已变化，422 参数无效，503 任务或网关不可用。

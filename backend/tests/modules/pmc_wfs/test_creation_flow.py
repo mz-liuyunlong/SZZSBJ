@@ -1451,3 +1451,51 @@ def test_refresh_requires_whole_ticket_before_returning_boxes(factory):
         svc = _service(s, account, gateway, [])
         assert refresh_ticket(s, gateway, svc.operation(op.id), ticket.id, "7").released_boxes == 0
         assert any(r.pending for r in CreationRows(svc.reader).list(RowQuery()).items)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_cancel_order_once_then_readback_only(factory, allowed):
+    from unittest.mock import Mock
+
+    from app.modules.pmc_wfs.shipment_cancel import CancelCommand, request_cancel
+    from app.modules.pmc_wfs.shipment_status import refresh_due
+
+    gateway = FakeWalmart(create=[shipped() + shipped("SHIP002")], reconcile=[None])
+    gateway.cancel_order = Mock(side_effect=TimeoutError())
+    account, order, _, op, _ = _confirm(factory, gateway)
+    run_operation(factory, gateway, op.id, "execute")
+    (ticket,) = _tickets(factory, op.id)
+    body = CancelCommand(
+        inbound_order_id=ticket.inbound_order_id,
+        shipment_ids=["SHIP001"],
+        reason="数量需修改",
+        confirmed=True,
+    )
+    with factory() as s:
+        svc = _service(s, account, gateway, [])
+        with pytest.raises(ApiError):
+            request_cancel(svc, op.id, ticket.id, body, "7")
+        s.rollback()
+        body.shipment_ids.append("SHIP002")
+        for _ in range(2):
+            assert request_cancel(svc, op.id, ticket.id, body, "7").state == "requested"
+    active = [
+        {**shipped()[0], "status": "AWAITING_DELIVERY"},
+        {
+            **shipped("SHIP002")[0],
+            "status": "AWAITING_DELIVERY" if allowed else "RECEIVING_IN_PROGRESS",
+        },
+    ]
+    partial = [{**active[0], "status": "CANCELLED"}, active[1]]
+    gateway.reconcile_answers.extend([active, partial])
+    refresh_due(factory, gateway, account, Mock())
+    assert _holds(factory, order.id) == 2
+    assert gateway.cancel_order.call_count == int(allowed)
+    if allowed:
+        gateway.reconcile_answers.append([{**r, "status": "CANCELLED"} for r in active])
+        refresh_due(factory, gateway, account, Mock())
+        gateway.cancel_order.assert_called_once()
+        assert _holds(factory, order.id) == 0
+        with factory() as s:
+            with pytest.raises(ApiError):
+                _service(s, account, gateway, []).label(op.id, "SHIP001")
