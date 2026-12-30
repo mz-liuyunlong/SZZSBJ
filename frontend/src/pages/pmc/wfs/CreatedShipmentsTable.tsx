@@ -3,7 +3,7 @@ import { Button, Pagination, Space, Tag, Tooltip } from "antd";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import EmptyState from "@/shared/states/EmptyState";
-import { cancelled, ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
+import { cancelled, cancelling, ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
 import type { BoardRow } from "./pendingCreationApi";
 
 type Props = {
@@ -91,7 +91,7 @@ export default function CreatedShipmentsTable(p: Props) {
     </> },
     { title: "操作", fixed: "right", width: 193, render: (_, r) => <Space size={0} wrap>
       <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>详情</Button>
-      {r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
+      {!cancelled(r) && !cancelling(r) && r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
         <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>补取箱唛</Button>}
       {ready(r) && p.may("download") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "download")}>下载箱唛</Button>}
       {ready(r) && p.may("print") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "print")}>打印</Button>}
