@@ -117,7 +117,8 @@ def test_task_center_ad_schedules_create_independent_due_runs():
     engine.dispose()
 
 
-def test_separate_reports_merge_once_on_postgres(monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_separate_reports_merge_once_on_postgres(monkeypatch, mixed):
     engine = _isolated_engine()
     with (
         engine.connect() as conn,
@@ -134,11 +135,37 @@ def test_separate_reports_merge_once_on_postgres(monkeypatch):
             "app.modules.integration_sync.execution.integration_sync_execution_queue_enabled",
             lambda: False,
         )
-        monkeypatch.setattr(DataPagesRealSyncRunner, "_refresh_daily_sales_mart", lambda self: 0)
-        monkeypatch.setattr(DataPagesRealSyncRunner, "_refresh_order_profit_mart", lambda self: 0)
         monkeypatch.setattr(
-            "app.modules.new_products.sku_ad_foundation_runtime.after_ad_fact_commit", MagicMock()
+            "app.modules.integration_sync.ad_campaign_tasks.notify_day", MagicMock()
         )
+        if mixed:
+            session.execute(
+                text("""INSERT INTO dim_lingxing_stores
+              (id,source_account_ref,store_id,platform_code_raw,store_name,
+               synced_at,created_at,updated_at)
+              values(gen_random_uuid(),:acct,'s1','10008','Good shop',now(),now(),now()),
+                    (gen_random_uuid(),:acct,'s2','10008','Second shop',now(),now(),now())"""),
+                dict(acct=account),
+            )
+            session.execute(
+                text("""INSERT INTO dim_walmart_listings
+              (id,source_account_ref,store_id,item_id,msku,synced_at,created_at,updated_at)
+              values(gen_random_uuid(),:acct,'s1','123','m1',now(),now(),now()),
+                    (gen_random_uuid(),:acct,'s2','456','m2',now(),now(),now())"""),
+                dict(acct=account),
+            )
+            session.commit()
+        else:
+            monkeypatch.setattr(
+                DataPagesRealSyncRunner, "_refresh_daily_sales_mart", lambda self: 0
+            )
+            monkeypatch.setattr(
+                DataPagesRealSyncRunner, "_refresh_order_profit_mart", lambda self: 0
+            )
+            monkeypatch.setattr(
+                "app.modules.new_products.sku_ad_foundation_runtime.after_ad_fact_commit",
+                MagicMock(),
+            )
         assert (
             session.scalar(
                 text(
@@ -193,11 +220,27 @@ def test_separate_reports_merge_once_on_postgres(monkeypatch):
             def post(parser, body, **kw):
                 if parser == "walmart_advertiser_list":
                     rows = [{"advertiserId": "123", "storeId": "1234"}]
+                    if mixed:
+                        rows = [
+                            {"advertiserId": "123", "mpSellerName": "Good shop"},
+                            {"advertiserId": "456", "mpSellerName": "no-match"},
+                        ]
                 else:
                     assert body["startDate"] == body["endDate"] == "2026-12-19"
                     assert parser == REPORTS[kind].parser
                     assert body["campaignType"] == list(REPORTS[kind].filters)
                     rows = [] if spend is None else [item(kind, spend)]
+                    if mixed and spend is not None:
+                        aid = str(body["advertiserIds"][0])
+                        rows = [
+                            item(kind, spend[aid])
+                            | dict(
+                                advertiserId=aid,
+                                itemId=aid,
+                                adGroupId="12",
+                                mpSellerName="Good shop" if aid == "123" else "no-match",
+                            )
+                        ]
                     if collision:
                         rows[0].update(campaignId="SP", adItemId="SP")
                 return ProviderResponse(
@@ -235,6 +278,47 @@ def test_separate_reports_merge_once_on_postgres(monkeypatch):
                 ),
                 {"a": account},
             ).all()
+
+        if mixed:
+            pull("SV", None)
+            pull("SB", None)
+            for good, pending in [(3, 0), (5, 20), (7, 21), (7, 21)]:
+                run = pull("SP", {"123": str(good), "456": str(pending)})
+                assert run.records_written == 2
+                assert session.execute(
+                    text("""
+                  SELECT advertiser_id,store_id,msku,ad_spend_amount
+                  FROM fact_walmart_ad_item_sp_daily WHERE source_account_ref=:a ORDER BY 1
+                """),
+                    dict(a=account),
+                ).all() == [("123", "s1", "m1", good), ("456", None, None, pending)]
+                for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+                    assert (
+                        session.scalar(
+                            text(
+                                "SELECT sum(ad_spend_amount) FROM "
+                                + table
+                                + " WHERE source_account_ref=:a"
+                            ),
+                            dict(a=account),
+                        )
+                        == good
+                    )
+                events = dict(
+                    session.execute(
+                        text("""
+                  SELECT message_code,safe_details FROM gov_integration_sync_run_events
+                  WHERE run_id=:id ORDER BY sequence_no
+                """),
+                        dict(id=run.id),
+                    ).all()
+                )
+                assert events["LISTING_DAILY_COVERAGE_V1"]["phase"] == "incomplete"
+                if pending:
+                    assert Decimal(events["ADS_DAILY_ALLOCATION_PENDING"]["pending_usd"]) == pending
+            session.close()
+            outer.rollback()
+            return
 
         assert pull("SV", "2.75").records_written == 1
         assert pull("SP", "3.25").records_written == 1

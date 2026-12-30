@@ -51,10 +51,15 @@ def report(kind="sp", advertiser="A", **changes):
     return SimpleNamespace(**(record | changes))
 
 
-def read_reports(*records):
+def read_reports(*records, paid=()):
     session = Mock()
-    session.execute.return_value = records
+    ownership = Mock()
+    ownership.all.return_value = list(paid)
+    session.execute.side_effect = [ownership, records]
     result = sources.read_ads(session, store_id=STORE, start=DAY, end=P1.end)
+    ownership_sql, scope = session.execute.call_args_list[0].args
+    assert "biz_walmart_ad_account_store_mapping" in str(ownership_sql)
+    assert scope == {"account": "primary", "start": DAY, "end": P1.end, "aid": None}
     sql, params = session.execute.call_args.args
     assert params == {"account": "primary", "store": STORE, "start": DAY, "end": P1.end}
     statement = str(sql.compile(dialect=postgresql.dialect()))
@@ -140,6 +145,22 @@ def test_two_advertisers_multiple_stores_only_scoped_items_are_charged_once():
     assert rows["2", None]["ad_sv_usd"] == D("1.30")
     assert out.reconcile[0].values["ad_vs_bill_usd"] == D(5)
     assert "ad_sp" in rows["2", None]["data_gaps"]
+
+
+def test_paid_conflict_keeps_other_advertiser_and_marks_incomplete():
+    result = read_reports(
+        report("sp", "A"),
+        report("sp", "B"),
+        paid=[
+            (DAY, "A", "sp", [STORE], "confirmed", "other", "other", []),
+            (DAY, "B", "sp", [STORE], "confirmed", STORE, STORE, []),
+        ],
+    )
+    assert result.spend == [(DAY, "1", "sp", D("2.50"))]
+    assert not result.covered and result.issues[DAY] == 1
+    out = one_day(result)
+    assert out.reconcile[0].values["ad_vs_bill_usd"] == D("2.50")
+    assert "ad_sp" in by_item(out)["2", None]["data_gaps"]
 
 
 def test_missing_advertiser_batch_never_confirms_day_from_one_item():

@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "20261230_0163_listing_match"
-down_revision = "20261230_0162_wfs_cancel"
+revision = "20261230_0164_listing_match"
+down_revision = "20261230_0163_ads_progress"
 branch_labels = depends_on = None
 
 

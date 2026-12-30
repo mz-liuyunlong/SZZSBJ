@@ -476,7 +476,7 @@ def test_ad_execution_does_not_run_sales_or_refund_fetches(monkeypatch: pytest.M
     session = MagicMock(spec=Session)
     service = SyncRunExecutionService(session)
     runner = MagicMock(max_advertisers=20)
-    runner.summary = SimpleNamespace()
+    runner.summary = SimpleNamespace(ad_unresolved_positive_spend=0, ad_unresolved_rows=0)
     runner._fetch_page_all.return_value = [{"advertiserId": "advertiser-1"}]
     runner._fetch_ads_all.return_value = [{"ad_item_id": "ad-1"}]
     runner._write_advertisers.return_value = 1

@@ -63,11 +63,30 @@ def completed_receipt(interface: str, runner, *, sample_conflicted: bool = False
             and type(cap) is int
             and len(advertisers) <= cap
             and getattr(runner, "campaign_type", None) in {"SP", "SB", "SV"}
-            and _zero_count(summary, "ad_unresolved_rows")
             and isinstance(spend, (int, Decimal))
             and not isinstance(spend, bool)
-            and spend == 0
+            and (type(spend) is int or spend.is_finite())
+            and spend >= 0
         )
+        # Only a fully localized shortfall can certify other stores. Preserve
+        # the legacy all-or-nothing receipt for unknown or malformed scopes.
+        pending = getattr(summary, "ad_pending_sku_rows", 0)
+        if (
+            valid
+            and type(pending) is int
+            and pending > 0
+            and type(getattr(summary, "ad_unresolved_rows", None)) is int
+            and pending == getattr(summary, "ad_unresolved_rows", None)
+        ):
+            complete = _scope(getattr(summary, "ad_complete_stores", ()))
+            if complete:
+                return dict(
+                    business_date=runner.business_date.isoformat(),
+                    phase="partial",
+                    store_ids=complete,
+                    advertiser_ids=advertisers,
+                )
+        valid = valid and _zero_count(summary, "ad_unresolved_rows") and spend == 0
     elif interface == REFUNDS:
         valid = (
             bool(stores)
@@ -109,6 +128,10 @@ def coverage_days(rows, *, store: str, start: date, cutoff: date):
 
     def covered(interface, day):
         proof = latest.get((interface, day), {})
+        if interface == ADS and proof.get("phase") == "partial":
+            return bool(_scope(proof.get("advertiser_ids"))) and store in _scope(
+                proof.get("store_ids")
+            )
         if proof.get("phase") != "committed":
             return False
         if interface == ADS:

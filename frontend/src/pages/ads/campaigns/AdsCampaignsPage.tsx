@@ -1,3 +1,4 @@
+import AdGroupItems from "./tabs/AdGroupItems";
 import { Tabs } from "antd";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
@@ -29,7 +30,23 @@ function AdsCampaignsPage({ page }: AdsCampaignsPageProps) {
             {
               key: "delivery",
               label: "投放管理",
-              children: <DeliveryManagementTab />,
+              children: (
+                <Tabs
+                  destroyOnHidden
+                  items={[
+                    {
+                      key: "campaigns",
+                      label: "广告活动（演示）",
+                      children: <DeliveryManagementTab />,
+                    },
+                    {
+                      key: "groups",
+                      label: "广告组",
+                      children: <AdGroupItems />,
+                    },
+                  ]}
+                />
+              ),
             },
             {
               key: "reports",

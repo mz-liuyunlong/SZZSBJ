@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.integrations.lingxing.security import canonical_json, redact_json
+from app.modules.integration_sync.ad_store import directory, item_owners, resolve
 
 from . import sku_ad_foundation_models as m
 from . import sku_ad_foundation_projection as p
@@ -50,6 +51,18 @@ def _upsert(session, table, values, *, newer=None):
         if newer is None
         else {"where": sa.or_(table.c[newer].is_(None), stmt.excluded[newer] >= table.c[newer])}
     )
+    if table is m.WalmartAdAccountStoreMapping_table:
+        # Never demote or transfer a confirmed account, including a concurrent manual decision.
+        kw["where"] = sa.and_(
+            kw["where"],
+            table.c.mapping_status.in_(["ambiguous", "unmapped"]),
+            sa.or_(table.c.store_id.is_(None), table.c.store_id == stmt.excluded.store_id),
+            sa.or_(
+                stmt.excluded.source_seller_name.is_not(None),
+                table.c.source_seller_name.is_(None),
+                stmt.excluded.store_id.is_not(None),
+            ),
+        )
     session.execute(stmt.on_conflict_do_update(index_elements=keys, set_=changes, **kw))
 
 
@@ -124,28 +137,7 @@ def _ad_lineage(pages):
 
 
 def confirmed_store(*, store_names, item_stores, facts, explicit_store=None):
-    """Require independent evidence; never infer from substring or Item ID alone."""
-    candidates = set()
-    conflict = False
-    for seller, item, fact_store in facts:
-        if not seller:
-            continue
-        matches = store_names.get(_normal(seller), set())
-        if len(matches) != 1:
-            conflict = True
-            continue
-        sid = next(iter(matches))
-        if sid not in item_stores.get(item, set()) or fact_store != sid:
-            conflict = True
-            continue
-        candidates.add(sid)
-    if explicit_store:
-        candidates.add(explicit_store)
-    if conflict or len(candidates) > 1:
-        return None, "ambiguous"
-    if not candidates:
-        return None, "unmapped"
-    return next(iter(candidates)), "confirmed"
+    return resolve(store_names, (seller for seller, _, _ in facts), [explicit_store])
 
 
 def observed_enabled(row, account_status, seen, now):
@@ -275,19 +267,7 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
         )
     if not current_report_day(day, now):
         return {"daily": len(observations), "status": "historical_day_not_published"}
-    store_names = defaultdict(set)
-    store_ids = set()
-    for sid, name in session.execute(
-        sa.text(
-            "select store_id,store_name from dim_lingxing_stores\n"
-            "        where source_account_ref=:account and (platform_code_raw='10008' "
-            "or lower(platform_code)='walmart' or platform_code='10008') "
-        ),
-        {"account": account},
-    ):
-        store_ids.add(sid)
-        if name:
-            store_names[_normal(name)].add(sid)
+    store_names, store_ids = directory(session, account)
     item_stores = defaultdict(set)
     for sid, iid in session.execute(
         sa.text("""select store_id,item_id from dim_walmart_listings
@@ -303,27 +283,29 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
                 if aid and (aid not in ad_pages or seen > ad_pages[aid][1]):
                     ad_pages[aid] = (blob, seen, row)
     grouped = defaultdict(list)
-    for obs in observations:
-        grouped[obs[0][0]].append(obs)
+    # Seller evidence applies to the account even if an item lacks a listing or
+    # the optional identifiers required by the SKU extension.
+    for parser, _, _, raw_rows in pages:
+        if parser in _ITEM_REPORTS:
+            for item in raw_rows:
+                grouped[p.source_text(item.get("advertiserId"), 128)].append(item)
+    source_rows = [
+        r
+        for parser, _, _, rows in pages
+        if parser in _ITEM_REPORTS or parser == "walmart_advertiser_list"
+        for r in rows
+    ]
+    owners = item_owners(session, account, source_rows, store_names, store_ids)
     resolved = {}
     for aid, (blob, seen, raw) in ad_pages.items():
         if aid not in advertisers:
             continue
-        explicit = p.source_text(raw.get("storeId") or raw.get("store_id"), 128)
-        if explicit not in store_ids:
-            explicit = None
-        evidence = [
-            (x[1].get("mpSellerName"), x[5]["item_id"], x[7]["store_id"]) for x in grouped[aid]
-        ]
-        sid, state = confirmed_store(
-            store_names=store_names,
-            item_stores=item_stores,
-            facts=evidence,
-            explicit_store=explicit,
+        sellers = sorted(
+            {str(x["mpSellerName"]) for x in [raw, *grouped[aid]] if x.get("mpSellerName")}
         )
+        sid, state = owners[aid]
         raw_status = p.source_text(raw.get("status"), 128)
-        resolved[aid] = (sid, state, raw_status, seen)
-        sellers = sorted({str(x[0]) for x in evidence if x[0]})
+
         _upsert(
             session,
             mapping,
@@ -340,7 +322,7 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
                 confirmed_by="system" if sid else None,
                 confirmed_at=now if sid else None,
                 evidence_json={
-                    "method": "exact_seller_name_and_listing_fact_or_explicit_store",
+                    "method": "walmart_unique_seller_or_explicit_store",
                     "sellers": sellers,
                     "business_date_la": day.isoformat(),
                     "advertiser_payload": p.safe_payload(raw),
@@ -348,6 +330,15 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
             ),
             newer="source_observed_at",
         )
+        actual = session.execute(
+            sa.select(mapping.c.store_id, mapping.c.mapping_status).where(
+                mapping.c.source_account_ref == account, mapping.c.advertiser_id == aid
+            )
+        ).one()
+        if actual == (sid, "confirmed"):
+            resolved[aid] = (sid, state, raw_status, seen)
+        elif actual.mapping_status == "confirmed" and state != "unmapped":
+            logger.warning("ad_store_evidence_conflict advertiser=%s", aid)
     # Never publish false based on absence. Older report days must not override newer evidence.
     day_text = day.isoformat()
     previous_day = statuses.c.evidence_json["business_date_la"].astext

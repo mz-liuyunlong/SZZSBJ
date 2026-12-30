@@ -488,6 +488,12 @@ def test_refresh_rechecks_identity_and_preserves_history(monkeypatch):
     svc.refresh_for_retry(N(db=None), j)
     assert j.history[-1]["previous_snapshot"] == before and j.snapshot == updated
     assert j.phase == "convert" and j.price == Decimal("41.38")
+    for key in ["source_msku", "gtin"]:
+        monkeypatch.setattr(
+            svc, "snapshot", lambda *_, field=key: dict(updated, **{field: "other"})
+        )
+        with pytest.raises(ApiError):
+            svc.refresh_for_retry(N(db=None), j)
     g = Gateway(j, monkeypatch)
     g.exists = True
     step(g, j, Remote(g, j))
@@ -496,9 +502,3 @@ def test_refresh_rechecks_identity_and_preserves_history(monkeypatch):
     item = body["SupplierItem"][0]
     assert next(iter(item["Visible"].values()))["brand"] == "Fixed"
     assert item["TradeItem"]["each"]["eachDepth"] == 22.0
-    for key in ["source_msku", "gtin"]:
-        monkeypatch.setattr(
-            svc, "snapshot", lambda *_, field=key: dict(updated, **{field: "other"})
-        )
-        with pytest.raises(ApiError):
-            svc.refresh_for_retry(N(db=None), j)
