@@ -158,6 +158,71 @@ def batch_terminal(result: BatchOutcome) -> tuple[str, str | None, str | None]:
     return "succeeded", None, None
 
 
+LOCK_WAIT_LIMIT = timedelta(minutes=10)
+
+
+def _previous_batch(session: Session, account: str) -> dict:
+    """Use only the preceding terminal run under the existing interface lease."""
+    from app.modules.integration_sync.models import IntegrationSyncRun as Run
+    from app.modules.integration_sync.models import IntegrationSyncRunEvent as Event
+
+    previous = (
+        select(Run.id)
+        .where(
+            Run.provider == PROVIDER,
+            Run.interface_key == INTERFACE_KEY,
+            Run.source_account_ref == account,
+            Run.finished_at.is_not(None),
+        )
+        .order_by(Run.finished_at.desc(), Run.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return (
+        session.scalar(
+            select(Event.safe_details)
+            .where(Event.run_id == previous, Event.event_type == "state_transition")
+            .order_by(Event.sequence_no.desc())
+            .limit(1)
+        )
+        or {}
+    )
+
+
+def _batch_report(result: BatchOutcome, now: datetime, previous: dict):
+    details = asdict(result)
+    status, code, message = batch_terminal(result)
+    if (
+        result.lock_wait
+        and not result.attempted
+        and not result.succeeded
+        and result.queued
+        and not result.running
+        and code == "BASE_LINKAGE_QUEUE_PENDING"
+    ):
+        if result.queued < previous.get("queued", 0):
+            previous = {}
+        since = (
+            datetime.fromisoformat(previous["wait_since"]) if previous.get("wait_since") else now
+        )
+        alerted = previous.get("wait_alerted", False)
+        overdue = now - since >= LOCK_WAIT_LIMIT
+        details.update(wait_since=since.isoformat(), wait_alerted=alerted or overdue)
+        if overdue and not alerted:
+            code = "BASE_LINKAGE_LOCK_STALLED"
+            return "failed", code, "基础资料联动等锁已达 10 分钟，队列无进展", code, details
+        # Only the scheduling pass completed. Work stays queued with its retry budget intact.
+        event = "BASE_LINKAGE_LOCK_STILL_WAITING" if alerted else "BASE_LINKAGE_LOCK_WAIT"
+        return "succeeded", None, None, event, details
+
+    event = code or (
+        "BASE_LINKAGE_BATCH_PROGRESS" if result.queued else "BASE_LINKAGE_QUEUE_DRAINED"
+    )
+    if not code and previous.get("wait_alerted"):
+        event = "BASE_LINKAGE_LOCK_RESUMED" if result.queued else "BASE_LINKAGE_LOCK_DRAINED"
+    return status, code, message, event, details
+
+
 def execute_linkage(service, run) -> None:
     """The existing integration worker owns the run; queue owns business retries."""
     process = ready_processor()
@@ -208,14 +273,10 @@ def execute_linkage(service, run) -> None:
 
     result = drain_batch(session, account=account, process=process, fence=fence, progress=progress)
     fence()
-    run.status, run.error_code, run.error_message = batch_terminal(result)
+    previous = _previous_batch(session, account)
     run.finished_at = q._now(session)
-    service._event(
-        run_id,
-        "running",
-        run.status,
-        run.error_code
-        or ("BASE_LINKAGE_BATCH_PROGRESS" if result.queued else "BASE_LINKAGE_QUEUE_DRAINED"),
-        safe_details=asdict(result),
+    run.status, run.error_code, run.error_message, event, details = _batch_report(
+        result, run.finished_at, previous
     )
+    service._event(run_id, "running", run.status, event, safe_details=details)
     session.commit()
