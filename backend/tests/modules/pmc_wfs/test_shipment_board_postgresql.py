@@ -282,7 +282,7 @@ def test_range_cancelled_and_test_orders(session: Session) -> None:
                 "show_test": True,
                 "show_cancelled": True,
                 "route_status": status,
-                "warehouse_kind": "unknown",
+                "warehouse_kind": shown["items"][0]["destination_info"]["kind"],
                 "page_size": 1,
             },
         ).json()["data"]
@@ -579,3 +579,48 @@ def test_migration_downgrade_refused_when_granted_and_clean_otherwise() -> None:
         if engine_ is not None:
             engine_.dispose()
         drop_database(url, database)
+
+
+def test_management_tracks_only_authorized_matching_shipments(session, monkeypatch):
+    from app.modules.pmc_wfs import pending_router
+    from app.modules.pmc_wfs.board import CreationRows, RowQuery
+    from app.modules.pmc_wfs.pending import PendingReader
+
+    seed(
+        session,
+        [cargo("MATCHGDM", status="AWAITING_DELIVERY"), cargo("CANCELGDM", status="CANCELLED")],
+    )
+    query = RowQuery(created_only=True, page_size=1)
+    reader = PendingReader(session, frozenset({ACCOUNT}), frozenset({MAPPED_STORE}))
+    rows = CreationRows(reader)
+    initial = rows.list(query, can_track=True)
+    assert initial.total == 2 and initial.items[0].tracking is None
+    pub = build(session)
+    mapped = shipments_of(session, pub)
+    mapped["MATCHGDM"].inbound_order_id = "TEST-INBOUND"
+    session.flush()
+    assert rows.list(query).items[0].tracking is None
+    result = rows.list(query, can_track=True)
+    assert result.total == 2 and sum(d.total for d in result.distribution) == 2
+    assert sum(d.active for d in result.distribution) == 1
+    search = RowQuery(created_only=True, keyword="TEST-INBOUND", status_group="awaiting")
+    (hit,) = rows.list(search, can_track=True).items
+    assert hit.shipment_id == "MATCHGDM"
+    assert hit.tracking.arrival_date == mapped["MATCHGDM"].arrival_date
+    assert not rows.list(search).items
+    mapped["MATCHGDM"].source_account_ref = "different"
+    session.flush()
+    assert not rows.list(search, can_track=True).items
+    mapped["MATCHGDM"].source_account_ref = ACCOUNT
+    session.commit()
+    actor = {"value": Principal("7", frozenset({pending_router.VIEW_PERMISSION}))}
+    monkeypatch.setattr(pending_router, "store_scope", lambda *_: frozenset({MAPPED_STORE}))
+    with client_for(session, actor) as client:
+        path = PREFIX + "/pending-packing/rows?created_only=true"
+        assert all(not i["tracking"] for i in client.get(path).json()["data"]["items"])
+        actor["value"] = Principal(
+            "7", frozenset({pending_router.VIEW_PERMISSION, board_router.VIEW})
+        )
+        assert all(i["tracking"] for i in client.get(path).json()["data"]["items"])
+        actor["value"] = Principal("7", frozenset({board_router.VIEW}))
+        assert client.get(path).status_code == 403

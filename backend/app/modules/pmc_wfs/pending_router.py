@@ -187,7 +187,10 @@ def list_rows(
     gateway: Gateway,
 ):
     """一行 = 一个打包单 × 一个货件；待创建的打包单在前，按打包完成 / 确认时间倒序。"""
-    return _response(request, CreationRows(svc).list(query), viewer, gateway)
+    from app.modules.pmc_wfs.board_router import VIEW
+
+    rows = CreationRows(svc).list(query, can_track=has_permission(viewer, VIEW))
+    return _response(request, rows, viewer, gateway)
 
 
 @router.get("/options", response_model=SuccessEnvelope[PendingOptions, dict], responses=ERRORS)

@@ -1,3 +1,4 @@
+import { arrivalSourceText, typeText } from "./shipmentBoardApi";
 import { DestinationTags } from "./DestinationTags";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Pagination, Space, Tag, Tooltip } from "antd";
@@ -11,6 +12,7 @@ type Props = {
   rows: BoardRow[]; total: number; loading: boolean; error?: string; busy: boolean;
   page: number; size: number; onPage: (page: number, size: number) => void;
   selected: string[]; select: (ids: string[]) => void;
+  onTrack?: (record: { store: string; shipment: string }) => void;
   cancel?: (row: BoardRow) => void;
   refreshStatus?: (row: BoardRow) => void;
   may: (action: string) => boolean; open: (row: BoardRow) => void;
@@ -41,9 +43,23 @@ const sub = (text: string) => <span className="wfs-create__sub">{text}</span>;
 
 export default function CreatedShipmentsTable(p: Props) {
   const canSelect = p.may("download") || p.may("print");
+  const trackingColumns: ProColumns<Row>[] = p.onTrack ? [
+    { title: "到仓日 / 预计可售", width: 165, render: (_, r) => {
+      const t = r.tracking;
+      if (cancelled(r)) return "已取消";
+      if (!t) return "进度待同步";
+      return <><Tooltip title={arrivalSourceText[t.arrival_source] ?? t.arrival_source}>{t.arrival_date ?? "—"}</Tooltip>
+        {t.in_transit && <Tag color="blue">在途</Tag>}{sub(t.listing_unknown ? "上架未知" : t.earliest_saleable_date ?? "—")}</>;
+    } },
+    { title: "实发 / 已收 / 上架", width: 158, render: (_, r) => {
+      const t = r.tracking;
+      return t ? <>{t.shipped_qty_missing ? "—" : t.shipped_qty} / {t.received_qty_missing ? "—" : t.received_qty} / {t.listing_unknown ? "—" : t.listed_qty}
+        {sub(typeText[t.shipment_type] + (t.damaged_qty ? " · 破损 " + t.damaged_qty : ""))}</> : "—";
+    } },
+  ] : [];
   const columns: ProColumns<Row>[] = [
     { title: "来源 / 系统打包单", width: 172, onCell: merge, render: (_, r) => <>
-      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag></> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
+      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag>{r.pk && sub(r.pk)}</> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
       {r.uniform && sub(typeName(r))}
       {(r.group_count ?? 1) > 1 && <Tag color="blue" bordered={false}>{r.summary}</Tag>}
       {r.span > 1 && sub(r.groupTotal)}
@@ -56,6 +72,7 @@ export default function CreatedShipmentsTable(p: Props) {
       </> : <>{r.sku}{sub(r.product_name ?? "—")}</>}</> },
     { title: "Walmart 货件号", width: 162, render: (_, r) => <>
       <Button type="link" size="small" onClick={() => p.open(r)}>{r.shipment_id ?? "待返回"}</Button>
+      {r.tracking?.inbound_order_id && sub(r.tracking.inbound_order_id)}
       {!r.uniform && sub(typeName(r))}{sub(time(r.sort_at))}
     </> },
     { title: "平台状态", width: 130, render: (_, r) => <Space direction="vertical" size={0}>
@@ -70,6 +87,7 @@ export default function CreatedShipmentsTable(p: Props) {
         <Button size="small" type="link" disabled={p.busy} onClick={() => p.refreshStatus?.(r)}>刷新状态</Button>}
     </Space> },
     { title: "目的仓 FC", width: 232, render: (_, r) => <>{r.fc ?? "—"}<div><DestinationTags info={r.destination_info} /></div></> },
+    ...trackingColumns,
     { title: "箱数 / 件数", width: 133, render: (_, r) => <>
       <strong>{r.shipment_boxes ?? "—"}</strong> 箱 / {r.shipment_units ?? "—"} 件
       {r.source === "lingxing" ? sub("申报件数") : (r.shipment_boxes == null || r.shipment_units == null) && sub("待核实")}
@@ -92,6 +110,8 @@ export default function CreatedShipmentsTable(p: Props) {
     </> },
     { title: "操作", fixed: "right", width: 193, render: (_, r) => <Space size={0} wrap>
       <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>详情</Button>
+      {p.onTrack && r.tracking && r.store_id && r.shipment_id && <Button type="link" size="small"
+        onClick={() => p.onTrack?.({ store: r.store_id!, shipment: r.shipment_id! })}>入仓明细</Button>}
       {!cancelled(r) && !cancelling(r) && r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
         <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>补取箱唛</Button>}
       {ready(r) && p.may("download") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "download")}>下载箱唛</Button>}
@@ -100,7 +120,7 @@ export default function CreatedShipmentsTable(p: Props) {
   ];
   return <ReportTableShell label="已创建货件表格" className="wfs-create__table-shell">
     <ProTable<Row> rowKey="key" columns={columns} search={false} options={false} toolBarRender={false}
-      tableAlertRender={false} pagination={false} size="small" bordered scroll={{ x: 1750, y: "100%" }}
+      tableAlertRender={false} pagination={false} size="small" bordered scroll={{ x: p.onTrack ? 2150 : 1750, y: "100%" }}
       loading={p.loading} dataSource={groupRows(p.rows)}
       rowSelection={canSelect ? { selectedRowKeys: p.selected, onChange: keys => p.select(keys.map(String)),
         getCheckboxProps: r => ({ disabled: p.busy || !ready(r), "aria-label": "选择货件" + r.shipment_id }) } : false}

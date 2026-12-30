@@ -52,5 +52,9 @@ GET /api/pmc/wfs/shipments、/products 和货件详情按已授权的来源账�
 GET shipments 和货件详情返回 destination_info。列表 distribution 按本次筛选和权限范围在分页前汇总 fc、destination_info、total、active。active 排除 closed 和 cancelled。尚无已发布看板时沿用空结果。
 
 - route_status 对应 destination_info.status。normal 为去除首尾空白且转大写后等于 LAX2T，exception 为其他非空仓码，pending 为缺失。
-- warehouse_kind 对应 kind，取 standard、bulky 或 unknown。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
+- warehouse_kind 对应 kind，取 standard、bulky、transfer、hybrid、returns 或 unknown（[仓码表](../data-sources/pmc-wfs-creation-v3-fields.md#货件管理仓码对照)）。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
 - 沿用原店铺与账号范围、查看和预览权限。无需新权限。筛选参数不合法返回 422。创建请求、费用计算、地址、任务和审计不变。
+
+### 货件管理
+
+GET pending-packing/rows 使用 created_only=true 时返回 distribution（按筛选后全部页的 fc、destination_info、total、active 统计，active 排除关闭和取消）。具备原作业和看板查看权限时，支持 hide_tests、status_group、tracking_type、arrival_source、in_transit，并在 items[].tracking 返回当前发布的到仓、可售、签收日期及收货、上架数量等。未发布、来源账号或店铺或货件号不匹配、无看板权限时 tracking 为空。仅看板权限继续使用原只读接口。产品视角沿用原产品接口。动作权限不变。

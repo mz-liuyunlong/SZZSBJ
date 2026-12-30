@@ -248,7 +248,17 @@ def test_warehouse_classification_does_not_infer_from_suffix():
 
     assert classify(" lax2t ").status == "normal"
     assert classify(None).status == classify(" ").status == "pending"
-    for code in ["PHL4N", "IND2T", "ORD1s", "NEW"]:
+    assert classify(" lax2t ").kind == "transfer"
+    for code, kind in [
+        ("IND2T", "transfer"),
+        ("ORD1s", "standard"),
+        ("lax2n", "bulky"),
+        ("PHL4", "hybrid"),
+        ("KY1R", "returns"),
+    ]:
+        assert classify(code).status == "exception"
+        assert classify(code).kind == kind
+    for code in ["PHL4N", "NEW", "NEW1S", "NEW1N"]:
         assert classify(code).status == "exception"
         assert classify(code).kind == "unknown"
     for flag in (True, False, "false", 0, None):
