@@ -50,6 +50,9 @@ def discover(session, account: str) -> dict[str, str]:
 
 def candidate(state, identity, grant, registry, release, kid):
     store_id, code = identity
+    _require(
+        isinstance(state.get("source_account_ref"), str) and state["source_account_ref"].strip()
+    )
     _require(valid_store(code) and re.fullmatch("[0-9]{1,32}", store_id))
     _require(code not in state["active"] and len(state["active"]) < 200)
     mapping = {**state["mapping"]}
@@ -80,6 +83,7 @@ def candidate(state, identity, grant, registry, release, kid):
     _require(
         grant["store_id"] == store_id
         and grant["store"] == code
+        and grant.get("source_account_ref") == state["source_account_ref"]
         and grant["rule"] == rule
         and grant["function"] == f"szzsbj-walmart-{code.lower()}-executor"
         and grant["alias"] == "protected-shared"
@@ -104,6 +108,7 @@ def candidate(state, identity, grant, registry, release, kid):
         registry, manifest, reviewed_digest=digest, expected_release=release
     )
     return dict(
+        source_account_ref=state["source_account_ref"],
         mapping=mapping,
         active=sorted(rules["stores"]),
         rules=rules,
@@ -266,7 +271,7 @@ def activate(db, state, target, registry, release, code, staged, encoded):
         }
     )
     keys[0] += 1
-    changes = canonical_json([{"store": code, "snapshot": encoded}])
+    changes = canonical_json([{"store": code, "snapshot": encoded, "seal_enrollment": True}])
     summary = canonical_json({"enroll": code, "release": release, "anchor": pins})
     result = db.eval(
         _COMMIT,

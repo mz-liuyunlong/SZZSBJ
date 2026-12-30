@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
+from app.integrations.walmart.cohort import reviewed_source
 from app.integrations.walmart.remote_dispatch import (
     DispatchRejected,
     collection_stores,
@@ -49,8 +50,10 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     active_mapping = {k: v for k, v in mapping.items() if v in approved}
     if not active_mapping:
         return []
+    source = reviewed_source()
     existing = session.scalars(
         select(LingxingStoreDimension).where(
+            *([LingxingStoreDimension.source_account_ref == source] if source else []),
             LingxingStoreDimension.store_id.in_(list(active_mapping)),
             LingxingStoreDimension.platform_code == "walmart",
             LingxingStoreDimension.is_sync.is_(True),

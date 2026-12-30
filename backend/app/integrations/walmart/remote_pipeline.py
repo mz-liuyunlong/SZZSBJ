@@ -508,6 +508,7 @@ def collect_store_read_only(
     """An existing local archive can be converted without any platform request."""
     import fcntl
 
+    from app.integrations.walmart.cohort import reviewed_source
     from app.modules.walmart_remote.store_mapping import remote_store_code_for
 
     require_v3()
@@ -517,6 +518,7 @@ def collect_store_read_only(
         or not store_id
         or not store_id.isdecimal()
         or not source_account_ref
+        or reviewed_source() not in (None, source_account_ref)
         or store_code not in collection_stores()
         or remote_store_code_for(store_id) != store_code
     ):

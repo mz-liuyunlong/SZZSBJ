@@ -69,6 +69,10 @@ local fields = {ARGV[1], ARGV[3]}
 for _, change in ipairs(cjson.decode(ARGV[4])) do
     fields[#fields+1] = 'policy:' .. change.store
     fields[#fields+1] = change.snapshot
+    if change.seal_enrollment then
+        fields[#fields+1] = 'enrollment:' .. change.store
+        fields[#fields+1] = 'active'
+    end
 end
 -- Redis script errors do not roll back previous commands. Audit the intent
 -- first, then write the complete batch and consumer marker in the last command.

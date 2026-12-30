@@ -102,8 +102,13 @@ def list_remote_stores(
             LingxingStoreDimension.source_account_ref.in_(account_scope),
         )
     ).all()
+    from app.integrations.walmart.cohort import reviewed_source
+
+    source = reviewed_source()
     choices: list[StoreChoice] = []
     for item in rows:
+        if source and source != item.source_account_ref:
+            continue
         code = mapping.get(item.store_id)
         if code is None:
             continue

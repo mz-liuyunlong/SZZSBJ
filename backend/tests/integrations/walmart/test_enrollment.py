@@ -30,6 +30,7 @@ def grant(reg, code, number):
     )
     return dict(
         seller_client_sha256=hashlib.sha256(("direct-" + code).encode()).hexdigest(),
+        source_account_ref="primary",
         store_id=number,
         store=code,
         function=f"szzsbj-walmart-{code.lower()}-executor",
@@ -77,7 +78,12 @@ def test_real_store_activation(monkeypatch, tmp_path, request):
     db = redis.Redis.from_url(os.environ["TEST_REDIS_URL"])
     assert db.dbsize() == 0 and db.acl_users() == ["default"]
     reg = reviewed_registry()
-    state = dict(active=[], mapping={"102": "CN2502"}, rules={"schema": 2, "stores": {}})
+    state = dict(
+        source_account_ref="primary",
+        active=[],
+        mapping={"102": "CN2502"},
+        rules={"schema": 2, "stores": {}},
+    )
     policies = {}
     for i, code in enumerate("CN2501 CN2601 CN2602 CN2603 HK2612 HK2613 HK2614 HK2615".split()):
         state, raw = e.candidate(
@@ -267,6 +273,7 @@ def test_snapshot_scale(monkeypatch, count):
         dict(files=hashlib.sha256(b"replayHK2701").hexdigest()),
         dict(expires=0),
         dict(store_id="999"),
+        dict(source_account_ref="secondary"),
         dict(store="HK2614"),
         dict(advertiser="497124"),
         dict(rule={}),
@@ -276,7 +283,9 @@ def test_untrusted_grant_rejected(change):
     from app.integrations.walmart.owner_approval import OwnerApprovalError
 
     reg = reviewed_registry()
-    state = dict(active=[], mapping={}, rules={"schema": 2, "stores": {}})
+    state = dict(
+        source_account_ref="primary", active=[], mapping={}, rules={"schema": 2, "stores": {}}
+    )
     g = grant(reg, "HK2701", "101")
     with pytest.raises(OwnerApprovalError):
         e.candidate(state, ("101", "HK2701"), {**g, **change}, reg, release, kid)
@@ -440,6 +449,8 @@ def exercise_probe(
                 if error == "timeout":
                     raise httpx.ReadTimeout("fixture")
                 return httpx.Response(200, json={"Response": {"Error": {"Code": error}}})
+            if json.loads(req.content)["SecretName"] == "walmart-retry-" + code:
+                return httpx.Response(200, json={"Response": {"SecretString": json.dumps(ticket)}})
             if json.loads(req.content)["SecretName"] == "walmart-enrollment-" + code:
                 return httpx.Response(200, json={"Response": {"SecretString": json.dumps(fresh)}})
             assert json.loads(req.content)["SecretName"] == "walmart-" + code
@@ -656,7 +667,11 @@ def exercise_probe(
     env = {
         "SZZSBJ_WALMART_ENROLL_" + k: v
         for k, v in dict(
-            ROLE="owner", ARN="qcs::cam::uin/1:roleName/owner", RELEASE="follow-deployment", KID=kid
+            SOURCE="primary",
+            ROLE="owner",
+            ARN="qcs::cam::uin/1:roleName/owner",
+            RELEASE="follow-deployment",
+            KID=kid,
         ).items()
     }
     image_sha = "e" * 40
@@ -691,11 +706,93 @@ def exercise_probe(
     db.acl_load()
     assert files.acl_getuser("wmt-hk2701-files")["enabled"]
     selectors = {name: files.acl_getuser(name)["selectors"] for name in ("main", "owner")}
+    from app.integrations.walmart.enrollment_retry import binding
+
+    first = dict(fresh)
+    seller = "corrected-" + code
+    secrets = {
+        "gate": "newgateHK2701",
+        "replay": "newreplayHK2701",
+        "files": "newfilesHK2701",
+        "seller_client_sha256": seller,
+    }
+    corrected = {
+        **first,
+        "generation": 2,
+        **{k: hashlib.sha256(v.encode()).hexdigest() for k, v in secrets.items()},
+    }
+    fresh = corrected
+    approved = dict(
+        source_account_ref="primary",
+        store=code,
+        store_id="103",
+        previous=binding(first),
+        generation=2,
+        target=sha256_hex(fresh),
+        expires=int(time.time()) + 300,
+    )
+    key = "enrollment:" + code
+    raw = db.hget(_KEYS[0], key)
+    assert raw
+    db.hset(_RATE_PREFIX + code, "history", "42")
+    for invalid in [
+        {},
+        *[
+            {**approved, k: v}
+            for k, v in dict(
+                expires=1,
+                store_id="102",
+                store="CN2601",
+                source_account_ref="secondary",
+                previous="0" * 64,
+                target="1" * 64,
+                generation=1,
+            ).items()
+        ],
+    ]:
+        ticket = invalid
+        assert job.process({"103": code}, db, reg, path, state, env, roles) == 1
+        assert db.hget(_KEYS[0], key) == raw and not db.hexists(_KEYS[0], "policy:" + code)
+        assert json.loads(path.read_text()) == state
+    ticket = approved
+    with patch.object(files, "acl_save", side_effect=TimeoutError):
+        assert job.process({"103": code}, db, reg, path, state, env, roles) == 1
+    assert json.loads(db.hget(_KEYS[0], key))["next"]["generation"] == 2
+    fresh = first
+    assert job.process({"103": code}, db, reg, path, state, env, roles) == 1
+    fresh = corrected
+    db.acl_load()
+    files.acl_load()
+    previous_urls = [
+        cloud[k]
+        for k in [
+            runtime.REPLAY_REDIS_ENV,
+            "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL",
+            "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL",
+        ]
+    ]
+    cloud[runtime.REPLAY_REDIS_ENV] = account("wmt-hk2701-replay", secrets["replay"])
+    cloud["SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL"] = account("wmt-hk2701-gate", secrets["gate"])
+    cloud["SZZSBJ_WALMART_FILE_STAGE_REDIS_URL"] = (
+        "rediss://wmt-hk2701-files:newfilesHK2701@127.0.0.1:16484/0"
+    )
+    runtime._REPLAY_CACHE.clear()
     assert (
         job.process(candidates, db, reg, path, _read_owned_snapshot(path, os.geteuid()), env, roles)
         == 0
     )
     updated = _read_owned_snapshot(path, os.geteuid())
+    assert db.hget(_KEYS[0], key) == b"active"
+    assert db.hget(_RATE_PREFIX + code, "history") == b"42"
+    assert any(
+        row.get(b"event") == b"enrollment_correction_reserved" for _, row in db.xrange(_KEYS[2])
+    )
+    for url in previous_urls:
+        with (
+            redis.Redis.from_url(url) as retired,
+            pytest.raises(redis.exceptions.AuthenticationError),
+        ):
+            retired.ping()
     assert all(files.acl_getuser(user) == value for user, value in original_roles.items())
     assert all(files.acl_getuser(user)["selectors"] == value for user, value in selectors.items())
     assert events[-1]["approval_ref"].startswith("enrollment:files:")
@@ -750,6 +847,25 @@ def exercise_probe(
         assert len(deployed_rules(db, reg, dynamic)) == 10
         image_sha = next_sha
         e.preflight(db, updated, reg, job.deployed_release("follow-deployment"), "HK2703")
+    with (
+        patch.object(
+            cohort, "read_snapshot", lambda path: _read_owned_snapshot(path, os.geteuid())
+        ),
+        patch.dict(
+            os.environ,
+            {cohort.SNAPSHOT: str(path), "SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT": str(tmp_path)},
+        ),
+    ):
+        from app.db.session import get_session_factory
+        from app.integrations.walmart.gateway import Actor
+        from app.modules.walmart_scf.persistence import build_production_gateway
+
+        check_sources(updated["mapping"])
+        gw = build_production_gateway(get_session_factory())
+        actor = Actor.system("routine-sync", operations=["wfs_inventory"], store_codes=[code])
+        time.sleep(2)
+        response = gw.call(code, "wfs_inventory", actor=actor, params={"limit": 1})
+        assert response.status_code == 200 and events[-1].get("approval_ref") is None
     seller = "direct-CN2601"
     with pytest.raises(GatewayError):
         job.run_probe("103", code, "2", fresh["seller_client_sha256"])
@@ -766,7 +882,7 @@ def exercise_probe(
         actor = Actor.system("routine-sync", operations=["wfs_inventory"], store_codes=[code])
         with pytest.raises(GatewayError):
             gw.call(code, "wfs_inventory", actor=actor, params={"limit": 1})
-    assert len(calls) == 2
+    assert len(calls) == 4
     for old in state["active"]:
         if old != "CN2502":
             assert db.hget(_RATE_PREFIX + old, "counter") == b"42"
@@ -779,3 +895,58 @@ def exercise_probe(
                 "AND operation_key='wfs_inventory' AND status_code=200"
             )
         )
+
+
+def check_sources(mapping):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from sqlalchemy.orm import Session
+
+    from app.modules.walmart_remote.schedule import queue_due_stores
+    from app.modules.walmart_remote.tasks import WalmartRemoteJob, _available
+
+    with Session(sa.create_engine(os.environ["TEST_DATABASE_URL"])) as session:
+
+        def q(stmt, **kw):
+            return session.execute(sa.text(stmt), kw)
+
+        for t in ["dim_lingxing_stores", "walmart_remote_jobs"]:
+            q("create temp table " + t + " (like public." + t + " including all) on commit drop")
+
+        def add(i, src, code):
+            q(
+                "insert into pg_temp.dim_lingxing_stores"
+                "(id,source_system,source_account_ref,platform_code_raw,"
+                "platform_code,store_id,store_name,is_sync,synced_at,created_at,updated_at) "
+                "values(gen_random_uuid(),'lingxing',:src,'10008','walmart',:id,"
+                ":name,true,now(),now(),now())",
+                src=src,
+                id=i,
+                name=code + "-demo",
+            )
+
+        for i, code in mapping.items():
+            add(i, "primary", code)
+            if code in ("CN2501", "HK2701"):
+                add(i, "secondary", code)
+        now = datetime(2026, 12, 30, 19, tzinfo=UTC)
+        assert len(queue_due_stores(session, now=now)) == 10
+        jobs = session.scalars(sa.select(WalmartRemoteJob)).all()
+        assert {j.store_code for j in jobs} == set(mapping.values())
+        for j in jobs:
+            assert j.source_account_ref == "primary" and _available(session, j)
+            assert not _available(
+                session,
+                SimpleNamespace(
+                    store_id=j.store_id, source_account_ref="secondary", store_code=j.store_code
+                ),
+            )
+        q(
+            "update pg_temp.dim_lingxing_stores set is_sync=false "
+            "where source_account_ref='primary' and store_id='103'"
+        )
+        assert not _available(session, next(j for j in jobs if j.store_code == "HK2701"))
+        q("truncate pg_temp.walmart_remote_jobs")
+        assert len(queue_due_stores(session, now=now)) == 9
+        assert not q("select 1 from pg_temp.walmart_remote_jobs where store_id='103'").first()

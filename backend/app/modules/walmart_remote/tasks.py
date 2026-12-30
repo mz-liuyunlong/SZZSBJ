@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 
 from app.celery_app import INTEGRATION_QUEUE, celery_app
 from app.db.session import get_session_factory
+from app.integrations.walmart.cohort import reviewed_source
 from app.integrations.walmart.remote_dispatch import (
     DispatchRejected,
 )
@@ -38,8 +39,12 @@ def _available(session, job):
     )
     if same_store:
         return False
+    source = reviewed_source()
+    if source and job.source_account_ref != source:
+        return False
     stores = session.scalars(
         select(LingxingStoreDimension).where(
+            *([LingxingStoreDimension.source_account_ref == source] if source else []),
             LingxingStoreDimension.store_id == job.store_id,
             LingxingStoreDimension.platform_code == "walmart",
             LingxingStoreDimension.is_sync.is_(True),
@@ -145,9 +150,13 @@ def scheduler_tick() -> None:
         job_ids = queue_due_stores(session, now=datetime.now(UTC))
         session.commit()
         # Retry only queued (never running/uncertain) jobs to repair broker loss.
+        source = reviewed_source()
         pending = session.scalars(
             select(WalmartRemoteJob.id)
-            .where(WalmartRemoteJob.status == "queued")
+            .where(
+                WalmartRemoteJob.status == "queued",
+                *([WalmartRemoteJob.source_account_ref == source] if source else []),
+            )
             .order_by(WalmartRemoteJob.created_at)
             .limit(30)
         ).all()
@@ -261,9 +270,11 @@ def recovery_tick() -> None:
             item.finished_at = datetime.now(UTC) - timedelta(minutes=21)
         session.commit()
     with get_session_factory()() as session:
+        source = reviewed_source()
         ids = session.scalars(
             select(WalmartRemoteJob.id)
             .where(
+                *([WalmartRemoteJob.source_account_ref == source] if source else []),
                 WalmartRemoteJob.status == "needs_review",
                 WalmartRemoteJob.finished_at < cutoff,
                 WalmartRemoteJob.run_id.is_not(None),

@@ -28,6 +28,9 @@ def _read_owned_snapshot(path, uid):
             ):
                 raise ValueError
             data = json.load(handle)
+        source = data["source_account_ref"]
+        if not isinstance(source, str) or not 1 <= len(source) <= 128 or source.strip() != source:
+            raise ValueError
         mapping = data["mapping"]
         approved = data["active"]
         if (
@@ -48,6 +51,12 @@ def _read_owned_snapshot(path, uid):
         from app.integrations.walmart.gateway import GatewayError
 
         raise GatewayError("WALMART_COHORT_INVALID") from None
+
+
+def reviewed_source():
+    """Only the trusted snapshot binds the source. Static installations retain their scope."""
+    path = os.environ.get(SNAPSHOT)
+    return read_snapshot(path)["source_account_ref"] if path else None
 
 
 def runtime_env(env: Mapping[str, str]) -> Mapping[str, str]:

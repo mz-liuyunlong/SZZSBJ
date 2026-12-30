@@ -111,7 +111,7 @@ def reconcile(db, registry, path, files):
     return state
 
 
-def enroll(db, registry, path, state, identity, grant, release, kid, files):
+def enroll(db, registry, path, state, identity, grant, release, kid, files, *, authorize=None):
     from app.integrations.walmart import enrollment as e
 
     number, code = identity
@@ -120,6 +120,9 @@ def enroll(db, registry, path, state, identity, grant, release, kid, files):
     e._require(not pending.exists() and db.config_get("aclfile").get("aclfile"))
     e.preflight(db, state, registry, release, code)
     files.check(db)
+    from app.integrations.walmart.enrollment_retry import register
+
+    register(db, files, state, grant, authorize)
     files.provision(code, grant, preflight=True)
     print(code, "CONTROL_ACL", flush=True)
     e.provision_acl(db, code, grant)
@@ -201,6 +204,8 @@ def process(stores, db, registry, path, state, env, files):
     from app.integrations.walmart.tencent_api import TencentApiClient
 
     prefix = "SZZSBJ_WALMART_ENROLL_"
+    if state["source_account_ref"] != env[prefix + "SOURCE"]:
+        raise ValueError("SOURCE_ACCOUNT_MISMATCH")
     failed = False
     provider = CachedScfAssumeRoleIdentity(
         cvm_role=env[prefix + "ROLE"], target_role_arn=env[prefix + "ARN"]
@@ -230,6 +235,11 @@ def process(stores, db, registry, path, state, env, files):
                 deployed_release(env[prefix + "RELEASE"]),
                 env[prefix + "KID"],
                 files,
+                authorize=lambda client=client, code=code: json.loads(
+                    client.request(
+                        "ssm", {"SecretName": "walmart-retry-" + code, "VersionId": "v1"}
+                    )["SecretString"]
+                ),
             )
             print(code, "ACTIVE")
         except Exception:
