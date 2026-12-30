@@ -129,10 +129,14 @@ def test_overlap_and_exact_amounts() -> None:
 
 def test_advertiser_filter_excludes_unrelated_coverage() -> None:
     db = MagicMock()
-    db.execute.return_value = [
-        SimpleNamespace(business_date_la=DAY, advertiser_id="other", ad_type="sp")
+    ownership = MagicMock()
+    ownership.all.return_value = []
+    db.execute.side_effect = [
+        ownership,
+        [SimpleNamespace(business_date_la=DAY, advertiser_id="other", ad_type="sp")],
     ]
     assert not read_ads(db, store_id="123", start=DAY, end=DAY, advertiser_id="497124").covered
+    assert db.execute.call_args_list[0].args[1]["aid"] == "497124"
 
 
 @pytest.mark.parametrize(
