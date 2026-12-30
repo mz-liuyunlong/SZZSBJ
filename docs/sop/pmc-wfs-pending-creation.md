@@ -1,6 +1,6 @@
 # 待创建货件 SOP（PMC → WFS → 待创建货件）
 
-> 「模拟分箱」只核对数量，不占箱、不建单。「预览分仓」调用 Walmart 试算。弹窗自动核对分箱，调整箱数、计划票、地址、类型或日期后自动重新核对。核对通过即可点「确认创建」提交 Walmart，失败时可点「重新核对」。成功后在「已创建货件」查看。生产沿用动作权限、店铺授权、回查任务就绪和防重复校验。仅已确认未发送的失败票可按权限重试，结果未知先回查。
+> 「模拟分箱」只核对数量，不占箱、不建单。「预览分仓」调用 Walmart 试算。弹窗自动核对分箱，调整箱数、计划票、地址、类型或日期后自动重新核对。核对通过即可点「确认创建」提交 Walmart，失败时可点「重新核对」。成功后在「货件管理」查看。生产沿用动作权限、店铺授权、回查任务就绪和防重复校验。仅已确认未发送的失败票可按权限重试，结果未知先回查。
 
 适用页面：`/pmc/wfs/pending-packing`（页面键 `pmc_wfs_pending_packing`）。页面帮助：`/help/pmc-wfs-pending-creation.html`。后端接口前缀：`/api/pmc/wfs/pending-packing`（保持 `/rows`、`/options`、`/creation-defaults`、`/allocation-preview`、`/creation-operations`、`/creation-operations/{id}`、`/creation-operations/{id}/actions`、`/creation-operations/{id}/labels/{shipment_id}` 及 `/print`）。
 
@@ -9,7 +9,7 @@
 ## 1. 页面做什么
 
 - **待创建行**：国内仓打包完成、还有箱子没建 WFS 货件的打包单。被挡住的也会列出并写明原因，不能勾选。打包完成满 3 天还有箱子未建货件的标红（`overdue`，固定 3 天，不做设置）。
-- **货件行**保留提交中和创建失败。成功及已发货记录移到 [已创建货件](pmc-wfs-created-shipments.md)，可查看分仓、下载打印箱唛及核对领星物流。
+- **货件行**保留提交中和创建失败。成功及已发货记录移到 [货件管理](pmc-wfs-created-shipments.md)，可查看分仓、下载打印箱唛及核对领星物流。
 - **起算日**：只列打包完成日期不早于 `meta.pending_from` 的打包单；更早历史单不列入、不补建。
 - 保留现有布局、筛选（店铺、状态、打包完成日期、关键字、只看测试单、重置）、统计卡、表格、创建弹窗和创建记录。
 

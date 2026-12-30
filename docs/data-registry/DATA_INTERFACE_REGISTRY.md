@@ -960,3 +960,5 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 - 2026-12-28 财务官方历史归档复用 availableReconFiles / reconFileJson，仅写 raw_walmart_recon_report_pages，见 [操作手册](../delivery/walmart-recon-history-1228.md)。
 
 PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_domestic_packing_orders、分配、事件及同账号 Listing | 见 pmc-domestic-packing-approval-api.md。
+
+- [PMC 货件管理](../api/pmc-wfs-pending-creation-api.md#货件管理) 扩展已创建列表，复用当前发布的入仓进度及原店铺范围，见[数据源决策](../data-sources/decisions/pmc-shipment-management.md)。

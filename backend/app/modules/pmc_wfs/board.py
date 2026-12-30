@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from app.modules.pmc_domestic.packing_users import user_names
 from app.modules.pmc_domestic.warehouse_schemas import Strict
-from app.modules.pmc_wfs.board_rules import is_its
+from app.modules.pmc_wfs.board_rules import StatusGroup, is_its
 from app.modules.pmc_wfs.creation_models import WfsCreation, WfsCreationTicket
 from app.modules.pmc_wfs.destination_rules import (
     DestinationInfo,
@@ -29,6 +29,13 @@ from app.modules.pmc_wfs.destination_rules import (
 from app.modules.pmc_wfs.history_repository import history_lines
 from app.modules.pmc_wfs.pending import BUSINESS_TZ, PendingFilter, PendingReader, PendingRow
 from app.modules.pmc_wfs.pending_shipping import Shipping, attach_shipping
+from app.modules.pmc_wfs.shipment_tracking import (
+    Tracking,
+    WarehouseCount,
+    attach_tracking,
+    distribution,
+    matches_tracking,
+)
 
 POLL_MAX_ATTEMPTS = 10  # Rocky 2026-11-04: read back every 3 minutes, at most 10 times
 
@@ -97,6 +104,7 @@ class HistoryItem(Strict):
 
 
 class BoardRow(Strict):
+    tracking: Tracking | None = None
     destination_info: DestinationInfo | None = None
     source: Literal["system", "lingxing"] = "system"
     platform_status: str | None = None
@@ -151,6 +159,7 @@ class CreatedCounts(Strict):
 
 
 class BoardRowList(Strict):
+    distribution: list[WarehouseCount] = Field(default_factory=list)
     created_counts: CreatedCounts | None = None
     destinations: list[str] = Field(default_factory=list)
     items: list[BoardRow]
@@ -159,6 +168,11 @@ class BoardRowList(Strict):
 
 
 class RowQuery(PendingFilter):
+    status_group: StatusGroup | None = None
+    in_transit: bool = False
+    tracking_type: Literal["walmart_reinbound", "type_pending", "normal", "its"] | None = None
+    arrival_source: str | None = Field(default=None, max_length=40)
+    hide_tests: bool = False
     route_status: RouteStatus | None = None
     warehouse_kind: WarehouseKind | None = None
     created_only: bool = False
@@ -532,6 +546,7 @@ class CreationRows:
         # 和待创建行（SQL 里搜 PK / SKU / ItemID / GTIN / MSKU）同一套字段，各状态都能搜到。
         values = [
             row.pk,
+            (row.tracking.inbound_order_id or "") if row.tracking else "",
             row.sku or "",
             row.item_id or "",
             row.gtin or "",
@@ -550,7 +565,7 @@ class CreationRows:
         ]
         return any(needle in value.lower() for value in values)
 
-    def list(self, query: RowQuery) -> BoardRowList:
+    def list(self, query: RowQuery, *, can_track: bool = False) -> BoardRowList:
         rows = self._shipments(query)
         if not query.created_only:
             rows = [*self._pending(query), *rows]
@@ -562,6 +577,9 @@ class CreationRows:
 
             from app.modules.pmc_wfs.shipment_status import cancelled
 
+            if can_track:
+                attach_tracking(self.s, rows)
+                rows = [r for r in rows if matches_tracking(r, query)]
             if query.cancelled_only:
                 rows = [row for row in rows if cancelled(row.platform_status)]
             groups = Counter(r.order_id for r in rows)
@@ -615,6 +633,7 @@ class CreationRows:
             rows = [r for group in grouped.values() for r in group]
         start = (query.page - 1) * query.page_size
         return BoardRowList(
+            distribution=distribution(rows) if query.created_only else [],
             created_counts=created_counts,
             destinations=destinations,
             items=rows[start : start + query.page_size],

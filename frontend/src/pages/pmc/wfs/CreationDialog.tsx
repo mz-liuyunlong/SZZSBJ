@@ -190,7 +190,7 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
       await form.validateFields();
       const result = preview!;
       modal.info({ title: "模拟分箱结果", okText: "知道了", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
-        <p>本次模拟未占箱、未提交 Walmart，不会出现在「已创建货件」。正式建单请点击「确认创建」。</p></> });
+        <p>本次模拟未占箱、未提交 Walmart，不会出现在「货件管理」。正式建单请点击「确认创建」。</p></> });
     })}>模拟分箱</Button>
     {valid && check.isError && <Button disabled={busy} onClick={() => void check.refetch()}>重新核对</Button>}
     <InboundPreview noticeHost={noticeHost} its={!!its} key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}

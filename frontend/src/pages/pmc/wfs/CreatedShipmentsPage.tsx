@@ -1,4 +1,4 @@
-import { DestinationTags, WarehouseFilters } from "./DestinationTags";
+import { DestinationSummary, DestinationTags, WarehouseFilters } from "./DestinationTags";
 import { DownloadOutlined, PrinterOutlined } from "@ant-design/icons";
 import { cancelShipment, refreshShipment } from "./createdShipmentsApi";
 import { Checkbox } from "antd";
@@ -6,14 +6,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, DatePicker, Input, Modal, Table, Select, Space, Typography, message } from "antd";
 import dayjs from "dayjs";
 import { useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import PageShell from "@/components/page/PageShell";
+import { useSearchParams } from "react-router-dom";
 import ManagementStatCards from "@/components/report-table/ManagementStatCards";
 import ResetButton from "@/components/report-table/ResetButton";
-import type { NavigationPage } from "@/config/navigation";
 import { pendingOptions, pendingError, type BoardRow } from "./pendingCreationApi";
 import { creationError, downloadCreationLabel, printCreationLabel } from "./creationApi";
-import { canViewBoard } from "./shipmentBoardApi";
+import { arrivalSourceText, canViewBoard, statusGroupText, typeText } from "./shipmentBoardApi";
 import CreationRecords from "./CreationRecords";
 import CreatedShipmentsTable from "./CreatedShipmentsTable";
 import { platformStatus, ready, batchLabels, createdList, dispatchName, exportRows, type Filters, type Summary } from "./createdShipmentsApi";
@@ -26,26 +24,34 @@ const cards = [
 ] as const;
 const options = (names: Record<string, string>) => Object.entries(names).map(([value, label]) => ({ value, label }));
 
-export default function CreatedShipmentsPage({ page, scope, permissions }: {
-  page: NavigationPage; scope: string; permissions: readonly string[];
+export default function CreatedShipmentsPage({ scope, permissions, onTrack, selectedStore, onStoreChange, active: visible = true, updated, notice, onRefresh }: {
+  scope: string; permissions: readonly string[]; updated?: string; notice?: string; active?: boolean;
+  selectedStore?: string; onStoreChange?: (store?: string) => void;
+  onTrack?: (record: { store: string; shipment: string }) => void; onRefresh?: () => void;
 }) {
-  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const initialShipment = params.get("shipment") ?? "";
   const client = useQueryClient();
   const [messages, holder] = message.useMessage();
-  const [filters, setFilters] = useState<Filters>({});
-  const [keyword, setKeyword] = useState("");
+  const [filters, setFilters] = useState<Filters>({ store_id: params.get("store_id") ?? undefined, keyword: initialShipment, hide_tests: !!onTrack && !initialShipment });
+  const [keyword, setKeyword] = useState(initialShipment);
   const [paging, setPaging] = useState({ page: 1, size: 20 });
   const [selected, select] = useState<string[]>([]);
+  if (onStoreChange && filters.store_id !== selectedStore) {
+    setFilters({ ...filters, store_id: selectedStore, destination: undefined });
+    setPaging({ ...paging, page: 1 });
+    select([]);
+  }
   const [record, open] = useState<BoardRow>();
   const [target, setTarget] = useState<BoardRow>();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const may = (action: string) => permissions.includes("*") || permissions.includes("action:pmc:wfs-pending-packing:" + action);
-  const base = ["wfs-created-shipments", scope];
-  const list = useQuery({ queryKey: [...base, filters, paging], retry: false, refetchInterval: 60000,
+  const base = ["wfs-created-shipments", scope, !!onTrack];
+  const list = useQuery({ enabled: visible, queryKey: [...base, filters, paging], retry: false, refetchInterval: 60000,
     queryFn: ({ signal }) => createdList(filters, paging.page, paging.size, signal) });
-  const stores = useQuery({ queryKey: ["wfs-pending-creation", scope, "options"], retry: false,
+  const stores = useQuery({ enabled: visible, queryKey: ["wfs-pending-creation", scope, "options"], retry: false,
     queryFn: ({ signal }) => pendingOptions(signal) });
   const data = list.isError ? undefined : list.data;
   const rows = data?.items ?? [];
@@ -54,11 +60,13 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
   const error = list.error ? pendingError(list.error).replaceAll("待创建货件", "已创建货件") : undefined;
   const changePage = (page: number, size: number) => { setPaging({ page, size }); select([]); };
   const update = (patch: Filters, reset = false) => {
-    setFilters(reset ? {} : { ...filters, ...patch });
+    if (reset || "store_id" in patch) onStoreChange?.(patch.store_id);
+    setFilters(reset ? { hide_tests: !!onTrack } : { ...filters, ...patch });
     changePage(1, paging.size);
     if (reset) setKeyword("");
   };
   const refresh = async () => {
+    onRefresh?.();
     select([]);
     await Promise.all([client.invalidateQueries({ queryKey: base }), client.invalidateQueries({ queryKey: ["wfs-pending-creation", scope] })]);
   };
@@ -103,20 +111,24 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
   }
   const active = filters.label_filter && filters.dispatch_filter ? "custom"
     : filters.label_filter === "attention" ? "attention" : filters.label_filter ? "custom" : filters.dispatch_filter ?? "all";
-  return <PageShell page={page}>
+  return <>
     {holder}
     <div className="wfs-create wfs-created">
       <Card size="small" className="wfs-create__page-card">
         <div className="wfs-create__title-row">
-          <div><h1>已创建货件</h1><Typography.Text type="secondary">展示本系统和领星历史货件。历史货件仅供查询和导出，箱唛仅限本系统创建的货件。</Typography.Text></div>
-          <Space><Button disabled={busy || list.isFetching} onClick={() => void refresh()}>刷新</Button>
-            {canViewBoard(permissions) && <Button onClick={() => navigate("/pmc/wfs/shipments")}>WFS 货件看板</Button>}
+          <div><h1>货件管理</h1>
+            <Typography.Text type="secondary">{updated ? "入仓进度更新于 " + updated : "本系统货件可操作，领星历史仅供查询"}</Typography.Text>
+          </div>
+          <Space wrap>
+            {data?.distribution && <DestinationSummary rows={data.distribution} />}
+            <Button disabled={busy || list.isFetching} onClick={() => void refresh()}>刷新</Button>
           </Space>
         </div>
+        {notice && <Alert type="info" showIcon message={notice} />}
         <div className="wfs-create__toolbar" role="search" aria-label="已创建货件筛选">
           <Select allowClear showSearch optionFilterProp="label" aria-label="店铺" placeholder="全部店铺" style={{ width: 185 }}
             options={stores.data?.data.stores} loading={stores.isFetching} value={filters.store_id} onChange={store_id => update({ store_id, destination: undefined })} />
-          <Checkbox checked={!!filters.cancelled_only} onChange={e => update({ cancelled_only: e.target.checked })}>仅看已取消</Checkbox>
+          <Checkbox checked={!!filters.cancelled_only} onChange={e => update({ cancelled_only: e.target.checked, in_transit: undefined, status_group: undefined })}>仅看已取消</Checkbox>
           <Select allowClear aria-label="货件类型" placeholder="全部货件类型" value={filters.shipment_type}
             options={options({ normal: "普通货件", its: "ITS 中转" })} onChange={shipment_type => update({ shipment_type, destination: undefined })} />
           <Select allowClear aria-label="发货状态" placeholder="发货状态" value={filters.dispatch_filter}
@@ -126,6 +138,16 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
           <Select allowClear showSearch aria-label="目的仓 FC" placeholder="目的仓 FC" value={filters.destination}
             options={data?.destinations.map(value => ({ value }))} onChange={destination => update({ destination })} />
           <WarehouseFilters value={filters} update={update} />
+          {onTrack && <>
+            <Select allowClear aria-label="入仓状态" placeholder="入仓状态" value={filters.status_group}
+              options={options(statusGroupText)} onChange={status_group => update({ status_group, cancelled_only: undefined })} />
+            <Select allowClear aria-label="入库类型" placeholder="入库类型" value={filters.tracking_type}
+              options={options(typeText)} onChange={tracking_type => update({ tracking_type })} />
+            <Select allowClear aria-label="到仓日来源" placeholder="到仓日来源" value={filters.arrival_source}
+              options={options(arrivalSourceText)} onChange={arrival_source => update({ arrival_source })} />
+            <Checkbox checked={!!filters.in_transit} onChange={e => update({ in_transit: e.target.checked, cancelled_only: undefined })}>只看在途</Checkbox>
+            <Checkbox checked={!filters.hide_tests} onChange={e => update({ hide_tests: !e.target.checked })}>显示测试单</Checkbox>
+          </>}
           <DatePicker.RangePicker aria-label="创建时间" placeholder={["创建开始", "创建结束"]}
             value={filters.created_from ? [dayjs(filters.created_from), dayjs(filters.created_to)] : null}
             onChange={v => update({ created_from: v?.[0]?.format("YYYY-MM-DD"), created_to: v?.[1]?.format("YYYY-MM-DD"), destination: undefined })} />
@@ -137,6 +159,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         <ManagementStatCards<Summary | "custom"> ariaLabel="已创建货件统计" className="wfs-created__cards" activeKey={active}
           cards={cards.map(([key, title, icon, tone]) => ({ key, title, icon: <span>{icon}</span>, tone, subtitle: "", value: data?.created_counts[key] ?? "—" }))}
           onCardClick={key => update({ dispatch_filter: key === "all" || key === "attention" || key === "custom" ? undefined : key, label_filter: key === "attention" ? "attention" : undefined })} />
+        {notice && <Alert type="info" showIcon message={notice} />}
         <div className="wfs-create__toolbar">
           {may("download") && <Button icon={<DownloadOutlined />} disabled={disabled} onClick={() => void file(chosen, "download")}>批量下载箱唛</Button>}
           {may("print") && <Button icon={<PrinterOutlined />} disabled={disabled} onClick={() => void file(chosen, "print")}>批量打印箱唛</Button>}
@@ -145,7 +168,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         </div>
         {error && <Alert type="error" message={error} action={<Button onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
-          <CreatedShipmentsTable cancel={row => { setReason(""); setTarget(row); }} refreshStatus={refreshStatus} {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
+          <CreatedShipmentsTable onTrack={onTrack} cancel={row => { setReason(""); setTarget(row); }} refreshStatus={refreshStatus} {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
             selected={selected} select={select} busy={busy || list.isFetching} may={may} open={open} file={file} onPage={changePage} />
         </div>
       </Card>
@@ -173,5 +196,5 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
     {record && record.source !== "lingxing" && <CreationRecords orderId={record.order_id} storeId={record.store_id ?? undefined} rows={rows} rowsFresh={list.isSuccess && !list.isFetching}
       rowsError={list.isError} scope={scope} permissions={permissions} canRecover={action => ["download", "print", "labels"].includes(action) && may(action)}
       canViewBoard={canViewBoard(permissions)} onClose={() => open(undefined)} onRefresh={refresh} />}
-  </PageShell>;
+  </>;
 }
