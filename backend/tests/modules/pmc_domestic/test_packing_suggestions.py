@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.api import ApiError
 from app.modules.pmc_domestic.packing_procurement_repository import PackingProcurementRepository
 from app.modules.pmc_domestic.packing_repository import PackingRepository, matches
 from app.modules.pmc_domestic.packing_schemas import Candidate, PackingQuery
@@ -197,32 +196,10 @@ def test_one_plan_linked_to_two_orders_does_not_duplicate_its_weight():
     assert repo.weights("primary", "SKU", "S1", ["PO1"], {A}, {A})[0] == {A: Fraction(60)}
 
 
-def test_wfs_guard_revalidates_even_when_listings_are_injected():
-    service = PackingService(Session({}))
-    listing = Row(
-        store_id="S1",
-        item_id=A,
-        fulfillment_type="2",
-        local_sku="SKU",
-        standard_status="PUBLISHED",
-        item_url="https://www.walmart.com/ip/synthetic",
-        gtin="00000000000000",
-        msku="M1",
-    )
-    service._listings_by_identity = lambda account, store, item: [listing]
-    service._store_names = lambda account: {}
-    with pytest.raises(ApiError) as error:
-        service.final_candidate(
-            Row(
-                store_id="S1",
-                item_id=A,
-                sku="SKU",
-                source_account_ref="primary",
-                available_quantity=1,
-            ),
-            Row(target_store_id=None, target_item_id=None, listing_version=None),
-        )
-    assert error.value.details["reason"] == "WFS_NOT_CONVERTED"
+def test_missing_gtin_still_blocks_packing():
+    from app.modules.pmc_domestic.packing_rules import listing_blocked_reasons
+
+    assert listing_blocked_reasons(Row(gtin=None)) == ["GTIN_INVALID"]
 
 
 @pytest.mark.parametrize("item_url", [None, "", "   ", "https://www.walmart.com/ip/synthetic"])
@@ -283,9 +260,9 @@ def test_candidate_and_final_decision_share_listing_link_rules(monkeypatch, item
     monkeypatch.setattr(PackingRepository, "orders", lambda *_: [])
     repo = PackingRepository(CandidateSession({Listing: [listing], Line: [], Board: [board]}))
     candidate = repo.candidates({"primary"})[0]
-    assert candidate.item_id == A and candidate.can_approve is False
-    missing_link = ["ELIGIBLE_LISTING_MISSING"] if not (item_url or "").strip() else []
-    assert candidate.blocked_reasons == missing_link + ["WFS_NOT_CONVERTED"]
+    assert candidate.item_id == A and candidate.can_approve is True
+    missing_link = []
+    assert candidate.blocked_reasons == missing_link
     listing.fulfillment_type = "1"
     candidate = repo.candidates({"primary"})[0]
     assert candidate.can_approve is bool(not missing_link)
@@ -316,10 +293,10 @@ def test_candidate_and_final_decision_share_listing_link_rules(monkeypatch, item
 
 @pytest.mark.parametrize(
     ("fulfillment_type", "blocked"),
-    [("1", []), ("0", []), ("2", ["WFS_NOT_CONVERTED"]), (None, ["WFS_NOT_CONVERTED"])],
+    [("1", []), ("0", []), ("2", []), (None, [])],
 )
 def test_wfs_and_wfs_eligible_listings_can_be_packed(fulfillment_type, blocked):
-    """Rocky 2026-12-14: WFS (1) and WFS Eligible (0) may be packed; seller (2) may not."""
+    """WFS eligibility is checked when shipping."""
     from app.modules.pmc_domestic.packing_rules import listing_blocked_reasons
 
     row = Row(

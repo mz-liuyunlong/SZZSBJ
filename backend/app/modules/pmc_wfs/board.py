@@ -44,6 +44,7 @@ STATUS_TEXT = {
 BLOCKED_TEXT = {
     "PACKING_NOT_COMPLETED": "没点打包完成",
     "IDENTITY_MISSING": "缺店铺 / ItemID / MSKU",
+    "LISTING_NOT_READY": "请核对目标店铺商品上架状态、WFS 资格、SKU 和 GTIN",
     "GTIN_INVALID": "GTIN 不是 14 位数字",
     "BOXES_REQUIRED": "没有装箱",
 }
@@ -75,6 +76,7 @@ class TicketRow(Strict):
     polls: int | None = None
     max_polls: int | None = None
     next_poll_at: datetime | None = None
+    cancellation: str | None = None
     shipments: list[ShipmentRead] = Field(default_factory=list)
     expected_delivery_at: str | None = None
     created_at: datetime
@@ -166,6 +168,7 @@ class RowQuery(PendingFilter):
     destination: str | None = Field(default=None, max_length=128)
     dispatch_filter: DispatchFilter | None = None
     label_filter: LabelFilter | None = None
+    cancelled_only: bool = False
     statuses: list[RowStatus] = Field(default_factory=list)
     only_overdue: bool = False
     page: int = Field(default=1, ge=1)
@@ -193,7 +196,9 @@ def dispatch_group(row: BoardRow) -> DispatchFilter:
 
 
 def label_group(row: BoardRow) -> LabelFilter | None:
-    if row.source == "lingxing":
+    from app.modules.pmc_wfs.shipment_status import cancelled
+
+    if row.source == "lingxing" or cancelled(row.platform_status):
         return None
     if row.label_state != "READY":
         return "attention"
@@ -252,13 +257,18 @@ def ticket_row(op, ticket, names: dict[str, str] | None = None) -> TicketRow:
         polls=polling.get("count") if polling else None,
         max_polls=polling.get("max", POLL_MAX_ATTEMPTS) if polling else None,
         next_poll_at=polling.get("next_at") if polling else None,
+        cancellation="cancelled"
+        if ticket.result.get("cancelled_at")
+        else ticket.result.get("cancel_pending")
+        or ("blocked" if ticket.result.get("cancel_blocked") else None),
         shipments=[
             ShipmentRead(
                 shipment_id=sid,
                 label_state=value.get("state", "PENDING"),
                 fc=(shipments.get(sid) or {}).get("fc"),
             )
-            for sid, value in ticket.result.get("labels", {}).items()
+            for sid in dict.fromkeys([*shipments, *ticket.result.get("labels", {})])
+            for value in [ticket.result.get("labels", {}).get(sid, {})]
         ],
         expected_delivery_at=op.snapshot.get("expected_delivery_at"),
         created_at=op.created_at,
@@ -433,6 +443,7 @@ class CreationRows:
                         status_label=STATUS_TEXT["created"],
                         detail=None if fc else "FC 待返回",
                         shipment_id=sid,
+                        platform_status=record.get("status"),
                         shipment_boxes=boxes,
                         shipment_units=units,
                         fc=fc,
@@ -549,6 +560,10 @@ class CreationRows:
         if query.created_only:
             from collections import Counter
 
+            from app.modules.pmc_wfs.shipment_status import cancelled
+
+            if query.cancelled_only:
+                rows = [row for row in rows if cancelled(row.platform_status)]
             groups = Counter(r.order_id for r in rows)
             for row in rows:
                 row.group_count = groups[row.order_id]

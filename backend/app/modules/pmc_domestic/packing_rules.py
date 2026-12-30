@@ -71,12 +71,6 @@ def listing_blocked_reasons(row):
     blocked = []
     if row is None:
         return ["ELIGIBLE_LISTING_MISSING"]
-    if row.standard_status != "PUBLISHED" or not (row.item_url or "").strip():
-        blocked.append("ELIGIBLE_LISTING_MISSING")
-    if row.fulfillment_type not in PACKABLE_FULFILLMENT_TYPES:
-        blocked.append("WFS_NOT_CONVERTED")
-    if not row.gtin or not row.gtin.isdigit() or len(row.gtin) != 14:
+    if not row.gtin or not row.gtin.isascii() or not row.gtin.isdigit() or len(row.gtin) != 14:
         blocked.append("GTIN_INVALID")
-    if not row.msku:
-        blocked.append("MSKU_MISSING")
     return blocked

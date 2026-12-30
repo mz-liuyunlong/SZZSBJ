@@ -16,6 +16,7 @@ interface Props {
   columnKeys: string[];
   /** material id → spec text from 耗材清单, used to name the bag on a box line */
   materialSpecs?: Record<string, string>;
+  onSwitch?: (row: PackingWarehouseRow) => void;
   can: (kind: WarehouseDialogKind | "customs") => boolean; onAction: (row: PackingWarehouseRow, kind: WarehouseDialogKind) => void;
   onCustomsChange: (row: PackingWarehouseRow, value: boolean | null) => void;
   onPagination: (page: number, size: number) => void; onResize: (key: string, width: number) => void; onSort: (sort: PackingWarehouseSort) => void;
@@ -67,7 +68,8 @@ export default function PackingWarehouseTable(p: Props) {
       case "sku": return <Space direction="vertical" size={0}>{copy(row.sku, "SKU")}<Typography.Text type="secondary">{row.product_name ?? "—"}</Typography.Text></Space>;
       case "quantity": return <Tooltip title="审批数量（这张打包单要打包的件数）；已填装箱时下面是当前装箱件数"><Space direction="vertical" size={0}>
         <span>{row.approved_quantity} 件</span>{row.box_set && row.box_set.total_qty !== row.approved_quantity && <small>已装 {row.box_set.total_qty} 件</small>}</Space></Tooltip>;
-      case "store": return row.store_name ?? row.store_id ?? "—";
+      case "store": return <Space direction="vertical" size={0}>{row.store_name ?? row.store_id ?? "—"}
+        {p.onSwitch && <Button type="link" size="small" disabled={p.busy} onClick={() => p.onSwitch?.(row)}>修改店铺</Button>}</Space>;
       case "item": return <Space direction="vertical" size={0}>{row.item_id ? <WalmartProductIdCell productId={row.item_id} /> : "—"}<small>{row.msku ?? "—"}</small></Space>;
       case "gtin": return copy(row.gtin, "GTIN");
       case "boxes": return row.box_set ? <Space direction="vertical" size={0}>{row.box_set.lines.map((line) => <span key={line.id}>{boxText(line, p.materialSpecs)}</span>)}{row.box_set.variance_qty !== 0 && <Tag color="warning">{row.box_set.variance_qty < 0 ? `未装 ${Math.abs(row.box_set.variance_qty)} 件${row.variance_case?.state === "pending" ? " · 待中台处理" : row.variance_case?.state === "released" ? " · 供应商补发" : row.variance_case?.state === "voided" ? " · 供应商赔付" : ""}` : `超出 ${row.box_set.variance_qty} 件`}</Tag>}</Space> : "未填装箱";

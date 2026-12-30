@@ -27,6 +27,7 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
   const [pagination, setPagination] = usePageStateCache(`${scope}:pagination`, { page: 1, pageSize: 50 });
   const [widths, setWidths] = usePageStateCache<Record<string, number>>(`${scope}:widths`, {});
   const [manualOpen, setManualOpen] = useState(false);
+  const [returnedOnly, setReturnedOnly] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false); const [historyPage, setHistoryPage] = useState(1);
   const [selected, setSelected] = useState<{ row: ApprovalCandidate; kind: DecisionKind }>();
   const [confirmRow, setConfirmRow] = useState<ApprovalCandidate>();
@@ -37,7 +38,7 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
   const [batchResult, setBatchResult] = useState<BatchResult>();
   const retryRequest = useRef<{ signature: string; key: string } | undefined>(undefined);
   const [messages, context] = message.useMessage();
-  const api = usePackingApproval(filters, pagination.page, pagination.pageSize, preferenceScope, historyOpen, historyPage);
+  const api = usePackingApproval(filters, pagination.page, pagination.pageSize, preferenceScope, historyOpen, historyPage, returnedOnly);
   useEffect(() => {
     onListFetching?.(api.list.isFetching);
     return () => onListFetching?.(false);
@@ -129,7 +130,7 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
       else if (key === "decided") setHistoryOpen(true);
     }} />
     <div className="domestic-approval__summary-row domestic-approval__summary-row--actions">
-      <Space><Button type="primary" disabled={!permission("approve") || !selectedIds.length || !!batchProgress} onClick={() => setBatchOpen(true)}>{batchProgress ?? `批量审批（${selectedIds.length}）`}</Button><Button onClick={() => setHistoryOpen(true)}>审批记录</Button><Button onClick={() => void api.refresh()}>刷新</Button><Button disabled={!(perms.includes("*") || perms.includes("action:pmc:domestic-warehouse-board:packing-manual-create"))} onClick={() => setManualOpen(true)}>手工添加打包单</Button></Space></div>
+      <Space><Button type="primary" disabled={!permission("approve") || !selectedIds.length || !!batchProgress} onClick={() => setBatchOpen(true)}>{batchProgress ?? `批量审批（${selectedIds.length}）`}</Button><Button onClick={() => { setReturnedOnly(false); setHistoryOpen(true); }}>审批记录</Button><Button onClick={() => { setReturnedOnly(true); setHistoryPage(1); setHistoryOpen(true); }}>退回待审</Button><Button onClick={() => void api.refresh()}>刷新</Button><Button disabled={!(perms.includes("*") || perms.includes("action:pmc:domestic-warehouse-board:packing-manual-create"))} onClick={() => setManualOpen(true)}>手工添加打包单</Button></Space></div>
     <div className="domestic-board__table-wrap"><PackingApprovalTable rows={listRows} total={api.list.error ? 0 : api.list.data?.data.total ?? 0}
       canApprove={permission("approve")} canReject={permission("reject")} busy={api.decision.isPending || savingDraft || !!batchProgress}
       selectedIds={selectedIds} onSelect={setSelectedIds}
@@ -147,6 +148,6 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
         {batchResult.failed.length > 0 && <Typography.Paragraph type="danger">失败 {batchResult.failed.length} 张：{batchResult.failed.map((item) => `${rowLabel(item.row)}（${item.reason}）`).join("；")}</Typography.Paragraph>}
       </>}
     </Modal>
-    <PackingApprovalHistory open={historyOpen} onClose={() => setHistoryOpen(false)} scope={preferenceScope} rows={api.history.data?.data.items ?? []} total={api.history.data?.data.total ?? 0} page={historyPage} onPage={setHistoryPage} loading={api.history.isFetching} error={api.history.error} retry={() => void api.history.refetch()} />
+    <PackingApprovalHistory canApprove={permission("approve")} canReject={permission("reject")} saved={notice => { void messages.success(notice); void api.refresh(); }} open={historyOpen} onClose={() => setHistoryOpen(false)} scope={preferenceScope} rows={api.history.data?.data.items ?? []} total={api.history.data?.data.total ?? 0} page={historyPage} onPage={setHistoryPage} loading={api.history.isFetching} error={api.history.error} retry={() => void api.history.refetch()} />
   </section>;
 }

@@ -53,7 +53,9 @@ def order_read(row):
     )
 
 
-def matches(row, q):
+def matches(row, q, pk=None):
+    if getattr(q, "returned_only", False) and not getattr(row, "review_reason", None):
+        return False
     if q.store_id and row.store_id not in q.store_id:
         return False
     if q.overdue != "all" and row.overdue is not (q.overdue == "overdue"):
@@ -73,13 +75,17 @@ def matches(row, q):
     if q.created_to and (not row.candidate_created_on or row.candidate_created_on > q.created_to):
         return False
     words = [
+        pk,
         row.inbound_order_sn,
         row.sku,
         row.item_id,
         row.msku,
         *row.purchase_order_sns,
     ]
-    return not q.keyword or any(q.keyword.casefold() in (v or "").casefold() for v in words)
+    keys = {v.strip().casefold() for v in q.keyword.splitlines() if v.strip()}
+    if len(keys) > 1:
+        return any((v or "").casefold() in keys for v in words)
+    return not keys or any(next(iter(keys)) in (v or "").casefold() for v in words)
 
 
 class _PackingBoardRow:

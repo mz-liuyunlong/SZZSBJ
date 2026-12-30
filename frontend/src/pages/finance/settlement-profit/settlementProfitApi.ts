@@ -10,6 +10,8 @@ const BASE = "/api/finance/settlement-profit";
 export const SP_ROOT_KEY = ["finance-settlement-profit"] as const;
 
 export interface ApiProfitRow {
+  display?: { components: Record<string, Record<string, { amount: string | null; percent: string | null }>>;
+    cost_difference: boolean; values: Record<string, string | null>; fields: string[]; version: string | null; split: boolean; ad_count: number } | null;
   other_platform_fees_usd?: string | null;
   platform_fee_issues?: string[];
   display_fx_rate?: string | null;
@@ -37,6 +39,7 @@ export interface StoreProfit {
   period_count: number;
 }
 export interface ApiSummary {
+  stats?: { item_count: number; sku_count: number; missing: Record<string, number>; values: Record<string, string | null> };
   platform_fee_issues?: string[];
   bill_fx_rate?: string | null; bill_fx_status?: "final" | "mixed" | "missing" | "legacy";
   income_pending_rows?: number; income_legacy_rows?: number;
@@ -59,23 +62,13 @@ const qs = (params: object) => {
 
 class SummaryChanged extends Error {}
 
-// 接口按默认顺序分页。全部读完再排序，不能把某一页当成整个月。
-export async function readSummary(filter: Omit<SummaryFilter, "page" | "page_size">, signal: AbortSignal) {
-  const pageSize = 2000;
-  const read = async (page: number) => (await backendRequest<ApiSummary>(`${BASE}/summary${qs({ ...filter, page, page_size: pageSize })}`, { signal })).data;
-  const first = await read(1);
-  if (first.page !== 1 || first.items.length !== Math.min(first.total, pageSize)) throw new SummaryChanged();
-  const items = [...first.items];
-  for (let page = 2; items.length < first.total; page++) {
-    if (items.length !== (page - 1) * pageSize) throw new SummaryChanged();
-    const next = await read(page);
-    if (next.page !== page || next.items.length !== Math.min(pageSize, first.total - items.length)
-      || next.total !== first.total || JSON.stringify(next.totals) !== JSON.stringify(first.totals)
-      || next.bill_fx_status !== first.bill_fx_status || next.bill_fx_rate !== first.bill_fx_rate) throw new SummaryChanged();
-    items.push(...next.items);
-  }
-  if (items.length !== first.total) throw new SummaryChanged();
-  return { ...first, items };
+export type PageFilter = SummaryFilter & { currency: "USD" | "CNY"; sort_key?: string; sort_order?: "ascend" | "descend"; detail?: string };
+
+export async function readSummary(filter: PageFilter, signal: AbortSignal) {
+  const { data } = await backendRequest<ApiSummary>(`${BASE}/summary${qs(filter)}`, { signal });
+  if (data.page !== filter.page || data.items.length > filter.page_size ||
+    (filter.detail && (data.items.length !== 1 || data.items[0].display?.version !== filter.detail))) throw new SummaryChanged();
+  return data;
 }
 
 // 先取已有快照，关闭费用拆分，避免首屏等待全月账单与推广费明细。
@@ -87,8 +80,8 @@ export function useProfitSnapshot(filter: SummaryFilter, enabled: boolean, userI
   });
 }
 
-export function useSummary(filter: Omit<SummaryFilter, "page" | "page_size">, enabled = true, userId?: number) {
-  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter, userId], queryFn: ({ signal }) => readSummary(filter, signal), enabled, retry: false, refetchOnWindowFocus: false });
+export function useSummary(filter: PageFilter, enabled = true, userId?: number) {
+  return useQuery({ queryKey: [...SP_ROOT_KEY, "summary", filter, userId], queryFn: ({ signal }) => readSummary(filter, signal), enabled, gcTime: 0, retry: false, refetchOnWindowFocus: false });
 }
 export function useReconcile(filter: { bill_month: string; store_id?: string }, enabled = true, userId?: number) {
   return useQuery({ queryKey: [...SP_ROOT_KEY, "reconcile", filter, userId], queryFn: async () => (await backendRequest<{ items: ApiReconcileRow[] }>(`${BASE}/reconcile${qs(filter)}`)).data.items, enabled, retry: false });

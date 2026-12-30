@@ -30,6 +30,7 @@ class WarehouseRepository:
                 PackingOrder.source_account_ref.in_(accounts),
                 PackingOrder.warehouse_id == "16168",
                 PackingOrder.status == "approved",
+                PackingOrder.snapshot_json["review_reason"].as_string().is_(None),
             )
         )
         if q.exception == "overpack":

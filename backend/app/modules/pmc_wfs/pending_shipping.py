@@ -58,9 +58,14 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
     for chunk in batched(targets, 500, strict=False):
         keys = (Cargo.source_account_ref, Cargo.store_id, Cargo.shipment_id)
         cargos = session.execute(
-            select(*keys, Cargo.last_seen_at, Cargo.missing_since, Cargo.shipping_list_codes).where(
-                tuple_(*keys).in_(chunk), Cargo.store_mapping_status == "mapped"
-            )
+            select(
+                *keys,
+                Cargo.last_seen_at,
+                Cargo.missing_since,
+                Cargo.shipping_list_codes,
+                Cargo.shipment_status,
+                Cargo.lingxing_status_name,
+            ).where(tuple_(*keys).in_(chunk), Cargo.store_mapping_status == "mapped")
         ).all()
         evidence: dict[tuple[str, str, str], dict[str, Dispatch]] = {}
         void_codes: dict[tuple[str, str, str], set[str]] = {}
@@ -138,7 +143,7 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
                 if value and value not in entry.numbers:
                     entry.numbers.append(value)
 
-        for account, store, sid, seen, missing, expected in cargos:
+        for account, store, sid, seen, missing, expected, status, status_name in cargos:
             key = (account, store, sid)
             lists = evidence.get(key, {})
             info = Shipping(message="领星已关联", last_seen_at=seen)
@@ -161,6 +166,13 @@ def attach_shipping(session: Session, rows: list["BoardRow"]) -> None:
                 elif any(d.shipped for d in lists.values()):
                     info.message = "部分发货"
             for row in targets[key]:
+                from app.modules.pmc_wfs.shipment_status import cancelled
+
+                if not missing and not cancelled(row.platform_status):
+                    if cancelled(status) or cancelled(status_name):
+                        row.platform_status = "CANCELLED"
+                    elif not row.platform_status:
+                        row.platform_status = status or status_name
                 row.shipping = info
                 if complete:
                     row.status = "shipped"

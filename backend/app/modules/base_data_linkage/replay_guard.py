@@ -121,7 +121,7 @@ def check_wfs(before, after, rates):
     from decimal import ROUND_HALF_UP
 
     from app.modules.warehouse_wfs.operating_rates import confirmed_nonstandard
-    from app.modules.warehouse_wfs.order_surcharge import checked_extra
+    from app.modules.warehouse_wfs.order_surcharge import checked_extra, uses_daily_average
 
     old = _daily_map(before)
     tag = "wfs_anomaly_period"
@@ -151,7 +151,7 @@ def check_wfs(before, after, rates):
             expected_extra = old[key].get("wfs_low_price_surcharge_amount")
             if expected_extra is None or expected_extra > (row["sales_qty"] or 0):
                 raise ValueError(ERROR)
-        if now and confirmed_nonstandard(rates, ident):
+        if now and confirmed_nonstandard(rates, ident) and not uses_daily_average(row):
             expected_extra = Decimal(0)
         if extra != expected_extra:
             raise ValueError(ERROR)

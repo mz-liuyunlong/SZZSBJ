@@ -95,7 +95,7 @@ def _snapshot(op, ticket):
 
 
 def release_holds(session, ident, ticket, reason_code):
-    """Only a proven pre-dispatch failure: the ticket's boxes go back to the packing order."""
+    """Release only after verified non-dispatch or whole-order cancellation."""
     count = session.scalar(
         select(func.count()).select_from(WfsBoxHold).where(WfsBoxHold.ticket_id == ticket.id)
     )
@@ -586,6 +586,7 @@ def _labels(factory, gateway, ident, ticket_id, snapshot, *, lease=None):
         op = session.get(WfsCreation, ident)
         if (
             ticket.error_code == "WFS_REVIEW_REQUIRED"
+            or ticket.result.get("cancel_pending")
             or delivery_state(ticket) != "ACCEPTED"
             or ticket.result.get("delivery_state") != "ACCEPTED"
             or not bound(op, ticket)

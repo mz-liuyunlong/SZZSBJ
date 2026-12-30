@@ -3,6 +3,7 @@
  * 换箱：从耗材清单选纸箱，尺寸带出不可改。快递袋可不选。 */
 import { Alert, Button, Checkbox, Col, Divider, Form, Input, InputNumber, Modal, Radio, Row, Select, Space, Typography, message, type FormInstance } from "antd";
 import { useState, type ReactNode } from "react";
+import { adjustCartons } from "./adjustCartons";
 import { formatMeasurement } from "./packingMeasurement";
 import { BackendRequestError } from "@/api/backendApi";
 import PackingPackageFields from "./PackingPackageFields";
@@ -42,6 +43,8 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
   const unpriced = new Set((lines ?? []).flatMap((l) => [l.packaging_mode === "replaced" ? l.carton_material_id : null, l.bag_material_id])
     .filter((id): id is string => !!id && byId.get(id)?.current_price === null));
   const total = (lines ?? []).reduce((n, line) => n + Number(line.boxes ?? 0) * Number(line.units_per_box ?? 0), 0);
+  const [adjusting, setAdjusting] = useState(false);
+  const [target, setTarget] = useState<number | null>(null);
   const estimate = estimateMaterialFee(lines, byId);
   const spec = row.lingxing_carton;
   // 只带入表单允许范围内的值（与下面各格子的校验一致）；0、超范围都不带（#434 审核 P2-1）。
@@ -71,6 +74,16 @@ export default function PackingWarehouseBoxForm({ row, form, scope, hideReason }
   };
   return <>{context}
     {unpriced.size > 0 && <Alert type="warning" showIcon message={`本单用到 ${unpriced.size} 种未设单价的耗材，打包费暂时算不出，请维护耗材清单的人去设置单价`} description={[...unpriced].map((id) => byId.get(id)?.spec).join("、")} style={{ marginBottom: 8 }} />}
+    <Button onClick={() => { setTarget(total); setAdjusting(true); }}>修改总数量</Button>
+    <Modal title="修改实装总数量" open={adjusting} onCancel={() => setAdjusting(false)} okText="应用到装箱" onOk={() => {
+      const next = adjustCartons(form.getFieldValue("lines") ?? [], target ?? 0);
+      if (!next) { void message.warning("请核对总数量，前面箱规保持不变，最后一行至少保留一件"); return; }
+      form.setFieldValue("lines", next);
+      setAdjusting(false);
+    }}>
+      <p>审批 {row.approved_quantity} 件，实际差异 {(target ?? 0) - row.approved_quantity} 件。只调整最后一行。单箱调整件数，多箱保持每箱件数，余数另列尾箱，请核实毛重后保存。</p>
+      <InputNumber aria-label="实际装箱总件数" min={1} max={1000000} precision={0} value={target} onChange={setTarget} />
+    </Modal>
     <Alert type={total > row.approved_quantity ? "error" : "info"} showIcon message={`审批 ${row.approved_quantity} 件 · 当前装箱 ${total} 件`} description="支持暂存实际装箱；少装在完成时选择原因，超量在完成时校验同 SKU 库存。原箱不收纸箱费，换箱按所选纸箱收费；快递袋一件一个，每箱袋数等于每箱件数。" />
     {query.error && <Alert type="warning" showIcon message="耗材清单加载失败，暂时不能选纸箱和快递袋" action={<Button size="small" onClick={() => void query.refetch()}>重试</Button>} />}
     <Form.List name="lines" rules={[{ validator: async (_, values) => { if (!values?.length || values.length > 20) throw new Error("需填写1至20行装箱"); } }]}>{(fields, { add, remove }, { errors }) => <>

@@ -12,11 +12,12 @@ class Strict(BaseModel):
 
 
 class PackingFilter(Strict):
+    returned_only: bool = False
     store_id: list[str] = Field(default_factory=list, max_length=50)
     overdue: Literal["all", "overdue", "not_overdue"] = "all"
     arrival: Literal["all", "full", "partial", "none", "unknown"] = "all"
     split_arrival: Literal["all", "yes", "no", "unknown"] = "all"
-    keyword: str = Field(default="", max_length=200)
+    keyword: str = Field(default="", max_length=1800)
     created_from: date | None = None
     created_to: date | None = None
 
@@ -55,6 +56,8 @@ class SplitLine(Strict):
 
 
 class Candidate(Strict):
+    review_reason: str | None = None
+    check_listing: bool = False
     id: UUID
     candidate_version: str
     source_account_ref: str
@@ -320,3 +323,16 @@ class ManualCommand(Strict):
 class ManualSubmitted(Strict):
     id: UUID
     status: Literal["pending"] = "pending"
+
+
+class ReviewCommand(Strict):
+    version: int = Field(strict=True, ge=1)
+    idempotency_key: UUID
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class ReapproveCommand(ReviewCommand):
+    store_id: str = Field(min_length=1, max_length=64)
+    item_id: str = Field(min_length=1, max_length=64)
+    listing_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    qty: int = Field(strict=True, ge=1, le=1000000)

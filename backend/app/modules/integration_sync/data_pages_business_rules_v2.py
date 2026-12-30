@@ -65,8 +65,6 @@ from app.modules.warehouse_wfs.actual_sales_cost_reader import (
 )
 
 DAILY_SALES_V2_VERSION = f"{BUSINESS_RULE_RUNNER_VERSION}+refund-v3-lpds+sampleguard-v5+c1"
-LOW_PRICE_DELIVERY_THRESHOLD = Decimal("10")
-LOW_PRICE_DELIVERY_SURCHARGE_PER_UNIT = Decimal("1")
 
 ORDER_SNAPSHOT_FIELDS = (
     "platform_order_no",
@@ -186,12 +184,7 @@ def _low_price_delivery_surcharge(
     - Sample-only rows and zero-quantity rows do not trigger this surcharge.
     """
 
-    if sales_qty <= 0:
-        return Decimal("0")
-    average_unit_price = sales_amount / sales_qty
-    if average_unit_price < LOW_PRICE_DELIVERY_THRESHOLD:
-        return sales_qty * LOW_PRICE_DELIVERY_SURCHARGE_PER_UNIT
-    return Decimal("0")
+    return lp.average_fee(sales_amount, sales_qty)
 
 
 def _estimated_refund_sales_amount(
@@ -1185,10 +1178,10 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         prior_charges=None,
     ):
         mart_rows = list(mart_rows)
-        order_prices = release_policy.use_order_prices()
+        order_prices = release_policy.ACTUAL_WFS_SALES_DATE_RELEASED
         evidence = (
             lp.load_day(self.session, self.source_account_ref, self.business_date, mart_rows)
-            if order_prices
+            if release_policy.use_order_prices()
             else {}
         )
         for row in mart_rows:
@@ -1311,6 +1304,10 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 low_price_surcharge, proof = lp.decide(
                     row, evidence.get(k), standard, old, sample_disputed or lp.disputed_sale(row)
                 )
+            elif release_policy.allow_wfs_period_write():
+                low_price_surcharge, proof = lp.operating(
+                    row, standard, old, sample_disputed, evidence.get(k)
+                )
             else:
                 low_price_surcharge = _low_price_delivery_surcharge(sales, sales_qty)
                 proof = None
@@ -1321,7 +1318,10 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 from app.modules.warehouse_wfs.rate_replay import refine_row
 
                 protected_base = refine_row(
-                    protected_rates, row, low_price_surcharge, sample_disputed
+                    protected_rates,
+                    row,
+                    lp.audit_extra(proof, low_price_surcharge),
+                    sample_disputed,
                 )
             if protected_base is not None:
                 # Apply once, before gross profit, ROI, margin and the SKU rollup.

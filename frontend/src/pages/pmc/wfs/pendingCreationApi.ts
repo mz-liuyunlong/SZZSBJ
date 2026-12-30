@@ -131,6 +131,7 @@ export interface PendingRow {
   completed_by_name: string | null;
 }
 export interface TicketRow {
+  cancellation?: "requested" | "verifying" | "blocked" | "cancelled" | null;
   operation_id: string; order_id: string; ticket_id: string; number: number;
   inbound_order_id: string | null; state: string; status_label: string;
   pks: string[]; skus: string[]; store_id: string | null; store_name: string | null;

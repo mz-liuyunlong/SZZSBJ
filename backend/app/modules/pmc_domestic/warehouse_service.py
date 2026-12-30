@@ -364,7 +364,7 @@ class WarehouseService:
 
     def order(self, ident, accounts):
         row = self.repo.order(ident, accounts)
-        if row is None or row.status != "approved":
+        if row is None or row.status != "approved" or row.snapshot_json.get("review_reason"):
             missing()
         return row
 
@@ -418,6 +418,7 @@ class WarehouseService:
                 PackingOrder.source_account_ref.in_(accounts),
                 PackingOrder.warehouse_id == "16168",
                 PackingOrder.status == "approved",
+                PackingOrder.snapshot_json["review_reason"].as_string().is_(None),
             )
             .order_by(PackingOrder.created_at.desc())
         )
@@ -504,7 +505,7 @@ class WarehouseService:
                 )
             ):
                 conflict("IDEMPOTENCY_KEY_REUSED")
-            if order.status != "approved":
+            if order.status != "approved" or order.snapshot_json.get("review_reason"):
                 conflict("ORDER_STATE_CHANGED")
             if order.version != cmd.expected_version:
                 conflict("ORDER_VERSION_CHANGED")

@@ -4,19 +4,24 @@ import { Alert, Button, Descriptions, Drawer, Empty, Table, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { approvalErrorText, getPackingEvents, type PackingOrder } from "./packingApprovalApi";
-interface Props { open: boolean; onClose: () => void; rows: PackingOrder[]; total: number; page: number; onPage: (page: number) => void; loading: boolean; error: unknown; retry: () => void; scope: string }
+import { ReviewOrderModal } from "./ReviewOrderModal";
+interface Props { canApprove?: boolean; canReject?: boolean; saved?: (notice: string) => void; open: boolean; onClose: () => void; rows: PackingOrder[]; total: number; page: number; onPage: (page: number) => void; loading: boolean; error: unknown; retry: () => void; scope: string }
 export default function PackingApprovalHistory(p: Props) {
+  const [review, setReview] = useState<PackingOrder>();
   const [selected, setSelected] = useState<PackingOrder>();
   const events = useQuery({ queryKey: ["packing-events", p.scope, selected?.id], queryFn: ({ signal }) => getPackingEvents(selected!.id, signal), enabled: !!selected && p.open });
-  return <Drawer title="打包审批记录（本地验证）" open={p.open} onClose={p.onClose} width={980}>
+  return <Drawer title="打包审批记录（退回待审优先）" open={p.open} onClose={p.onClose} width={980}>
     {p.error ? <Alert type="error" message={approvalErrorText(p.error)} action={<Button onClick={p.retry}>重试</Button>} /> : null}
     <Table<PackingOrder> rowKey="id" size="small" loading={p.loading} dataSource={p.error ? [] : p.rows}
       pagination={{ current: p.page, pageSize: 20, total: p.total, onChange: p.onPage }} locale={{ emptyText: <Empty description="暂无审批记录" /> }} columns={[
         { title: "打包单号", render: (_, r) => r.pk ?? "驳回（未发PK）" },
         { title: "入库单 / SKU", render: (_, r) => `${r.snapshot.inbound_order_sn} / ${r.snapshot.sku}` },
-        { title: "状态", render: (_, r) => <Tag color={r.status === "approved" ? "success" : "error"}>{r.status === "approved" ? "已通过" : r.status === "voided" ? "已作废" : "已驳回"}</Tag> },
+        { title: "状态", render: (_, r) => r.snapshot.review_reason ? <Tag color="orange" title={r.snapshot.review_reason}>退回待审</Tag> : <Tag color={r.status === "approved" ? "success" : "error"}>{r.status === "approved" ? "已通过" : r.status === "voided" ? "已作废" : "已驳回"}</Tag> },
+        { title: "操作", render: (_, r) => r.status === "approved" && (r.snapshot.review_reason ? p.canApprove : p.canReject) ?
+          <Button onClick={() => setReview(r)}>{r.snapshot.review_reason ? "修改并重新审批" : "驳回修改"}</Button> : null },
         { title: "数量", dataIndex: "qty" }, { title: "记录", render: (_, r) => <Button onClick={() => setSelected(r)}>查看审计</Button> },
       ]} />
+    {review && p.open && <ReviewOrderModal row={{ ...review, gtin: review.snapshot.gtin }} action={review.snapshot.review_reason ? "reapprove" : "return"} close={() => setReview(undefined)} saved={notice => { setReview(undefined); p.saved?.(notice); }} />}
     <Drawer title="审批审计" open={!!selected && p.open} onClose={() => setSelected(undefined)} width={620}>
       {selected && <Descriptions column={1} items={[
         { key: "pk", label: "打包单", children: selected.pk ?? "未发号" },

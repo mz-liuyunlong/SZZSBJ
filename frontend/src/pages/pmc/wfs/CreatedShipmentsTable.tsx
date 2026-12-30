@@ -4,13 +4,15 @@ import { Button, Pagination, Space, Tag, Tooltip } from "antd";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import { REPORT_TABLE_PAGE_SIZE_OPTIONS } from "@/components/report-table/pagination";
 import EmptyState from "@/shared/states/EmptyState";
-import { ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
+import { cancelled, cancelling, ready, platformStatus, dispatchGroup, dispatchText, labelName, time, typeName } from "./createdShipmentsApi";
 import type { BoardRow } from "./pendingCreationApi";
 
 type Props = {
   rows: BoardRow[]; total: number; loading: boolean; error?: string; busy: boolean;
   page: number; size: number; onPage: (page: number, size: number) => void;
   selected: string[]; select: (ids: string[]) => void;
+  cancel?: (row: BoardRow) => void;
+  refreshStatus?: (row: BoardRow) => void;
   may: (action: string) => boolean; open: (row: BoardRow) => void;
   file: (rows: BoardRow[], action: "download" | "print") => void;
 };
@@ -41,7 +43,7 @@ export default function CreatedShipmentsTable(p: Props) {
   const canSelect = p.may("download") || p.may("print");
   const columns: ProColumns<Row>[] = [
     { title: "来源 / 系统打包单", width: 172, onCell: merge, render: (_, r) => <>
-      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag>{sub(platformStatus(r))}</> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
+      {r.source === "lingxing" ? <><Tag color="cyan">领星历史</Tag></> : <strong>{r.pk}</strong>}{r.business_test && <Tag color="orange">测试</Tag>}
       {r.uniform && sub(typeName(r))}
       {(r.group_count ?? 1) > 1 && <Tag color="blue" bordered={false}>{r.summary}</Tag>}
       {r.span > 1 && sub(r.groupTotal)}
@@ -56,6 +58,17 @@ export default function CreatedShipmentsTable(p: Props) {
       <Button type="link" size="small" onClick={() => p.open(r)}>{r.shipment_id ?? "待返回"}</Button>
       {!r.uniform && sub(typeName(r))}{sub(time(r.sort_at))}
     </> },
+    { title: "平台状态", width: 130, render: (_, r) => <Space direction="vertical" size={0}>
+      <Tag color={cancelled(r) ? "red" : "default"}>{platformStatus(r) || "待返回"}</Tag>
+      {r.ticket?.cancellation === "requested" && <Tag>取消待处理</Tag>}
+      {r.ticket?.cancellation === "verifying" && <Tag>取消待核验</Tag>}
+      {r.ticket?.cancellation === "blocked" && <Tag>不符合取消条件</Tag>}
+      {r.ticket?.inbound_order_id && !!r.ticket.shipments?.length && !r.ticket.cancellation && !cancelled(r)
+        && r.source !== "lingxing" && p.may("cancel") && p.cancel &&
+        <Button size="small" danger type="link" disabled={p.busy} onClick={() => p.cancel?.(r)}>取消整单</Button>}
+      {r.ticket && r.source !== "lingxing" && p.may("reconcile") && p.refreshStatus &&
+        <Button size="small" type="link" disabled={p.busy} onClick={() => p.refreshStatus?.(r)}>刷新状态</Button>}
+    </Space> },
     { title: "目的仓 FC", width: 232, render: (_, r) => <>{r.fc ?? "—"}<div><DestinationTags info={r.destination_info} /></div></> },
     { title: "箱数 / 件数", width: 133, render: (_, r) => <>
       <strong>{r.shipment_boxes ?? "—"}</strong> 箱 / {r.shipment_units ?? "—"} 件
@@ -79,7 +92,7 @@ export default function CreatedShipmentsTable(p: Props) {
     </> },
     { title: "操作", fixed: "right", width: 193, render: (_, r) => <Space size={0} wrap>
       <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>详情</Button>
-      {r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
+      {!cancelled(r) && !cancelling(r) && r.source !== "lingxing" && r.label_state === "FAILED" && p.may("labels") &&
         <Button type="link" size="small" disabled={p.busy} onClick={() => p.open(r)}>补取箱唛</Button>}
       {ready(r) && p.may("download") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "download")}>下载箱唛</Button>}
       {ready(r) && p.may("print") && <Button size="small" type="link" disabled={p.busy} onClick={() => p.file([r], "print")}>打印</Button>}

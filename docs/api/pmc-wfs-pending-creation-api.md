@@ -118,3 +118,9 @@ POST inbound-preview 的每个方案按目的仓返回 destination_info。GET ro
 - route_status 对应 destination_info.status。normal 为去除首尾空白且转大写后等于 LAX2T，exception 为其他非空仓码，pending 为缺失。
 - warehouse_kind 对应 kind，取 standard、bulky 或 unknown。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
 - 沿用原店铺与账号范围、查看和预览权限。无需新权限。筛选参数不合法返回 422。创建请求、费用计算、地址、任务和审计不变。
+
+### 整票回查
+POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/refresh`，需要页面查看和 reconcile 权限，按账号、店铺限制。返回 ticket_id、statuses、released_boxes、cancelled。409 表示关联或回查不完整，502/503 表示平台不可用。仅 Walmart 全部子货件已取消时原子释放本票占箱并记录 shipment_status。已取消再次刷新释放 0 箱。回退代码不会恢复占箱。
+
+### 取消整张入仓单
+POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/cancel`。需查看和 action:pmc:wfs-pending-packing:cancel，沿用账号店铺范围。提交 inbound_order_id、完整 shipment_ids、reason、confirmed=true，返回 ticket_id 和 state。requested 待任务回查审批条件，verifying 已进入发送阶段，cancelled 已取消。列表 cancellation=blocked 表示状态不允许。403 权限不足，409 单号、占箱或范围已变化，422 参数无效，503 任务或网关不可用。

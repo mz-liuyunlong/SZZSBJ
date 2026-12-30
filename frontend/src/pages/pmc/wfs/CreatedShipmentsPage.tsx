@@ -1,5 +1,7 @@
 import { DestinationTags, WarehouseFilters } from "./DestinationTags";
 import { DownloadOutlined, PrinterOutlined } from "@ant-design/icons";
+import { cancelShipment, refreshShipment } from "./createdShipmentsApi";
+import { Checkbox } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, DatePicker, Input, Modal, Table, Select, Space, Typography, message } from "antd";
 import dayjs from "dayjs";
@@ -35,6 +37,8 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
   const [paging, setPaging] = useState({ page: 1, size: 20 });
   const [selected, select] = useState<string[]>([]);
   const [record, open] = useState<BoardRow>();
+  const [target, setTarget] = useState<BoardRow>();
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const may = (action: string) => permissions.includes("*") || permissions.includes("action:pmc:wfs-pending-packing:" + action);
@@ -58,6 +62,28 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
     select([]);
     await Promise.all([client.invalidateQueries({ queryKey: base }), client.invalidateQueries({ queryKey: ["wfs-pending-creation", scope] })]);
   };
+  async function approveCancellation() {
+    if (!target || !reason.trim() || lock.current || !may("cancel")) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      const { data } = await cancelShipment(target, reason);
+      setTarget(undefined);
+      void messages.info(data.state === "cancelled" ? "整单已取消" : "已申请取消，平台核实整单取消后才可重建。");
+      await refresh();
+    } catch { void messages.error("取消申请未确认，请刷新原单并核实网关及权限。"); }
+    finally { lock.current = false; setBusy(false); }
+  }
+  async function refreshStatus(row: BoardRow) {
+    if (lock.current) return;
+    lock.current = true; setBusy(true);
+    try {
+      const { data } = await refreshShipment(row);
+      await refresh();
+      void messages.success(data.cancelled ? (data.released_boxes ? "已取消，已退回 " + data.released_boxes + " 箱" : "已取消，箱子已退回") : "平台状态已更新");
+    } catch { void messages.error("未能核实整票状态，请稍后刷新。"); }
+    finally { lock.current = false; setBusy(false); }
+  }
   async function file(items: BoardRow[], action: "download" | "print") {
     if (lock.current || !may(action) || !items.length || !items.every(ready)) return;
     lock.current = true;
@@ -90,6 +116,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         <div className="wfs-create__toolbar" role="search" aria-label="已创建货件筛选">
           <Select allowClear showSearch optionFilterProp="label" aria-label="店铺" placeholder="全部店铺" style={{ width: 185 }}
             options={stores.data?.data.stores} loading={stores.isFetching} value={filters.store_id} onChange={store_id => update({ store_id, destination: undefined })} />
+          <Checkbox checked={!!filters.cancelled_only} onChange={e => update({ cancelled_only: e.target.checked })}>仅看已取消</Checkbox>
           <Select allowClear aria-label="货件类型" placeholder="全部货件类型" value={filters.shipment_type}
             options={options({ normal: "普通货件", its: "ITS 中转" })} onChange={shipment_type => update({ shipment_type, destination: undefined })} />
           <Select allowClear aria-label="发货状态" placeholder="发货状态" value={filters.dispatch_filter}
@@ -118,11 +145,19 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         </div>
         {error && <Alert type="error" message={error} action={<Button onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
-          <CreatedShipmentsTable {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
+          <CreatedShipmentsTable cancel={row => { setReason(""); setTarget(row); }} refreshStatus={refreshStatus} {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
             selected={selected} select={select} busy={busy || list.isFetching} may={may} open={open} file={file} onPage={changePage} />
         </div>
       </Card>
     </div>
+    {target?.ticket && <Modal open title="审批取消整张 Walmart 入仓单" okText="确认取消整单" cancelText="返回"
+      okButtonProps={{ danger: true, disabled: !reason.trim() }} confirmLoading={busy}
+      onCancel={() => { if (!busy) setTarget(undefined); }} onOk={approveCancellation}>
+      <p>{target.store_name} · {target.ticket.inbound_order_id} · {target.ticket.boxes} 箱</p>
+      <p>影响全部子货件 {target.ticket.shipments?.map(s => s.shipment_id).join("、")}</p>
+      <Alert type="warning" message="平台取消后无法撤销。核实全部取消后，需在待创建货件重新建单并更换箱唛。" />
+      <Input.TextArea placeholder="请填写取消原因" maxLength={300} value={reason} onChange={e => setReason(e.target.value)} />
+    </Modal>}
     {record?.source === "lingxing" && <Modal open width={820} footer={null}
       title={`领星历史货件 · ${record.shipment_id}`} onCancel={() => open(undefined)}>
       <p>{record.store_name ?? record.store_id} · {record.fc ?? "目的仓未知"} <DestinationTags info={record.destination_info} /> · {platformStatus(record) || "状态未知"}</p>

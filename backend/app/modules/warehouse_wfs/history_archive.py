@@ -7,6 +7,7 @@ from datetime import UTC, date
 from decimal import Decimal
 from types import SimpleNamespace
 
+from app.modules.warehouse_wfs.history_fee_basis import ORDER_EXTRA_SQL
 from app.modules.warehouse_wfs.lingxing_order_price import _positive, _value, from_order
 
 # BEGIN SHARED
@@ -127,11 +128,11 @@ WITH wanted AS MATERIALIZED (
 SELECT row_to_json(r) FROM (SELECT * FROM sales JOIN charges USING(ac,st,it,sk,pn,qty,fee)
  WHERE per_po=1 AND per_customer=1 AND customer<>'' AND period<>'') r
 """
-DAILY_SQL = """
+DAILY_SQL = f"""
 WITH wanted AS (SELECT DISTINCT * FROM jsonb_to_recordset(CAST(:scope AS jsonb))
  AS t(ac text, st text, it text, sk text))
 SELECT json_build_array(ac,st,it,sk,d.business_date_la,min(d.sales_qty),
- min(d.sales_amount),min(d.wfs_low_price_surcharge_amount),trim(min(d.local_sku)))
+ min(d.sales_amount),min({ORDER_EXTRA_SQL}),trim(min(d.local_sku)))
 FROM wanted JOIN mart_daily_sales_item_day d ON d.source_account_ref=ac AND d.store_id=st
  AND d.item_id=it AND trim(d.msku)=sk
 WHERE d.business_date_la<=CAST(:until AS date)

@@ -8,7 +8,8 @@ export function boxRows(row: BoardRow): BoxRow[] {
   const pending = row.pending;
   const set = pending?.order.box_set;
   if (!pending || !set?.lines || set.lines.length < 2) return [row];
-  return [...set.lines].sort((a, b) => a.line_no - b.line_no).map((line, index, lines) => {
+  const visible = set.lines.filter(line => pending.blocked_reasons.length || pending.available_by_line?.[line.id] !== 0);
+  return visible.sort((a, b) => a.line_no - b.line_no).map((line, index, lines) => {
     const available = pending.available_by_line?.[line.id] ?? (pending.occupied_boxes ? 0 : line.boxes);
     const boxes = pending.blocked_reasons.length ? 0 : available;
     const units = boxes * line.units_per_box;

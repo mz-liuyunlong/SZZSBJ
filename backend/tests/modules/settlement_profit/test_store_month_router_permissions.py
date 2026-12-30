@@ -213,3 +213,25 @@ def test_summary_compression_and_batch_limit(client_for, monkeypatch):
     assert compressed.json()["data"]["page_size"] == 2000
     assert int(compressed.headers["content-length"]) < len(plain.content)
     assert client.get(path + "2001").status_code == 422
+
+
+def test_paged_summary_contract(client_for, monkeypatch):
+    seen = {}
+
+    def summary(session, **kwargs):
+        seen.update(kwargs)
+        return SummaryData(
+            items=[], total=0, page=1, page_size=100, store_columns=[], totals={}, months=[]
+        )
+
+    monkeypatch.setattr(sp_router.service, "summary", summary)
+    path = "/api/finance/settlement-profit/summary?bill_month=2026-11-01&currency=CNY"
+    client = client_for(user(READ))
+    assert client.get(path).status_code == 422
+    path += "&platform_view=true"
+    assert client.get(path + "&sort_key=other&sort_order=ascend").status_code == 422
+    assert client.get(path + "&sort_key=quantity").status_code == 422
+    assert client.get(path + "&sort_key=quantity&sort_order=descend").status_code == 200
+    assert seen["presentation"].descending
+    assert client.get(path + "&detail=" + "a" * 64).status_code == 409
+    assert client_for(user()).get(path + "&detail=" + "a" * 64).status_code == 403

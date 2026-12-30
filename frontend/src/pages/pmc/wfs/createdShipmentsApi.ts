@@ -6,6 +6,7 @@ import { pendingPrefix, type BoardRow, type BoardRowList } from "./pendingCreati
 export type Dispatch = "unlinked" | "linked" | "shipped";
 export type Summary = "all" | Dispatch | "attention";
 export type Filters = DestinationFilters & {
+  cancelled_only?: boolean;
   store_id?: string; shipment_type?: "normal" | "its"; destination?: string;
   dispatch_filter?: Dispatch; label_filter?: "attention" | "ready" | "printed";
   created_from?: string; created_to?: string; keyword?: string;
@@ -16,7 +17,7 @@ export async function createdList(filters: Filters, page: number, size: number, 
   const params = new URLSearchParams({ created_only: "true", page: String(page), page_size: String(size) });
   params.append("statuses", "created");
   params.append("statuses", "shipped");
-  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, String(value));
   const { data } = await backendRequest<Result>(`${pendingPrefix}/rows?${params}`, { signal });
   if (!data.created_counts || data.items.some(r => !["created", "shipped"].includes(r.status))) {
     throw new Error("已创建货件接口版本不匹配");
@@ -36,8 +37,9 @@ export const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", 
 }).format(new Date(v)) : "—";
 
 export const dispatchName = { unlinked: "待关联发货单", linked: "已关联待发货", shipped: "已发货" };
-export const ready = (r: BoardRow) => r.source !== "lingxing" && !!r.ticket?.operation_id && !!r.shipment_id && r.label_state === "READY";
-export const labelName = (r: BoardRow) => r.source === "lingxing" ? "不适用" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
+export const cancelled = (r: BoardRow) => ["CANCELLED", "CANCELED", "已取消"].includes(r.platform_status?.trim().toUpperCase() ?? "");
+export const ready = (r: BoardRow) => !cancelled(r) && !cancelling(r) && r.source !== "lingxing" && !!r.ticket?.operation_id && !!r.shipment_id && r.label_state === "READY";
+export const labelName = (r: BoardRow) => cancelling(r) ? "暂停使用" : r.source === "lingxing" ? "不适用" : cancelled(r) ? "已失效" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
   : r.label_state === "FAILED" ? "待补取" : "获取中";
 export const dispatchGroup = (r: BoardRow): Dispatch => r.status === "shipped" ? "shipped"
   : r.shipping?.dispatches.length ? "linked" : "unlinked";
@@ -49,7 +51,7 @@ const statuses: Record<string, string> = {
   CLOSED: "已关闭", CANCELLED: "已取消", CANCELED: "已取消", AWAITING_DELIVERY: "待到货",
   RECEIVING_IN_PROGRESS: "收货中", PENDING_SHIPMENT_DETAILS: "待补发货信息",
 };
-export const platformStatus = (r: BoardRow) => r.platform_status ? statuses[r.platform_status] ?? r.platform_status : "";
+export const platformStatus = (r: BoardRow) => cancelled(r) ? "已取消" : r.platform_status ? statuses[r.platform_status] ?? r.platform_status : "";
 export const typeName = (r: BoardRow) => r.shipment_type === "its" ? "ITS 中转" : r.shipment_type === "normal" ? "普通货件" : "待核实";
 
 export async function exportRows(rows: BoardRow[]) {
@@ -63,4 +65,22 @@ export async function exportRows(rows: BoardRow[]) {
   })));
   xlsx.utils.book_append_sheet(book, sheet, "已创建货件");
   xlsx.writeFile(book, "WFS已创建货件.xlsx");
+}
+
+export function refreshShipment(row: BoardRow) {
+  if (!row.ticket || row.source === "lingxing") throw new Error("无本地创建记录");
+  return backendRequest<{ cancelled: boolean; released_boxes: number }>(
+    pendingPrefix + "/creation-operations/" + encodeURIComponent(row.ticket.operation_id) + "/tickets/" + encodeURIComponent(row.ticket.ticket_id) + "/refresh", { method: "POST" });
+}
+
+export const cancelling = (row: BoardRow) => ["requested", "verifying"].includes(row.ticket?.cancellation ?? "");
+
+export function cancelShipment(row: BoardRow, reason: string) {
+  const t = row.ticket;
+  if (!t || !t.shipments?.length || row.source === "lingxing") throw new Error("无本地创建记录");
+  return backendRequest<{ state: string }>(
+    pendingPrefix + "/creation-operations/" + encodeURIComponent(t.operation_id) + "/tickets/" + encodeURIComponent(t.ticket_id) + "/cancel", {
+      method: "POST",
+      body: JSON.stringify({ inbound_order_id: t.inbound_order_id, shipment_ids: t.shipments.map(s => s.shipment_id), reason: reason.trim(), confirmed: true }),
+    });
 }
