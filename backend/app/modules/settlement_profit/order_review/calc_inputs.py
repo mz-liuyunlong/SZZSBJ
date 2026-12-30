@@ -14,7 +14,8 @@ from typing import Final
 # 2026-12-21.1：WFS 扣费行履约归类、同组 PO 补齐、自发货尾程币种和计费件数修复。
 # 2026-12-13.1：成本来源认「发货单:单号」新写法（领星 12-12 改的）；
 # 2026-12-12.2：商品无负责人不再待审；.1：退款行按 0、沃尔玛责任退货重新上架费不进订单行
-CALC_VERSION: Final = "2026-12-21.1"
+# 2026-12-30.1：自发货采购与头程按海外仓实际出库流水。
+CALC_VERSION: Final = "2026-12-30.1"
 
 # 成本计价流水：`DbLookups.flow_segments` 只读出库方向（quantity < 0）、带订单号的现行行，
 # 按订单号 + 店铺（或店铺为空）+ GTIN 过滤，读下面这些列。行顺序（source_item_ordinal）、
@@ -85,6 +86,7 @@ OUTBOUND_CALC_COLUMNS: Final[tuple[str, ...]] = (
     "outbound_at",
 )
 OUTBOUND_ITEM_CALC_KEYS: Final[tuple[str, ...]] = (
+    "seller_statement",
     "seller_sku",
     "count",
     "apportion_freight",

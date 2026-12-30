@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from functools import partial
 from typing import Any, Protocol
@@ -17,8 +17,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.integrations.lingxing.client import LingxingRawEnvelope
+from app.integrations.lingxing.pmc_domestic_contracts import WAREHOUSE_STATEMENT_ENDPOINT
 from app.modules.integration_sync.fin_shipping_catalog import FIN_WMS_OUTBOUND_SYNC_SPEC
+from app.modules.integration_sync.handlers import seller_statement_cost as statement
 from app.modules.integration_sync.handlers.lingxing_fin_sync_base import (
+    SHANGHAI,
     FinSyncError,
     FinSyncHandlerBase,
     decimal_or_none,
@@ -61,6 +64,16 @@ _ITEM_KEYS = (
 
 
 class FinWmsOrderPageClient(Protocol):
+    def fetch_inbound_page(
+        self,
+        *,
+        api_path: str,
+        body: dict[str, Any],
+        source_account_ref: str,
+        run_id: str,
+        work_item_id: str,
+    ) -> LingxingRawEnvelope: ...
+
     def fetch_fin_wms_order_page(
         self,
         *,
@@ -125,6 +138,69 @@ class LingxingFinWmsOutboundSyncHandler(FinSyncHandlerBase):
     spec = FIN_WMS_OUTBOUND_SYNC_SPEC
     handler_key = FIN_WMS_OUTBOUND_SYNC_SPEC.handler_key
 
+    def _statements(
+        self,
+        run: IntegrationSyncRun,
+        client: FinWmsOrderPageClient,
+        policy: RawRetentionPolicy,
+        store_id: str,
+        window: statement.Window,
+        max_pages: int,
+    ) -> statement.Index:
+        wid, start, end = window
+        rows: dict[str, dict[str, Any]] = {}
+        expected = None
+        for page_no in range(1, max_pages + 1):
+            offset = len(rows)
+            body = dict(
+                wids=wid,
+                start_date=start.isoformat(),
+                end_date=end.isoformat(),
+                sub_types="3801",
+                offset=offset,
+                length=200,
+            )
+            work = self._start_work_item(
+                run,
+                scope_key=f"{store_id}:fbm:{wid}:{start}:{offset}",
+                safe_params={"api_path": WAREHOUSE_STATEMENT_ENDPOINT, **body},
+                offset=offset,
+                length=200,
+            )
+            fetch = partial(
+                client.fetch_inbound_page,
+                api_path=WAREHOUSE_STATEMENT_ENDPOINT,
+                body=body,
+                source_account_ref=run.source_account_ref,
+                run_id=str(run.id),
+                work_item_id=str(work.id),
+            )
+            payload, ref = self._fetch_and_store(
+                run, work, policy, partial(_statement_evidence, fetch)
+            )
+            page = response_list(payload, "data")
+            total = response_total(payload, "total")
+            valid = page is not None and total is not None and expected in (None, total)
+            for row in page or []:
+                key = statement.clean(row.get("statement_id"))
+                if not key or key in rows or statement.clean(row.get("wid")) != wid:
+                    valid = False
+                    break
+                rows[key] = row
+            if (
+                not valid
+                or total is None
+                or len(rows) > total
+                or (len(rows) < total and (not page or page_no >= max_pages))
+            ):
+                self._fail_work(run, work, "SYNC_FIN_FBM_INCOMPLETE")
+                raise FinSyncError("SYNC_FIN_FBM_INCOMPLETE")
+            expected = total
+            self._finish_work(run, work, ref, seen=len(page or []), written=0)
+            if len(rows) == total:
+                return statement.index_statements(list(rows.values()))
+        raise FinSyncError("SYNC_FIN_FBM_TOO_MANY_PAGES")
+
     def _sync_store(
         self,
         run: IntegrationSyncRun,
@@ -136,6 +212,8 @@ class LingxingFinWmsOutboundSyncHandler(FinSyncHandlerBase):
         page_size: int,
         max_pages: int,
     ) -> None:
+        cache: dict[statement.Window, statement.Index | None] = {}
+        today = self._now().astimezone(SHANGHAI).date()
         seen_total = 0
         previous_codes: set[str] = set()
         for page_no in range(1, max_pages + 1):
@@ -193,6 +271,25 @@ class LingxingFinWmsOutboundSyncHandler(FinSyncHandlerBase):
                 # 领星说还有，却给了空页：数据没拉齐，这页和这家店都不能记成功。
                 self._fail_work(run, work, "SYNC_FIN_WMS_INCOMPLETE")
                 raise FinSyncError("SYNC_FIN_WMS_INCOMPLETE")
+            # 出库单仍按原分页提交。流水请求失败不能阻断物流费同步，也不能发布半页成本。
+            failed = []
+            for value in values:
+                if value is None or (window := statement.window(value, today)) is None:
+                    continue
+                if window not in cache:
+                    try:
+                        cache[window] = self._statements(
+                            run, client, policy, store.store_id, window, max_pages
+                        )
+                    except FinSyncError:
+                        cache[window] = None
+                index = cache[window]
+                if index is not None:
+                    statement.attach(value, window[0], index)
+                else:
+                    failed.append(value)
+            if failed:
+                _retain_previous_costs(self.session, failed)
             written = _upsert_wms_orders(
                 self.session,
                 [value for value in values if value is not None],
@@ -203,8 +300,54 @@ class LingxingFinWmsOutboundSyncHandler(FinSyncHandlerBase):
             self._finish_work(run, work, ref, seen=len(rows), written=written)
             seen_total += len(rows)
             if not rows or (total is not None and seen_total >= total):
+                if None in cache.values():
+                    raise FinSyncError("SYNC_FIN_FBM_INCOMPLETE")
                 return
         raise FinSyncError("SYNC_FIN_WMS_TOO_MANY_PAGES")
+
+
+def _statement_evidence(fetch: Callable[[], LingxingRawEnvelope]) -> LingxingRawEnvelope:
+    envelope = fetch()
+    payload = envelope.response_json
+    rows = response_list(payload, "data")
+    safe: dict[str, Any] = (
+        {"code": payload.get("code"), "total": payload.get("total")}
+        if isinstance(payload, dict)
+        else {}
+    )
+    if rows is not None:
+        safe["data"] = [{k: r[k] for k in statement.FIELDS if k in r} for r in rows]
+    return envelope.model_copy(update={"response_json": safe})
+
+
+def _retain_previous_costs(session: Session, failed: list[dict[str, Any]]) -> None:
+    first = failed[0]
+    old = {
+        o.outbound_order_no: o
+        for o in session.scalars(
+            select(FinWmsOutboundOrder).where(
+                FinWmsOutboundOrder.source_account_ref == first["source_account_ref"],
+                FinWmsOutboundOrder.store_id == first["store_id"],
+                FinWmsOutboundOrder.outbound_order_no.in_([v["outbound_order_no"] for v in failed]),
+            )
+        )
+    }
+
+    def identity(items: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+        return [tuple(i.get(k) for k in ("wod_id", "seller_sku", "sku", "count")) for i in items]
+
+    for value in failed:
+        prev = old.get(value["outbound_order_no"])
+        if (
+            prev is None
+            or prev.platform_order_no != value["platform_order_no"]
+            or identity(prev.items) != identity(value["items"])
+        ):
+            continue
+        for item, before in zip(value["items"], prev.items, strict=True):
+            cost = before.get("seller_statement")
+            if cost and cost["wid"] == statement.clean(value["raw_row"].get("wid")):
+                item["seller_statement"] = cost
 
 
 def _calc_view(value: Mapping[str, Any]) -> tuple[object, ...]:

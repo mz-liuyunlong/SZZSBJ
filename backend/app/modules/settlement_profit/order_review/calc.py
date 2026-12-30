@@ -53,6 +53,7 @@ from app.modules.settlement_profit.order_review.rules import (
     bill_month_of,
     compute_line,
     group_order_rows,
+    prepare_seller_quantities,
     qty,
     review_hash,
     review_hash_of,
@@ -154,7 +155,11 @@ def _outbound_item(item: dict[str, Any]) -> OutboundItem:
     """
     msku = item.get("seller_sku")
     currency = item.get("logistics_freight_currency_code")
+    cost = item.get("seller_statement") or {}
     return OutboundItem(
+        purchase_cny=_decimal(cost.get("single_cg_price")),
+        head_cny=_decimal(cost.get("head_stock_price")),
+        statement_ids=tuple(cost.get("statement_ids") or ()),
         msku=str(msku).strip() if msku not in (None, "") else None,
         count=_decimal(item.get("count")),
         apportion_freight=_decimal(item.get("apportion_freight")),
@@ -852,6 +857,7 @@ class OrderReviewCalculator:
                 status="unchanged",
                 fingerprint=fingerprint,
             )
+        prepare_seller_quantities(groups, lookups)
         lines = []
         for group in groups:
             lines.append(compute_line(group, store_id=store_id, lookups=lookups, settings=settings))
