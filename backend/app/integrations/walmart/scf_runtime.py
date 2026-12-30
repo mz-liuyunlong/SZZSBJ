@@ -265,6 +265,9 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
         scoped = os.environ.get("SZZSBJ_WALMART_STORE_REPLAY") == "1"
         if probe and not scoped:
             raise ContractError("WALMART_SELLER_BINDING_REQUIRED")
+        ceiling = _max_risk_from_env(write_mode)
+        if probe and ceiling != "write":
+            raise ContractError("WALMART_ENROLLMENT_WRITE_REQUIRED")
         bound = _BoundSeller(secrets, gate, probe or scoped)
         transport = _transport_from_env(
             store=store, secrets=bound, signed=True, write_mode=write_mode
@@ -274,7 +277,7 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             store_allowlist=frozenset({store}),
             transport=transport,
             verifier=verifier,
-            max_risk=_max_risk_from_env(write_mode),
+            max_risk=ceiling,
             authorize_signed=authorize_signed,
             shared_contract_policy=True,
         )
@@ -291,7 +294,14 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             )
             if re.fullmatch("[1-9][0-9]*", str(version)):
                 reply["executor_version"] = str(version)
-                if bound.verified:
+                if probe and bound.verified:
+                    from app.integrations.walmart import file_stage
+
+                    rid = event["auth"]["request_id"]
+                    file_stage.probe_upload(store, rid, executor=True)
+                    reply["stage_proof"] = file_stage.write_response(
+                        store, rid, [store, rid, ceiling]
+                    )
                     reply["seller_client_sha256"] = bound.verified
                     reply["probe_id"] = event["auth"]["request_id"]
         return reply

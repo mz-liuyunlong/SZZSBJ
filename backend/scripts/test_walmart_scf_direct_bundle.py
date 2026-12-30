@@ -117,13 +117,13 @@ os.environ["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"] = json.dumps({
     signer.kid: signer.public_key_b64()
 })
 
-def event_for(key, params, body=None, approval_ref=None):
+def event_for(key, params, body=None, approval_ref=None, uid="sync"):
     req = registry.prepare(key, params=params, body=body, allow_writes=True)
     auth = signer.sign(
         store_code=STORE, function_name=FUNCTION, contract=req.contract,
         method=req.method, path=req.path, params=req.params or {},
         body=req.body, response_kind=req.response_kind,
-        actor={"kind": "system", "uid": "enrollment"},
+        actor={"kind": "system", "uid": uid},
         approval_ref=approval_ref, ttl_seconds=120,
         issued_at=int(time.time()), request_id=uuid4().hex,
     )
@@ -133,7 +133,7 @@ def event_for(key, params, body=None, approval_ref=None):
         "method": req.method, "path": req.path, "params": dict(req.params or {}),
         "body": req.body, "accept": req.response_kind,
         "risk": risk_for(req.method, key), "approval_ref": approval_ref,
-        "actor": {"kind": "system", "uid": "enrollment"}, "auth": auth,
+        "actor": {"kind": "system", "uid": uid}, "auth": auth,
     }
 
 samples = {
@@ -149,10 +149,6 @@ for key, params in samples.items():
     signed = event_for(key, params)
     result = main_handler(signed, {"function_version":"12"})
     assert result.get("success") is True, (key, result)
-    if key=="wfs_inventory":
-        assert result["executor_version"]=="12"
-        assert result["seller_client_sha256"]==hashlib.sha256(b"test-only").hexdigest()
-        assert result["probe_id"]==signed["auth"]["request_id"]
     assert result["protocol"] == 3
     assert result["api_key"] == key
     assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
@@ -162,6 +158,32 @@ for key, params in samples.items():
 # A write-shaped signed request cannot be executed in read-only direct mode.
 assert scf_runtime._max_risk_from_env(False) == "read"
 assert len([p for p in requests if p[0] == "GET"]) == 4
+os.environ["SZZSBJ_WALMART_LIVE_MODE"] = scf_runtime.LIVE_MODE_READ_WRITE
+os.environ[scf_runtime.MAX_RISK_ENV] = "write"
+from app.integrations.walmart import file_stage
+from unittest.mock import patch
+from contextlib import contextmanager
+stage_cache = {}
+class SmokeStage:
+    def set(self, key, value, **options):
+        assert options["nx"] and key not in stage_cache
+        stage_cache[key] = value
+        return True
+    def get(self, key):
+        return stage_cache.get(key)
+@contextmanager
+def staged(*, role, bound_store):
+    yield file_stage.RedisFileStage(SmokeStage(), role=role, bound_store=bound_store)
+with patch.object(file_stage, "required_stage", staged):
+    signed = event_for("wfs_inventory", samples["wfs_inventory"], uid="enrollment")
+    rid = signed["auth"]["request_id"]
+    file_stage.probe_upload(STORE, rid, executor=False)
+    result = main_handler(signed, {"function_version":"12"})
+    assert result.get("success"), result
+    assert result["executor_version"] == "12"
+    assert result["seller_client_sha256"]==hashlib.sha256(b"test-only").hexdigest()
+    assert result["probe_id"]==rid
+    assert file_stage.read_response(STORE, rid, result["stage_proof"]) == [STORE, rid, "write"]
 from dataclasses import replace
 from app.integrations.walmart.wfs_write_catalog import wfs_write_registry
 from app.integrations.walmart.cloud_contracts import builtin_for

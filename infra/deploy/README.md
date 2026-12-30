@@ -58,7 +58,7 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
 
 1. 记录现网各组件 SHA、前端指针、启动参数、队列消费者和在途任务，列出到目标 main 的差异。核对已有定时备份状态、Redis、审计 outbox、归档、媒体历史、Beat 状态及权限的备份和恢复证据。建好对应目录，验证容器 UID 10001 的读写和历史文件回读。检查各服务额外依赖的目录或本地证书；如有，准备站点只读挂载或独立持久卷。保留旧 unit 定义供发布器校验和首次切换回退。停服前核实现场选用的 POLICY_STAGE 及其停服判据。首次从旧 systemd 切换时，先核对并处理旧普通 Worker 遗留的 `notifications` 队列积压：2026-12-22 实测旧 systemd 普通 Worker 的 `--queues` 不含 `notifications`，该队列积压 82,803 条 `business_connectors.notification_tick`（每分钟一条的空 tick）。起新普通 Worker 前，用 `BUSINESS_NOTIFICATIONS_OUTBOUND_ENABLED=false` 的停发模式消费清空这些积压，再恢复正常发送开关；未清空前不得直接起新 Worker。
 2. 在仅发布人员可读的 `RELEASE_ENV` 文件设置 `IMAGE_TAG`、`API_PORT`（现网 Nginx upstream）、`RUNTIME_ENV_DIR`、`MEDIA_STORAGE_ROOT`、`WALMART_ARCHIVE_ROOT`、`WALMART_OUTBOX_ROOT`、`BEAT_STATE_DIR` 和 `GENERAL_QUEUES`（必须显式包含通知队列 `notifications`；当前普通 Worker 的完整取值为 `integration,media,operation-logs,notifications,ai-keyword`，不得沿用旧 systemd 普通 Worker 的 `integration,media,operation-logs`）。现场确认所有启用队列有消费者，包括 notifications 和 ai-keyword。普通 Worker 只承接已授权给它的队列，两个专用队列各有自己的 Worker。确认 env 中数据库及各类 Redis 指向正确实例。若启用站点覆盖，在下列 `prod` 命令追加对应的 `-f`，并核对合并结果。保持发布锁覆盖整个窗口，禁止并行切换。
-3. 运行下列预览。八店发布器使用目标版本的宿主机虚拟环境、独立审批代码和已审核规则。核对审批端与业务端均启用文件暂存、目标注册表、八店差异清单及 `RELEASE_POLICY_PREFLIGHT=PASS`。操作身份、现网两个固定入口与预期回执见 [八店发布手册](../../docs/runbooks/walmart-v3-read-approval.md)。
+3. 运行下列预览。策略发布器使用目标版本的宿主机虚拟环境、独立审批代码和已审核规则。核对审批端与业务端均启用文件暂存、目标注册表、各活跃店铺差异清单及 `RELEASE_POLICY_PREFLIGHT=PASS`。操作身份、现网两个固定入口与预期回执见 [网关发布手册](../../docs/runbooks/walmart-v3-read-approval.md)。
 
    ```bash
    set -euo pipefail
@@ -90,6 +90,6 @@ docker inspect szzsbj-api-1 --format '{{index .Config.Labels "com.docker.compose
    bash infra/deploy/production-policy.sh verify "$NEW"
    ```
 
-6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES=8、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。普通发布跳过外部回验。仅八店手册规定的网关专项变更逐店验库存、结算日期、大文件回读共 24 项。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
+6. 核对复验回执的 TARGET、STATUS=UNCHANGED、STORES 等于已审核活跃店铺数、CHANGED_STORES=0；现网独立入口还须核对 PREVIOUS。普通发布跳过外部回验。仅网关手册规定的网关专项变更逐店验库存、结算日期、大文件回读（每店三项）。复查每个节点的实际队列、进程数和注册任务，以及历史原件、审计积压、财务权限和对平。切换前端并检查深链。验收通过后按原授权恢复入口及唯一 Beat（`prod --profile beat up -d --no-deps celery-beat`），观察至少两个自然调度周期。记录 SHA、镜像 ID、业务回执和未验证项。
 
-**中断与回退。** 策略同步前失败，保持入口暂停，核实旧版本仍兼容库结构，停止新容器后才恢复旧服务、原 Beat 状态和静态版本。策略已写入或回执不明时保持停派，按原 SHA 核实登记状态；按八店手册修复同版或用审核后的还原提交前向发布。保留原队列、控制键、审计、迁移和文件卷。回退演练应验证旧 broker 中每笔任务的归属和历史文件回读。
+**中断与回退。** 策略同步前失败，保持入口暂停，核实旧版本仍兼容库结构，停止新容器后才恢复旧服务、原 Beat 状态和静态版本。策略已写入或回执不明时保持停派，按原 SHA 核实登记状态；按网关手册修复同版或用审核后的还原提交前向发布。保留原队列、控制键、审计、迁移和文件卷。回退演练应验证旧 broker 中每笔任务的归属和历史文件回读。

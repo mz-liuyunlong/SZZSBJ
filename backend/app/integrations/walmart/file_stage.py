@@ -300,3 +300,19 @@ def read_response(store: str, request_id: str, data: Any) -> Any:
         raise StageRejected("WALMART_FILE_STAGE_REFERENCE_INVALID")
     with required_stage(role="main", bound_store=store) as stage:
         return stage.get_json(store, "download", request_id, data[MARKER])
+
+
+def probe_upload(store: str, request_id: str, *, executor: bool) -> None:
+    """Exercise both roles on the upload path without changing the signed GET body."""
+    marker = f"v3-stage-check:{store}:{request_id}".encode("ascii")
+    with required_stage(role="executor" if executor else "main", bound_store=store) as stage:
+        if not executor:
+            stage.put(store, "upload", request_id, marker)
+            return
+        reference = dict(
+            schema=1,
+            request_id=request_id,
+            size=len(marker),
+            sha256=hashlib.sha256(marker).hexdigest(),
+        )
+        stage.get(store, "upload", request_id, reference, limit=len(marker))

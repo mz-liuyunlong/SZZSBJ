@@ -76,6 +76,24 @@ class TencentScfInvoker:
                 > MAX_PUBLIC_SCF_REQUEST_BYTES
             ):
                 raise ScfInvokeRejected("SCF_INPUT_TOO_LARGE")
+            import os
+
+            from app.integrations.walmart import file_stage
+
+            expected = os.environ.get("SZZSBJ_WALMART_PROBE_VERSION")
+            if expected:
+                probe_identity.set(None)
+                rid = payload.get("auth", {}).get("request_id")
+                store = payload.get("store_code")
+                if (
+                    not isinstance(rid, str)
+                    or not isinstance(store, str)
+                    or payload.get("actor") != {"kind": "system", "uid": "enrollment"}
+                    or payload.get("method") != "GET"
+                    or payload.get("contract", {}).get("key") != "wfs_inventory"
+                ):
+                    raise ScfInvokeRejected("SCF_PROBE_INVALID")
+                file_stage.probe_upload(store, rid, executor=False)
             response = self._client.request(
                 "scf",
                 request,
@@ -84,9 +102,6 @@ class TencentScfInvoker:
             result = response.get("Result")
             if not isinstance(result, dict) or result.get("InvokeResult") != 0:
                 raise ScfInvokeRejected("SCF_INVOKE_FAILED")
-            import os
-
-            expected = os.environ.get("SZZSBJ_WALMART_PROBE_VERSION")
             ret = result.get("RetMsg")
             if not isinstance(ret, str) or len(ret.encode("utf-8")) > self._result_limit:
                 raise ScfInvokeRejected("SCF_RESULT_INVALID")
@@ -97,7 +112,6 @@ class TencentScfInvoker:
                 raise ScfInvokeRejected("SCF_PROBE_VERSION_MISMATCH")
             if expected:
                 pin = os.environ.get("SZZSBJ_WALMART_PROBE_CLIENT_SHA256", "")
-                rid = payload.get("auth", {}).get("request_id")
                 if (
                     not re.fullmatch("[a-f0-9]{64}", pin)
                     or parsed.get("seller_client_sha256") != pin
@@ -108,6 +122,12 @@ class TencentScfInvoker:
                     or parsed.get("store_code") != payload.get("store_code")
                 ):
                     raise ScfInvokeRejected("SCF_PROBE_IDENTITY_MISMATCH")
+                if file_stage.read_response(store, rid, parsed.get("stage_proof")) != [
+                    store,
+                    rid,
+                    "write",
+                ]:
+                    raise ScfInvokeRejected("SCF_PROBE_CAPABILITY_MISMATCH")
                 probe_identity.set((parsed["store_code"], pin))
             return parsed
         except ScfInvokeRejected:

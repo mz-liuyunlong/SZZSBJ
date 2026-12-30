@@ -249,7 +249,18 @@ def code_check(path, tree):
     return None
 
 
+FIXED_ROLLOUT = re.compile(
+    r"\bSTORES\s*(?:==?|:|：)\s*\d+\b|(?:八|8)\s*(?:个|家)?\s*店(?:铺)?(?:发布|规则|策略|手册|差异|代码|步骤|授权)"
+    r"|(?:拒绝|排除|禁止|跳过|不允许)[^。\n]{0,40}CN2502|CN2502[^。\n]{0,15}(?:禁用|不得接入|禁止接入)"
+    r"|24\s*(?:项回读|次结果|项外部请求)",
+    re.I,
+)
+
+
 def main():
+    for example in ("STORES=8", "八店发布器", "拒绝重复、缺店和 CN2502", "24 项回读"):
+        if not FIXED_ROLLOUT.search(example):
+            raise SystemExit("deployment documentation guard failed")
     for sample in [
         "import generic_client",
         "api.request('scf', data)",
@@ -284,8 +295,15 @@ def main():
                 continue
             if reason := check(rel, p.read_text()):
                 errors.append(f"{rel}: {reason}")
-    for folder in ("docs", "PRPs", str(SDK)):
+    for folder in ("docs", "PRPs", "infra/deploy", str(SDK)):
         for p in (ROOT / folder).rglob("*.md"):
+            rel = p.relative_to(ROOT)
+            if (
+                rel.is_relative_to("infra/deploy")
+                or p.name == "DEPLOYMENT_RULES.md"
+                or p.name.startswith("walmart-v3-")
+            ) and FIXED_ROLLOUT.search(p.read_text()):
+                errors.append(f"{rel}: fixed enrollment instructions")
             if RETIRED.search(p.read_text()) or re.search(
                 r"call_walmart\(|WALMART_PRIVATE_PROXIES", p.read_text()
             ):

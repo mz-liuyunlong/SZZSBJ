@@ -699,7 +699,7 @@ jobs:
         run: |
           set -euo pipefail
           d=$(mktemp -d)
-          trap 'if [[ -n "${cid:-}" ]]; then docker rm -f "$cid"; fi; rm -rf "$d"' EXIT
+          trap 'if [[ -n "${files_cid:-}" ]]; then docker rm -f "$files_cid"; fi; if [[ -n "${cid:-}" ]]; then docker rm -f "$cid"; fi; rm -rf "$d"' EXIT
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$d/key" -out "$d/ca" \
             -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1" 2>/dev/null
           export SSL_CERT_FILE="$d/ca"
@@ -707,6 +707,12 @@ jobs:
             -v "$d:/tls:ro" --tmpfs /acl:mode=1777 redis:8.2 sh -ec '
             echo "user default on >ci_fixture ~* &* +@all" >/acl/users.acl
             exec redis-server --dir /acl --port 0 --tls-port 16483 --bind 0.0.0.0 \
+              --tls-cert-file /tls/ca --tls-key-file /tls/key --tls-ca-cert-file /tls/ca \
+              --tls-auth-clients no --aclfile /acl/users.acl --save ""')
+          files_cid=$(docker run -d --user "$(id -u):$(id -g)" -p 127.0.0.1:16484:16484 \
+            -v "$d:/tls:ro" --tmpfs /acl:mode=1777 redis:8.2 sh -ec '
+            echo "user default on >ci_fixture ~* &* +@all" >/acl/users.acl
+            exec redis-server --dir /acl --port 0 --tls-port 16484 --bind 0.0.0.0 \
               --tls-cert-file /tls/ca --tls-key-file /tls/key --tls-ca-cert-file /tls/ca \
               --tls-auth-clients no --aclfile /acl/users.acl --save ""')
           uv run pytest -q --junitxml=enrollment.xml tests/integrations/walmart/test_enrollment.py

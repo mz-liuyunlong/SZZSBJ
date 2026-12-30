@@ -223,11 +223,24 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
     client = Mock()
     invoker = TencentScfInvoker(client, function_name="szzsbj-walmart-cn2502-executor")
     monkeypatch.setenv("SZZSBJ_WALMART_PROBE_VERSION", "12")
-    event = {"store_code": "CN2502", "auth": {"request_id": "one"}}
+    from app.integrations.walmart import file_stage
+
+    monkeypatch.setattr(file_stage, "probe_upload", Mock())
+    monkeypatch.setattr(file_stage, "read_response", lambda store, rid, data: data)
+    event = {
+        "store_code": "CN2502",
+        "auth": {"request_id": "one"},
+        "method": "GET",
+        "actor": {"kind": "system", "uid": "enrollment"},
+        "contract": {"key": "wfs_inventory"},
+    }
     for change in [{"executor_version": v} for v in ["$LATEST", "1", None]] + [
         {"seller_client_sha256": None},
         {"seller_client_sha256": "b" * 64},
         {"probe_id": "two"},
+        {"stage_proof": None},
+        {"stage_proof": ["CN2502", "two", "write"]},
+        {"stage_proof": ["CN2502", "one", "read"]},
         {"store_code": "HK2612"},
         {},
     ]:
@@ -238,6 +251,7 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
             executor_version="12",
             seller_client_sha256=pin,
             probe_id="one",
+            stage_proof=["CN2502", "one", "write"],
         )
         client.request.return_value = {
             "Result": {"InvokeResult": 0, "RetMsg": json.dumps({**reply, **change})}
@@ -282,7 +296,21 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         "walmart:global:request_budget:v1",
         mapping={"limit": 100, "window_ms": 60000, "start_ms": 0, "last_ms": 0, "used": 0},
     )
+    files = redis.Redis.from_url(url.replace(":16483/", ":16484/"))
+    assert files.dbsize() == 0 and files.acl_users() == ["default"]
+    scope = "walmart:file-stage:v1:" + code + ":"
+
+    def stage_acl(name, write, read, *, allow=True):
+        rules = ["reset", "on", ">fixture", f"(+get ~{scope}{read}:*)"]
+        if allow:
+            rules.append(f"(+set ~{scope}{write}:*)")
+        files.execute_command("ACL", "SETUSER", name, *rules)
+
+    stage_acl("main", "upload", "download")
+    stage_acl("executor", "download", "upload")
     app_env = dict(
+        FILE_STAGE_APPROVED="1",
+        FILE_STAGE_REDIS_URL="rediss://main:fixture@127.0.0.1:16484/0",
         SCF_CVM_ROLE="test",
         SCF_TARGET_ROLE_ARN="qcs::cam::uin/1:roleName/test",
         GATEWAY_AUTHORIZATION="all-authorized-v3",
@@ -302,7 +330,9 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS": json.dumps({kid: signer.public_key_b64()}),
         "SZZSBJ_WALMART_BOUND_STORE": code,
         "SZZSBJ_WALMART_FUNCTION_NAME": "szzsbj-walmart-hk2701-executor",
-        "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-only",
+        "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-write",
+        runtime.MAX_RISK_ENV: "write",
+        "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://executor:fixture@127.0.0.1:16484/0",
         "SZZSBJ_WALMART_STORE_REPLAY": "1",
         "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
         runtime.EGRESS_MODE_ENV: "direct-vpc-protected",
@@ -377,6 +407,33 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     assert not calls and replies and not replies[-1]["success"], replies
     assert not db.hexists(_KEYS[0], "policy:" + code) and json.loads(path.read_text()) == state
     seller = "direct-" + code
+
+    def blocked():
+        with pytest.raises(GatewayError):
+            enroll()
+        assert not db.hexists(_KEYS[0], "policy:" + code)
+        assert json.loads(path.read_text()) == state
+
+    for key, value in [
+        ("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only"),
+        (runtime.MAX_RISK_ENV, None),
+        (runtime.MAX_RISK_ENV, "read"),
+        ("SZZSBJ_WALMART_FILE_STAGE_REDIS_URL", None),
+    ]:
+        with patch.dict(cloud):
+            if value is None:
+                del cloud[key]
+            else:
+                cloud[key] = value
+            blocked()
+    for role, write, read in [("executor", "download", "upload"), ("main", "upload", "download")]:
+        stage_acl(role, write, read, allow=False)
+        blocked()
+        stage_acl(role, write, "unrelated")
+        blocked()
+        stage_acl(role, write, read)
+    assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")] * 4, replies
+    calls.clear()
     from app.integrations.walmart.cohort import _read_owned_snapshot
 
     env = {
@@ -389,6 +446,9 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         job.process(candidates, db, reg, path, _read_owned_snapshot(path, os.geteuid()), env) == 0
     )
     updated = _read_owned_snapshot(path, os.geteuid())
+    rid = replies[-1]["probe_id"]
+    for direction in ("upload", "download"):
+        assert 0 < files.ttl(f"{scope}{direction}:{rid}:0") <= 900
     assert job.process(candidates, db, reg, path, updated, env) == 0
     assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")]
     assert len(deployed_rules(db, reg, e.rules_for(updated))) == 10
