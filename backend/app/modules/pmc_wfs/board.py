@@ -158,6 +158,7 @@ class RowQuery(PendingFilter):
     destination: str | None = Field(default=None, max_length=128)
     dispatch_filter: DispatchFilter | None = None
     label_filter: LabelFilter | None = None
+    cancelled_only: bool = False
     statuses: list[RowStatus] = Field(default_factory=list)
     only_overdue: bool = False
     page: int = Field(default=1, ge=1)
@@ -185,7 +186,9 @@ def dispatch_group(row: BoardRow) -> DispatchFilter:
 
 
 def label_group(row: BoardRow) -> LabelFilter | None:
-    if row.source == "lingxing":
+    from app.modules.pmc_wfs.shipment_status import cancelled
+
+    if row.source == "lingxing" or cancelled(row.platform_status):
         return None
     if row.label_state != "READY":
         return "attention"
@@ -425,6 +428,7 @@ class CreationRows:
                         status_label=STATUS_TEXT["created"],
                         detail=None if fc else "FC 待返回",
                         shipment_id=sid,
+                        platform_status=record.get("status"),
                         shipment_boxes=boxes,
                         shipment_units=units,
                         fc=fc,
@@ -541,6 +545,10 @@ class CreationRows:
         if query.created_only:
             from collections import Counter
 
+            from app.modules.pmc_wfs.shipment_status import cancelled
+
+            if query.cancelled_only:
+                rows = [row for row in rows if cancelled(row.platform_status)]
             groups = Counter(r.order_id for r in rows)
             for row in rows:
                 row.group_count = groups[row.order_id]

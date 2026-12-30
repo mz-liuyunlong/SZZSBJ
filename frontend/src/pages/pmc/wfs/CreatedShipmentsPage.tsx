@@ -1,4 +1,6 @@
 import { DownloadOutlined, PrinterOutlined } from "@ant-design/icons";
+import { refreshShipment } from "./createdShipmentsApi";
+import { Checkbox } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, DatePicker, Input, Modal, Table, Select, Space, Typography, message } from "antd";
 import dayjs from "dayjs";
@@ -57,6 +59,16 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
     select([]);
     await Promise.all([client.invalidateQueries({ queryKey: base }), client.invalidateQueries({ queryKey: ["wfs-pending-creation", scope] })]);
   };
+  async function refreshStatus(row: BoardRow) {
+    if (lock.current) return;
+    lock.current = true; setBusy(true);
+    try {
+      const { data } = await refreshShipment(row);
+      await refresh();
+      void messages.success(data.cancelled ? (data.released_boxes ? "已取消，已退回 " + data.released_boxes + " 箱" : "已取消，箱子已退回") : "平台状态已更新");
+    } catch { void messages.error("未能核实整票状态，请稍后刷新。"); }
+    finally { lock.current = false; setBusy(false); }
+  }
   async function file(items: BoardRow[], action: "download" | "print") {
     if (lock.current || !may(action) || !items.length || !items.every(ready)) return;
     lock.current = true;
@@ -89,6 +101,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         <div className="wfs-create__toolbar" role="search" aria-label="已创建货件筛选">
           <Select allowClear showSearch optionFilterProp="label" aria-label="店铺" placeholder="全部店铺" style={{ width: 185 }}
             options={stores.data?.data.stores} loading={stores.isFetching} value={filters.store_id} onChange={store_id => update({ store_id, destination: undefined })} />
+          <Checkbox checked={!!filters.cancelled_only} onChange={e => update({ cancelled_only: e.target.checked })}>仅看已取消</Checkbox>
           <Select allowClear aria-label="货件类型" placeholder="全部货件类型" value={filters.shipment_type}
             options={options({ normal: "普通货件", its: "ITS 中转" })} onChange={shipment_type => update({ shipment_type, destination: undefined })} />
           <Select allowClear aria-label="发货状态" placeholder="发货状态" value={filters.dispatch_filter}
@@ -116,7 +129,7 @@ export default function CreatedShipmentsPage({ page, scope, permissions }: {
         </div>
         {error && <Alert type="error" message={error} action={<Button onClick={() => void refresh()}>重试</Button>} />}
         <div className="wfs-create__table-wrap">
-          <CreatedShipmentsTable {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
+          <CreatedShipmentsTable refreshStatus={refreshStatus} {...paging} rows={rows} total={data?.total ?? 0} loading={list.isFetching} error={error}
             selected={selected} select={select} busy={busy || list.isFetching} may={may} open={open} file={file} onPage={changePage} />
         </div>
       </Card>

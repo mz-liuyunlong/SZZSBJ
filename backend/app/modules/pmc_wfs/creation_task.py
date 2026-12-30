@@ -354,6 +354,10 @@ class WfsCreationResultPollHandler:
                 logger.warning("wfs_creation_poll_item_failed op=%s code=%s", ident, code)
             work.finished_at = _utc_now()
             self.lease.commit(self.session)
+        if run.trigger_type == "schedule" and getattr(gateway, "factory", None):
+            from app.modules.pmc_wfs.shipment_status import refresh_due
+
+            refresh_due(factory, gateway, run.source_account_ref, self.lease)
         if failed:
             return self._fail(
                 run, "SYNC_WFS_CREATION_PARTIAL", f"{failed} 个创建操作处理失败，见明细"

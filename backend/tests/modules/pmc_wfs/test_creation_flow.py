@@ -1416,3 +1416,38 @@ def test_concurrent_address_save_and_failed_audit(factory):
         with pytest.raises(sa.exc.IntegrityError):
             a.add(reader, body.model_copy(update={"address_line1": "New St"}), None, "failed")
         assert a.candidates(reader, "scope1", "S9").total == 1
+
+
+def test_refresh_requires_whole_ticket_before_returning_boxes(factory):
+    from unittest.mock import Mock
+
+    from app.modules.pmc_wfs.shipment_status import refresh_due, refresh_ticket
+
+    gateway = FakeWalmart(create=[shipped()], reconcile=[None])
+    account, order, _, op, _ = _confirm(factory, gateway)
+    run_operation(factory, gateway, op.id, "execute")
+    (ticket,) = _tickets(factory, op.id)
+    for sid in ("OTHER", "SHIP001"):
+        gateway.reconcile_answers.append(
+            [{**shipped(sid)[0], "status": "CANCELLED" if sid == "OTHER" else "IN_TRANSIT"}]
+        )
+        with factory() as s:
+            svc = _service(s, account, gateway, [])
+            if sid == "OTHER":
+                with pytest.raises(ApiError):
+                    refresh_ticket(s, gateway, svc.operation(op.id), ticket.id, "7")
+            else:
+                assert not refresh_ticket(
+                    s, gateway, svc.operation(op.id), ticket.id, "7"
+                ).cancelled
+                t = s.get(WfsCreationTicket, ticket.id)
+                t.result = {**t.result, "cancel_pending": True}
+                s.commit()
+        assert _holds(factory, order.id) == 2
+    gateway.reconcile_answers.append([{**shipped()[0], "status": "CANCELED"}])
+    refresh_due(factory, gateway, account, Mock())
+    assert _holds(factory, order.id) == 0
+    with factory() as s:
+        svc = _service(s, account, gateway, [])
+        assert refresh_ticket(s, gateway, svc.operation(op.id), ticket.id, "7").released_boxes == 0
+        assert any(r.pending for r in CreationRows(svc.reader).list(RowQuery()).items)

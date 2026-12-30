@@ -627,6 +627,10 @@ class CreationService:
             stmt = stmt.with_for_update()
         for ticket in self.s.scalars(stmt.order_by(WfsCreationTicket.number)):
             labels = dict((ticket.result or {}).get("labels") or {})
+            from app.modules.pmc_wfs.shipment_status import cancelled
+
+            if cancelled((ticket.result.get("shipments", {}).get(shipment_id) or {}).get("status")):
+                conflict("WFS_SHIPMENT_CANCELLED")
             entry = labels.get(shipment_id)
             if not entry or entry.get("state") != "READY":
                 continue

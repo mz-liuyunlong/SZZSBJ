@@ -95,7 +95,7 @@ def _snapshot(op, ticket):
 
 
 def release_holds(session, ident, ticket, reason_code):
-    """Only a proven pre-dispatch failure: the ticket's boxes go back to the packing order."""
+    """Release only after verified non-dispatch or whole-order cancellation."""
     count = session.scalar(
         select(func.count()).select_from(WfsBoxHold).where(WfsBoxHold.ticket_id == ticket.id)
     )
