@@ -118,6 +118,9 @@ class OutboundItem:
     count: Decimal | None
     apportion_freight: Decimal | None
     currency_code: str | None
+    purchase_cny: Decimal | None = None
+    head_cny: Decimal | None = None
+    statement_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,6 +307,7 @@ class OrderGroup:
     gtin: str | None
     purchase_order_no: str | None
     rows: list[BillRow]
+    seller_quantity: Decimal | None = None
 
 
 def group_order_rows(rows: Iterable[BillRow]) -> list[OrderGroup]:
@@ -592,9 +596,10 @@ def _sale_cost(
     del settings  # PR-B 起成本规则不读设置（承运商清单已停用）
     # 客户订单号和 PO 号常常相同：去重后再查流水，免得同一段取两遍
     order_nos = list(dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n))
-    flows = lookups.flow_segments(order_nos, group.gtin)
     seller = line.fulfillment_type == "seller"
     sold = line.quantity
+    # 自发货销售不使用 WFS 成本，保留净件数为零的取消退款判定。
+    flows = [] if seller and sold > 0 else lookups.flow_segments(order_nos, group.gtin)
 
     # 同期卖出又取消退款、净件数 0、未发货的自发货订单（§8.4 cancelled_refund）
     if seller and sold == 0 and line.refund_usd != 0 and not flows:
@@ -604,7 +609,10 @@ def _sale_cost(
         line.cost_sources = [{"kind": "cancelled_refund", "quantity": "0"}]
         return
 
-    segments = [_source_segment(flow, lookups, seller=seller) for flow in flows]
+    if seller and sold > 0:
+        segments = [_seller_cost(group, line, lookups)]
+    else:
+        segments = [_source_segment(flow, lookups, seller=seller) for flow in flows]
 
     covered = sum((s.quantity for s in segments), ZERO)
     if sold > 0 and covered < sold:
@@ -708,6 +716,82 @@ def _outbounds_of(group: OrderGroup, lookups: Lookups) -> list[OutboundOrder]:
             seen.add(outbound.outbound_order_no)
             found.append(outbound)
     return found
+
+
+def prepare_seller_quantities(groups: list[OrderGroup], lookups: Lookups) -> None:
+    """同一商品可能拆成多条账单行，按整组核对出库件数，分别按本行件数计价。"""
+    grouped: dict[tuple[str, tuple[str, ...]], list[tuple[OrderGroup, Decimal]]] = {}
+    for group in groups:
+        if not any(
+            r.amount_type == "Product Price" and fulfillment_of(r.fulfillment_type) == "seller"
+            for r in group.rows
+        ):
+            continue
+        _, _, quantity, kind = _amounts(group)
+        if kind != "sale" or quantity <= 0:
+            continue
+        item = next(
+            (_text(r.partner_item_id) for r in group.rows if _text(r.partner_item_id)), None
+        )
+        msku = lookups.msku_for_item(item)
+        if not msku:
+            continue
+        numbers = tuple(
+            sorted(
+                order.outbound_order_no
+                for order in _outbounds_of(group, lookups)
+                if _text(order.order_status) in OUTBOUND_SHIPPED_STATUSES
+                and any(_text(i.msku) == msku for i in order.items)
+            )
+        )
+        if numbers:
+            grouped.setdefault((msku, numbers), []).append((group, quantity))
+    for parts in grouped.values():
+        total = sum((q for _, q in parts), ZERO)
+        for group, _ in parts:
+            group.seller_quantity = total
+
+
+def _seller_cost(group: OrderGroup, line: ComputedLine, lookups: Lookups) -> _Segment:
+    segment = _Segment("missing", line.quantity, line.msku, None, None, None, None, [], {})
+    if not line.msku:
+        return segment
+    items = []
+    for order in _outbounds_of(group, lookups):
+        if _text(order.order_status) in OUTBOUND_EXCLUDED_STATUSES:
+            continue
+        for item in order.items:
+            if _text(item.msku) != line.msku:
+                continue
+            if (
+                _text(order.order_status) not in OUTBOUND_SHIPPED_STATUSES
+                or item.count is None
+                or item.count <= ZERO
+                or not item.statement_ids
+            ):
+                return segment
+            items.append(item)
+    total = sum((i.count for i in items if i.count is not None), ZERO)
+    if total != (group.seller_quantity or line.quantity):
+        return segment
+
+    def unit(field: str) -> Decimal | None:
+        amount = ZERO
+        for item in items:
+            value = getattr(item, field)
+            if value is None or item.count is None:
+                return None
+            amount += value * item.count
+        return amount / total
+
+    segment.kind = "outbound"
+    segment.purchase = unit("purchase_cny")
+    segment.head = unit("head_cny")
+    segment.detail = {
+        "cost_source": "海外仓销售出库流水",
+        "statement_ids": sorted({s for i in items for s in i.statement_ids}),
+    }
+    return segment
 
 
 def _seller_last_leg(

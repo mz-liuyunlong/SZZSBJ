@@ -203,9 +203,9 @@ SORTABLE: Final[dict[str, Any]] = {
 
 # 成本来源类型（cost_sources[].kind）。有源单 = 每段都来自单据 / 录入；
 # 无源单 = 有一段是配置值或没有来源（Rocky 2026-12-03）
-# 自发货的出库单信息挂在段的 outbound_order_nos 上，段 kind 不会是 outbound，所以不列
+# 海外仓销售出库流水属于有源单，不改变现有来源类型筛选契约。
 SOURCE_KINDS: Final = ("shipment", "entry", "fixed_value", "last_received", "missing")
-DOCUMENT_KINDS: Final = ("shipment", "entry")
+DOCUMENT_KINDS: Final = ("shipment", "entry", "outbound")
 NO_DOCUMENT_KINDS: Final = ("fixed_value", "last_received", "missing")
 FULFILLMENT_TYPES: Final = ("wfs", "seller")
 # 搜索框可选字段；document_no = 发货单号 / 出库单号 / 平台订单号（录入范围里的单据号）
