@@ -91,3 +91,19 @@ def test_scoped_query(db):
     assert data["rows"][0]["item_ids"] == ["unknown"]
     assert data["rows"][0]["stores"] == ["未匹配店铺"]
     assert client.get(URL, params={"page": 4, "page_size": 1}).json()["data"]["rows"] == []
+
+
+def test_account_store_pairs_do_not_cross_roles(db):
+    db.execute(text("INSERT INTO app_user_roles VALUES (1,3)"))
+    db.execute(text("INSERT INTO app_role_permissions VALUES (3,:page)"), {"page": PAGE})
+    db.execute(
+        text("""
+            INSERT INTO app_role_data_scopes VALUES
+            (3,'source_account','other'), (3,'store','b')
+        """)
+    )
+    # Role 2 has wildcards but cannot access the page.
+    assert sorted(grants(db, Principal("1")), key=lambda pair: pair["account"]) == [
+        {"account": "acct", "store": "a"},
+        {"account": "other", "store": "b"},
+    ]

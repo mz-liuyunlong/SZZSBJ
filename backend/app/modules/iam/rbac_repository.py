@@ -460,6 +460,37 @@ class RbacRepository:
                 },
             )
 
+    def resolve_account_store_pairs(
+        self, user: Principal, *, permission_key: str
+    ) -> list[tuple[str, str]]:
+        if user.is_business_super_admin:
+            return [("*", "*")]
+        if not user.user_id.isdecimal():
+            return []
+        accounts = self.resolve_business_scope(user, scope_type="source_account")
+        stores = self.resolve_business_scope(user, scope_type="store")
+        if not accounts or not stores:
+            return []
+        # Keep both dimensions tied to the same role that grants the page.
+        pairs = self.session.execute(
+            text("""
+            SELECT DISTINCT a.scope_value, s.scope_value
+            FROM app_user_roles u
+            JOIN app_role_permissions p ON p.role_id=u.role_id AND p.permission_key=:page
+            JOIN app_role_data_scopes a ON a.role_id=u.role_id AND a.scope_type='source_account'
+            JOIN app_role_data_scopes s ON s.role_id=u.role_id AND s.scope_type='store'
+            WHERE u.user_id=:uid
+        """),
+            {"uid": int(user.user_id), "page": permission_key},
+        )
+        return [
+            (a, s)
+            for account, store in pairs
+            for a in (accounts if account == "*" else {account})
+            for s in (stores if store == "*" else {store})
+            if ("*" in accounts or a in accounts) and ("*" in stores or s in stores)
+        ]
+
     def resolve_business_scope(self, principal: Principal, *, scope_type: str) -> set[str]:
         """Effective business access. Keep stored grants unchanged for IAM editing and audit."""
         if principal.is_business_super_admin:
