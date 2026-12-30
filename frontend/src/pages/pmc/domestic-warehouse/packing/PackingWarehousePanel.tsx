@@ -103,7 +103,7 @@ export default function PackingWarehousePanel({ preferenceScope }: { preferenceS
       onSaveTemplate={() => void messages.info("列配置仅保存在当前浏览器")} />
     <PackingMaterialsDrawer key={materialsOpen === "unpriced" ? "unpriced" : "all"} open={!!materialsOpen} unpricedOnly={materialsOpen === "unpriced"} scope={preferenceScope} onClose={() => setMaterialsOpen(false)} />
     {switching && <ReviewOrderModal action="switch" row={{ ...switching, qty: switching.approved_quantity }}
-      close={() => setSwitching(undefined)} saved={() => { setSwitching(undefined); setPicked({}); void api.refresh(); }} />}
+      close={() => setSwitching(undefined)} saved={notice => { void messages.success(notice); setSwitching(undefined); setPicked({}); void api.refresh(); }} />}
     {printing && <PackingPrintSheet rows={printing} onClose={() => setPrinting(undefined)} onPrinted={() => { void api.refresh(); }} />}
     {selected && (selected.kind === "detail" ? <PackingWarehouseDetails key={selected.id} id={selected.id} scope={preferenceScope} onClose={() => setSelected(undefined)} /> : <PackingWarehouseActionDialog id={selected.id} kind={selected.kind} scope={preferenceScope} busy={api.write.isPending} onCancel={() => setSelected(undefined)} onSubmit={submit} />)}
   </section>;
