@@ -25,8 +25,10 @@ DAY_FILTER = """
              OR (k.wfs_fee_source='product_management'
                  AND (k.missing_cost_codes_json ? 'wfs_order_price_pending'
                      OR k.calculation_warnings_json ? 'wfs_order_price_pending'
-                     OR coalesce(k.source_lineage_json->'wfs_order_surcharge_v1'->>'state','')
-                     IN ('','retained','partial','complete')))
+                     OR coalesce(
+                         k.source_lineage_json->'wfs_order_surcharge_v1'->'orders'->>'state',
+                         k.source_lineage_json->'wfs_order_surcharge_v1'->>'state','')
+                     IN ('','retained','partial')))
       FROM ops_wfs_operating_rates r
       WHERE r.source_account_ref=k.source_account_ref
         AND r.store_id=k.store_id AND r.item_id=k.item_id

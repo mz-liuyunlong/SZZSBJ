@@ -1130,7 +1130,7 @@ def test_daily_repair_guarded_delta(request, qty, sales, old, new):
 def test_mixed_day_statement_separate_from_operating(request, monkeypatch):
     from types import SimpleNamespace
 
-    from app.modules.warehouse_wfs.history_fee_basis import review_days
+    from app.modules.warehouse_wfs.history_fee_basis import DISPLAY_UNIT_SQL, review_days
 
     db = request.getfixturevalue("pg_db")
     observe(db, DAY, "3.45", "3.45")
@@ -1147,6 +1147,10 @@ def test_mixed_day_statement_separate_from_operating(request, monkeypatch):
     assert db.scalar(text("SELECT wfs_fee_total_amount FROM mart_daily_sales_item_day")) == D(
         "10.35"
     )
+    # The order review screen must not present the $0 daily fee as proof
+    # that every order had a price of at least $10.
+    display = text(f"SELECT {DISPLAY_UNIT_SQL} FROM mart_daily_sales_item_day d")
+    assert db.scalar(display) is None
     assert review_days(db, "a", "s", {1: SimpleNamespace(day=DAY)})[("i", "m", DAY)] == (
         D("3.45"),
         3,
@@ -1191,3 +1195,31 @@ def test_average_samples_and_exemption():
     assert lp.operating(row, False)[0] == 0
     assert lp.operating(dict(row, sales_qty=0, cost_quantity=1), True)[0] == 0
     assert lp.operating(dict(row, cost_quantity=5), True)[1]["state"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "state,units,expected",
+    [
+        ("partial", 0, None),
+        ("retained", 10, None),
+        ("complete", 10, D("4.45")),
+        ("complete", 0, D("3.45")),
+        ("complete", 2, None),
+    ],
+)
+def test_order_review_never_infers_an_order_price_from_daily_average(
+    request, state, units, expected
+):
+    from app.modules.warehouse_wfs.history_fee_basis import DISPLAY_UNIT_SQL
+
+    db = request.getfixturevalue("pg_db")
+    db.execute(
+        text("""update mart_daily_sales_item_day set wfs_fee_expected_unit_amount=3.45,
+        source_lineage_json=jsonb_build_object('wfs_order_surcharge_v1',
+        jsonb_build_object('state','daily_average_v1','orders',jsonb_build_object(
+        'state',cast(:state as text),'units',cast(:units as text))))"""),
+        dict(state=state, units=units),
+    )
+    assert (
+        db.scalar(text(f"SELECT {DISPLAY_UNIT_SQL} FROM mart_daily_sales_item_day d")) == expected
+    )

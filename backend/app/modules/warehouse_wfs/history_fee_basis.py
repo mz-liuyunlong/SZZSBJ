@@ -165,7 +165,13 @@ for _name in (
     _DISPLAY_BASE = _DISPLAY_BASE.replace("d." + _name, f"CAST(to_jsonb(d)->>'{_name}' AS {_type})")
 
 DISPLAY_UNIT_SQL = f"""
-CASE WHEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state')
+CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state'='daily_average_v1'
+     THEN CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->'orders'->>'state'
+                 = 'complete'
+          THEN CASE WHEN ({ORDER_EXTRA_SQL})=0 THEN ({_DISPLAY_BASE})
+                    WHEN d.cost_quantity>0 AND ({ORDER_EXTRA_SQL})=d.cost_quantity
+                    THEN ({_DISPLAY_BASE}) + 1 END END
+     WHEN (to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state')
             IN ('partial','retained') THEN NULL
      WHEN d.wfs_low_price_surcharge_amount=0 THEN d.wfs_fee_expected_unit_amount
      WHEN d.cost_quantity>0 AND d.wfs_low_price_surcharge_amount=d.cost_quantity
