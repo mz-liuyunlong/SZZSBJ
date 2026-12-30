@@ -7,6 +7,7 @@ entries automatically share their family's dispatch, recovery and time budget.
 
 import os
 
+from app.modules.integration_sync.ad_delivery_contract import SPECS as DELIVERY_SPECS
 from app.modules.integration_sync.pmc_domestic_catalog import (
     PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY,
 )
@@ -32,6 +33,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     **{("lingxing", key): "data_pages" for key in sorted(DATA_PAGES_EXECUTABLE_INTERFACE_KEYS)},
     **{("lingxing", key): "purchase" for key in PMC_PURCHASE_SPECS_BY_INTERFACE_KEY},
     **{("lingxing", key): "domestic" for key in PMC_DOMESTIC_SPECS_BY_INTERFACE_KEY},
+    **{("lingxing", key): "ads_delivery" for key in DELIVERY_SPECS},
     ("lingxing", "walmartCampaignSpList"): "ads_campaign",
     ("lingxing", "productList"): "productlist",
     ("lingxing", "batchGetProductInfo"): "productinfo",
@@ -91,6 +93,8 @@ def sync_dispatch_capacity() -> int:
 def dispatch_group(provider: str, key: str) -> tuple[str, str]:
     """Keep the existing execution locks intact and group dependent publishers."""
     if provider == "lingxing":
+        if key in DELIVERY_SPECS:
+            return provider, "adsDelivery"
         if key in DATA_PAGES_EXECUTABLE_INTERFACE_KEYS:
             return provider, "dataPages"
         if key in PMC_PURCHASE_SPECS_BY_INTERFACE_KEY:

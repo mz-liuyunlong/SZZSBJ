@@ -77,6 +77,11 @@ def test_recoverable_runs_match_every_branch_execution_can_dispatch() -> None:
         | {
             "productList",
             "walmartCampaignSpList",
+            "walmartAdvertiserList",
+            "walmartGroupSpList",
+            "walmartKeywordSpList",
+            "walmartSearchImpressionSpList",
+            "walmartPlatformSpList",
             "batchGetProductInfo",
             "wfsProfitOrder",
             "lingxingFxRate",

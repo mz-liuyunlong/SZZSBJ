@@ -246,6 +246,26 @@ class SyncRunExecutionService:
             ):
                 self._fail(run, "ADS_TASK_CONTRACT_INVALID")
                 return
+        is_delivery = family == "ads_delivery"
+        if is_delivery:
+            from app.modules.integration_sync.ad_delivery_contract import SPECS as delivery_specs
+            from app.modules.integration_sync.ad_delivery_contract import (
+                matches_contract,
+                valid_window,
+            )
+
+            if (
+                interface.interface_key != run.interface_key
+                or not matches_contract(interface, run.source_account_ref)
+                or not valid_window(
+                    delivery_specs[run.interface_key],
+                    run.trigger_type,
+                    run.window_start,
+                    run.window_end,
+                )
+            ):
+                self._fail(run, "ADS_DELIVERY_CONTRACT_INVALID")
+                return
         is_campaign = family == "ads_campaign"
         if is_campaign:
             from app.modules.integration_sync.ad_campaign_job import matches
@@ -431,6 +451,7 @@ class SyncRunExecutionService:
             or is_linkage
             or is_data_pages
             or is_campaign
+            or is_delivery
             or is_wfs
             or is_fx
             or is_walmart_bill
@@ -453,7 +474,7 @@ class SyncRunExecutionService:
                 self._fail(run, "SYNC_CONFIG_NOT_FOUND")
                 return
             if (
-                is_campaign or run.interface_key in AD_INTERFACES
+                is_campaign or is_delivery or run.interface_key in AD_INTERFACES
             ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
                 return
@@ -520,8 +541,14 @@ class SyncRunExecutionService:
             self.session.rollback()
             return
 
+        yielded_delivery = False
         try:
             # All task-center handlers share the durable lease and failure boundary.
+            if is_delivery:
+                from app.modules.integration_sync.ad_delivery_job import execute_delivery
+
+                yielded_delivery = execute_delivery(self, run)
+                return
             if is_campaign:
                 from app.modules.integration_sync.ad_campaign_job import execute_campaign
 
@@ -730,7 +757,7 @@ class SyncRunExecutionService:
             try:
                 self.session.rollback()
                 recovered = self.repository.get_run_for_update(run_id)
-                if recovered is not None and recovered.status == "running":
+                if not yielded_delivery and recovered is not None and recovered.status == "running":
                     self._fail(recovered, "SYNC_HANDLER_NON_TERMINAL")
                 if recovered is not None and recovered.status in {
                     "succeeded",
@@ -1230,6 +1257,13 @@ class SyncRunExecutionService:
                 "running",
                 "ADS_DAILY_SNAPSHOT_READY",
                 safe_details={
+                    # References only. The existing commit publishes the snapshot
+                    # and these replay pointers together, without new SQL or I/O.
+                    "sp_observations": [
+                        [str(blob), seen.isoformat()]
+                        for parser, blob, seen, _ in getattr(runner, "_foundation_ad_pages", ())
+                        if parser == "walmart_ad_item_sp_list"
+                    ],
                     "business_date": runner.business_date.isoformat(),
                     "ad_type": runner.campaign_type,
                     "rows": len(ad_rows),
