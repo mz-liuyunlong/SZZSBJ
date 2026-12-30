@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
 
 import pytest
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.unified_api import (
     WalmartIntegrationError,
-    WalmartReadAPI,
     capability_summary,
     load_unified_registry,
 )
@@ -21,7 +19,7 @@ class FakeGateway:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def execute(self, *, store_code: str, request: object, approval_ref: str | None):
+    def execute(self, *, store_code: str, request: object, approval_ref: str | None, actor):
         self.calls.append(request.key)
         return WalmartResult(
             status_code=200, data={"payload": {"inventory": []}, "headers": {"totalCount": 0}}
@@ -37,25 +35,20 @@ def test_catalog_is_not_an_approval() -> None:
     assert summary["approved_read_operations"] == 0
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}))
     with pytest.raises(ValueError, match="WALMART_OPERATION_NOT_APPROVED"):
-        WalmartReadAPI(client).prepare("HK2615", "wfs_inventory")
+        client.prepare("HK2615", "wfs_inventory")
 
 
 def test_approved_contract_executes_via_fake_gateway() -> None:
     fake = FakeGateway()
     registry = load_unified_registry(frozenset({"wfs_inventory"}))
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}), gateway=fake)
-    api = WalmartReadAPI(client)
+    api = client
     assert api.prepare("HK2615", "wfs_inventory", params={"limit": 1}).method == "GET"
-    assert api.call("HK2615", "wfs_inventory").status_code == 200
-    assert fake.calls == ["wfs_inventory"]
-    result = api.original_worker(
-        "HK2615",
-        endpoints=("wfs_inventory",),
-        from_date=date(2026, 10, 1),
-        to_date=date(2026, 10, 2),
+    assert (
+        api.call("HK2615", "wfs_inventory", actor={"kind": "system", "uid": "fixture"}).status_code
+        == 200
     )
-    assert result["manifest"]["status"] == "SUCCESS"
-    assert "SHA256SUMS" in result["artifacts"]
+    assert fake.calls == ["wfs_inventory"]
 
 
 def test_custom_reviewed_openapi_is_hash_pinned(tmp_path) -> None:
@@ -85,11 +78,11 @@ def test_custom_reviewed_openapi_is_hash_pinned(tmp_path) -> None:
         contract_sha256=digest,
     )
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}))
-    assert WalmartReadAPI(client).prepare(
-        "HK2615", "officialRead", params={"cursor": "NEXT"}
-    ).query == {"cursor": "NEXT"}
+    assert client.prepare("HK2615", "officialRead", params={"cursor": "NEXT"}).query == {
+        "cursor": "NEXT"
+    }
     with pytest.raises(ValueError, match="WALMART_PARAM_NOT_ALLOWED"):
-        WalmartReadAPI(client).prepare("HK2615", "officialRead", params={"unreviewed": "x"})
+        client.prepare("HK2615", "officialRead", params={"unreviewed": "x"})
     with pytest.raises(WalmartIntegrationError, match="CONTRACT_SNAPSHOT_CHANGED"):
         load_unified_registry(
             frozenset({"officialRead"}),

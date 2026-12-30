@@ -11,13 +11,11 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.cloud_contracts import (
     ALL_WRITE_KEYS as ALL_WRITE_KEYS,
 )
@@ -36,15 +34,12 @@ from app.integrations.walmart.cloud_contracts import (
 from app.integrations.walmart.cloud_contracts import (
     WRITE_PERMISSIONS as _WRITE_PERMISSIONS,
 )
-from app.integrations.walmart.collector import CollectorConfig, WalmartReadCollector
 from app.integrations.walmart.contracts import (
     ContractRegistry,
     Operation,
-    PreparedRequest,
     with_authorization,
 )
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS as PROTECTED_WRITE_KEYS
-from app.integrations.walmart.pagination import PageContract, collect_read_pages
 from app.integrations.walmart.provider_rate_catalog import RATE_PROFILES
 from app.integrations.walmart.sem_catalog import SEM_WRITE_KEYS as SEM_WRITE_KEYS
 from app.integrations.walmart.sem_catalog import SEM_WRITE_PERMISSION as SEM_WRITE_PERMISSION
@@ -272,113 +267,3 @@ def public_contract_coverage() -> dict[str, Any]:
         "live_validated": False,
         "notice": "Reviewed contract coverage is not live authorization or production readiness.",
     }
-
-
-class WalmartReadAPI:
-    """One business-facing read API; gateway/store/contract policy stay external."""
-
-    def __init__(self, client: WalmartClient) -> None:
-        self._client = client
-
-    def prepare(
-        self, store_code: str, operation: str, *, params: Mapping[str, Any] | None = None
-    ) -> PreparedRequest:
-        request = self._client.prepare(store_code, operation, params=params, allow_writes=False)
-        if request.is_write:
-            raise WalmartIntegrationError("WALMART_WRITE_NOT_AUTHORIZED")
-        return request
-
-    def call(
-        self, store_code: str, operation: str, *, params: Mapping[str, Any] | None = None
-    ) -> WalmartResult:
-        self.prepare(store_code, operation, params=params)
-        return self._client.call(store_code, operation, params=params, allow_writes=False)
-
-    def pages(
-        self,
-        store_code: str,
-        *,
-        contract: PageContract,
-        params: Mapping[str, Any] | None = None,
-        page_size: int = 50,
-        max_pages: int = 50,
-        max_items: int = 2500,
-        retry_attempts: int = 1,
-    ) -> tuple[dict[str, Any], ...]:
-        self.prepare(store_code, contract.operation, params=params)
-        return collect_read_pages(
-            self._client,
-            store_code=store_code,
-            contract=contract,
-            params=params,
-            page_size=page_size,
-            max_pages=max_pages,
-            max_items=max_items,
-            retry_attempts=retry_attempts,
-        )
-
-    def original_worker(
-        self,
-        store_code: str,
-        *,
-        endpoints: tuple[str, ...],
-        from_date: Any,
-        to_date: Any,
-        gtin_items: Any = None,
-        config: CollectorConfig | None = None,
-    ) -> dict[str, Any]:
-        """Reuse the existing four-endpoint collector and its artifact checks."""
-        return WalmartReadCollector(self._client, store_code=store_code, config=config).collect(
-            endpoints=endpoints,
-            from_date=from_date,
-            to_date=to_date,
-            gtin_items=gtin_items,
-        )
-
-
-class WalmartWriteAPI:
-    """Business-facing write entry point: mutating operations only, approval_ref mandatory.
-
-    The gateway re-checks store, operation and approval inside the cloud executor; this
-    class only guarantees that a write can never be issued through the read API by
-    accident and that every call carries an audit reference.
-    """
-
-    def __init__(self, client: WalmartClient) -> None:
-        self._client = client
-
-    def prepare(
-        self,
-        store_code: str,
-        operation: str,
-        *,
-        params: Mapping[str, Any] | None = None,
-        body: Any = None,
-    ) -> PreparedRequest:
-        request = self._client.prepare(
-            store_code, operation, params=params, body=body, allow_writes=True
-        )
-        if not request.is_write:
-            raise WalmartIntegrationError("WALMART_WRITE_API_READ_OPERATION")
-        return request
-
-    def call(
-        self,
-        store_code: str,
-        operation: str,
-        *,
-        approval_ref: str,
-        params: Mapping[str, Any] | None = None,
-        body: Any = None,
-    ) -> WalmartResult:
-        if not isinstance(approval_ref, str) or not 1 <= len(approval_ref) <= 128:
-            raise WalmartIntegrationError("WALMART_WRITE_APPROVAL_REQUIRED")
-        self.prepare(store_code, operation, params=params, body=body)
-        return self._client.call(
-            store_code,
-            operation,
-            params=params,
-            body=body,
-            allow_writes=True,
-            approval_ref=approval_ref,
-        )

@@ -17,7 +17,7 @@
 | ROLE、ARN | 独立临时身份，只可 GetSecretValue 读取 walmart-enrollment- 前缀。禁止卖家密钥访问和写入授权 |
 | RELEASE、KID | 当前已登记的完整提交及已批准签名公钥 ID。每次后端发布同步登记版本，版本不符拒绝接入 |
 
-6. 在独立受保护的 backend 安装目录使用虚拟环境运行 python -B -m scripts.run_walmart_enrollment。以 systemd oneshot 定时执行，每次重新加载已审配置。仅在就绪后启用。监控非零退出、NOT_READY 和残留 pending。未启用本服务时不会自动新增店铺。
+6. 在独立受保护的 backend 安装目录使用虚拟环境运行 python -B -m scripts.run_walmart_enrollment。仓库 infra/deploy/walmart 下提供 systemd 服务及定时器模板。模板读取 /etc/walmart-enrollment/owner.env，独立受审安装目录为 /opt/walmart-enrollment/backend，快照保存在 /var/lib/walmart-enrollment/active.json。每轮完成后等待 5 分钟，每次重新加载已审配置。仅在就绪后启用。监控非零退出、NOT_READY 和残留 pending。未启用本服务时不会自动新增店铺。
 
 ## 每家新店的云端操作
 

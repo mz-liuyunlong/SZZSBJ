@@ -12,46 +12,6 @@ import time
 from pathlib import Path
 
 from app.integrations.walmart.cohort import APPROVED, MAPPING, SNAPSHOT, read_snapshot
-from app.integrations.walmart.planner import valid_store
-
-
-def probe(code):
-    from app.db.session import get_session_factory
-    from app.integrations.walmart.gateway import Actor
-    from app.modules.walmart_scf.persistence import build_production_gateway
-
-    if not valid_store(code):
-        raise ValueError
-    gateway = build_production_gateway(get_session_factory())
-    result = gateway.call(
-        code,
-        "wfs_inventory",
-        actor=Actor.system("enrollment", operations=["wfs_inventory"], store_codes=[code]),
-        params={"limit": 1},
-    )
-    if result.status_code != 200 or gateway.pending_audit:
-        raise ValueError
-    validate_inventory(result.data, code)
-
-
-def validate_inventory(data, code):
-    mapping = json.loads(os.environ[MAPPING])
-    if len(mapping) != 1 or list(mapping.values()) != [code] or not isinstance(data, dict):
-        raise ValueError
-    number = next(iter(mapping))
-    payload = data.get("payload", data.get("elements"))
-    if not isinstance(payload, dict) or data.get("verification_required") or data.get("errors"):
-        raise ValueError
-    rows = payload.get("inventory")
-    if not isinstance(rows, list) or len(rows) > 1:
-        raise ValueError
-    for row in [data, payload, *rows]:
-        if (
-            not isinstance(row, dict)
-            or row.get("storeCode", code) != code
-            or str(row.get("storeId", number)) != number
-        ):
-            raise ValueError
 
 
 def run_probe(number, code, version):
@@ -73,8 +33,7 @@ def run_probe(number, code, version):
             "python",
             "-B",
             "-m",
-            "scripts.run_walmart_enrollment",
-            "--probe",
+            "app.integrations.walmart.enrollment_probe",
             code,
         ],
         capture_output=True,
@@ -125,14 +84,17 @@ def enroll(db, registry, path, state, identity, grant, release, kid):
     target, encoded = e.candidate(state, identity, grant, registry, release, kid)
     pending = path.with_suffix(".pending")
     e._require(not pending.exists() and db.config_get("aclfile").get("aclfile"))
+    e.preflight(db, state, registry, release, code)
     e.provision_acl(db, code, grant)
     db.acl_save()
     staged = e.prepare(db, state, registry, release, code, encoded)
     try:
+        field = "group:provider_wfs_inventory"
+        prior = db.hget(e._RATE_PREFIX + code, field)
         run_probe(number, code, grant["version"])
         e._require(
             time.time() < grant["expires"]
-            and db.hexists(e._RATE_PREFIX + code, "group:provider_wfs_inventory")
+            and db.hget(e._RATE_PREFIX + code, field) not in (None, prior)
         )
         publish(pending, target)
         e.activate(db, state, target, registry, release, code, staged, encoded)
@@ -211,9 +173,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == "--probe":
-            probe(sys.argv[2])
-        elif len(sys.argv) == 1:
+        if len(sys.argv) == 1:
             sys.exit(main())
         else:
             sys.exit(2)

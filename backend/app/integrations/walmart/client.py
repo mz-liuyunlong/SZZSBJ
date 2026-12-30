@@ -132,10 +132,7 @@ class WalmartClient:
         if self.gateway is None:
             raise WalmartPlanError("WALMART_PROTECTED_GATEWAY_UNAVAILABLE")
         if actor is None:
-            # Legacy gateways (protocol v1/v2) do not take an actor.
-            return self.gateway.execute(
-                store_code=store_code, request=request, approval_ref=approval_ref
-            )
+            raise WalmartPlanError("WALMART_ACTOR_INVALID")
         return self.gateway.execute(
             store_code=store_code,
             request=request,

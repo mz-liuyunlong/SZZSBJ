@@ -96,9 +96,6 @@ def _reviewable_revision(operation: Operation, previous: Operation | None, *, ri
 class WalmartCloudExecutor:
     """Runtime executor; never serialize credentials, tokens or raw exceptions.
 
-    Event protocol v1: read-only contract (non-2xx is an error, JSON only).
-    Event protocol v2: adds ``accept`` ("json" | "pdf"); a provider 4xx/5xx comes back as
-    ``success=True`` with ``provider_error`` so the caller can show Walmart's reason.
     Event protocol v3: the event carries the signed contract itself. The executor verifies
     the signature (``verifier``), rebuilds the operation from the contract, re-validates
     the request with the same contract code, and applies a per-store risk ceiling

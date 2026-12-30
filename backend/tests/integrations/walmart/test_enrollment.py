@@ -133,6 +133,13 @@ def test_real_store_activation(monkeypatch, tmp_path):
     assert len(deployed_rules(db, reg, e.rules_for(target))) == 9
     assert json.loads(path.read_text()) == target
 
+    monkeypatch.setattr(job, "run_probe", lambda *args: None)
+    from app.integrations.walmart.owner_approval import OwnerApprovalError
+
+    with pytest.raises(OwnerApprovalError):
+        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid)
+    assert not db.hexists(_KEYS[0], "policy:" + other)
+
     def ok(number, store, version):
         assert (number, store, version) == ("103", other, "2")
         db.hset(_RATE_PREFIX + store, "group:provider_wfs_inventory", "1")
@@ -181,8 +188,8 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
     from unittest.mock import Mock
 
     from app.integrations.walmart import cohort
+    from app.integrations.walmart.enrollment_probe import validate_inventory
     from app.integrations.walmart.tencent_scf import ScfInvokeRejected, TencentScfInvoker
-    from scripts.run_walmart_enrollment import validate_inventory
 
     monkeypatch.setenv(cohort.MAPPING, '{"123":"CN2502"}')
     for name in ["payload", "elements"]:

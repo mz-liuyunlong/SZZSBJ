@@ -15,7 +15,6 @@ from typing import Any
 
 from app.integrations.walmart.gateway import Actor
 from app.integrations.walmart.unified_api import (
-    WalmartReadAPI,
     capability_summary,
     load_unified_registry,
 )
@@ -124,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_stores=frozenset({args.store}),
                 configured_stores=frozenset({args.store}),
             )
-            planned = WalmartReadAPI(client).prepare(args.store, args.operation, params=params)
+            planned = client.prepare(args.store, args.operation, params=params)
             print(
                 json.dumps(
                     {

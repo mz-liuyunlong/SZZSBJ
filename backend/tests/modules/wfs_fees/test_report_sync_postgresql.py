@@ -36,7 +36,7 @@ from app.modules.wfs_fees.service import SOURCE_REF, WfsFeeService
 
 T0 = datetime(2026, 12, 12, 2, 0, tzinfo=UTC)  # 上海 10:00
 A, B = S.STORE_A, S.STORE_B
-CODES = {A: "ZZ1", B: "ZZ2"}
+CODES = {A: "HK9901", B: "HK9902"}
 OCT = (date(2026, 10, 3), date(2026, 10, 16))
 
 
@@ -80,6 +80,10 @@ class SoftTimeout(Exception):  # noqa: N818 - 模拟 Celery 软超时
 
 @pytest.fixture(autouse=True)
 def fake_gateway_receipts(monkeypatch):
+    import json
+
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", json.dumps(CODES))
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", ",".join(CODES.values()))
     # FakeWalmart has no gateway ledger. Real ledger binding is exercised in
     # test_wfs_gateway_rollout, outside this module-local fixture.
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
@@ -800,7 +804,7 @@ def test_paused_step_never_calls_walmart(session, settings):
 
     job = _job(session)
     assert _tick(session, _ctx(settings, walmart, clock, gate=gate), clock) == ["paused"]
-    assert walmart.calls == [] and seen == ["ZZ1"]
+    assert walmart.calls == [] and seen == ["HK9901"]
     assert job.status == "queued" and job.remote_failures == 0
     assert job.error_code == "WFS_REPORT_PAUSED" and job.dispatch_token is None
     assert job.dispatched_at is None and job.next_action_at == T0 + steps.PAUSED_RETRY
@@ -827,12 +831,12 @@ def test_route_not_ready_is_not_counted_and_flagged_after_an_hour(session, setti
     assert steps.not_ready_since(job) == T0
     assert job.next_action_at == T0 + steps.NOT_READY_RETRY
     handler = WalmartWfsFeeReportsHandler(session, clock=lambda: clock.now)
-    assert handler._job_health(T0 + timedelta(minutes=30), {A: "ZZ1"})[0] == []
+    assert handler._job_health(T0 + timedelta(minutes=30), {A: "HK9901"})[0] == []
     clock.now = job.next_action_at
     assert _tick(session, ctx, clock) == ["not_ready"]
     assert steps.not_ready_since(job) == T0  # 起始时间不动
-    assert handler._job_health(T0 + timedelta(minutes=61), {A: "ZZ1"})[0] == [
-        "ZZ1:WFS_REPORT_ROUTE_SSH_FAILED"
+    assert handler._job_health(T0 + timedelta(minutes=61), {A: "HK9901"})[0] == [
+        "HK9901:WFS_REPORT_ROUTE_SSH_FAILED"
     ]
     # 线路恢复：照常下单，未就绪标记清掉
     walmart.fail = None

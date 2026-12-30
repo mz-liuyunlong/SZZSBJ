@@ -181,15 +181,19 @@ def rules_for(state):
     return load_rules(raw, reviewed_digest=sha256_hex(raw))
 
 
-def prepare(db, state, registry, release, code, encoded):
-    """Stage a single inventory-only grant. Never activate a new signing key."""
-    old = rules_for(state)
-    _, _, policies, _, previous = _read(db, old, rates=True)
+def preflight(db, state, registry, release, code):
+    rules = rules_for(state)
+    _, _, policies, _, previous = _read(db, rules, rates=True)
     _require(
         previous == release
-        and code not in old
-        and all(policies[k]["scopes"] == _scopes(registry, k) for k in old)
+        and code not in rules
+        and all(policies[k]["scopes"] == _scopes(registry, k) for k in rules)
     )
+
+
+def prepare(db, state, registry, release, code, encoded):
+    """Stage a single inventory-only grant. Never activate a new signing key."""
+    preflight(db, state, registry, release, code)
     policy = _snapshot(encoded.encode(), code)
     scope = next(iter(_inventory_scope(registry, code)))
     policy["scopes"] = {scope: 1}

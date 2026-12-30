@@ -99,7 +99,7 @@ def test_missing_function_fails_closed() -> None:
         **signing(),
     )
     with pytest.raises(WalmartPlanError, match="WALMART_STORE_GATEWAY_UNAVAILABLE"):
-        client.call("HK2615", "wfs_inventory")
+        client.call("HK2615", "wfs_inventory", actor={"kind": "system", "uid": "fixture"})
     assert api.calls == []
 
 

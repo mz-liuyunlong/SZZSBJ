@@ -12,7 +12,6 @@ from typing import Any
 import httpx
 import pytest
 
-from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.contracts import ContractError, PreparedRequest
 from app.integrations.walmart.https_transport import (
     ClientCredentials,
@@ -22,8 +21,6 @@ from app.integrations.walmart.https_transport import (
 from app.integrations.walmart.scf_bridge import GatewayRejected, ProtectedScfBridge
 from app.integrations.walmart.unified_api import (
     WalmartIntegrationError,
-    WalmartReadAPI,
-    WalmartWriteAPI,
     load_unified_registry,
 )
 from app.integrations.walmart.wfs_write_catalog import WFS_WRITE_KEYS, wfs_write_registry
@@ -60,18 +57,6 @@ LABEL_BODY = {
 }
 PDF = b"%PDF-1.4 synthetic label"
 PDF_B64 = base64.b64encode(PDF).decode()
-
-
-class FakeGateway:
-    def __init__(self, result: WalmartResult | None = None) -> None:
-        self.calls: list[tuple[str, PreparedRequest, str | None]] = []
-        self.result = result or WalmartResult(status_code=200, data={"ok": True})
-
-    def execute(
-        self, *, store_code: str, request: PreparedRequest, approval_ref: str | None
-    ) -> WalmartResult:
-        self.calls.append((store_code, request, approval_ref))
-        return self.result
 
 
 # ---------------------------------------------------------------- catalog / registry
@@ -120,31 +105,6 @@ def test_create_body_schema_rejects_bad_items() -> None:
         allow_writes=True,
     )
     assert cancel.path == "/v3/fulfillment/inbound-shipments/PMC-TEST-HK0004-20261031-01"
-
-
-# ---------------------------------------------------------------- write API
-
-
-def test_write_api_requires_approval_and_refuses_reads(monkeypatch) -> None:
-
-    registry = load_unified_registry(
-        frozenset({"wfs_inventory"}), approved_write_keys=WFS_WRITE_KEYS
-    )
-    gateway = FakeGateway()
-    client = WalmartClient(registry, allowed_stores=frozenset({STORE}), gateway=gateway)
-    api = WalmartWriteAPI(client)
-    with pytest.raises(WalmartIntegrationError, match="WALMART_WRITE_APPROVAL_REQUIRED"):
-        api.call(STORE, "wfs_inbound_shipment_create", approval_ref="", body=CREATE_BODY)
-    with pytest.raises(WalmartIntegrationError, match="WALMART_WRITE_API_READ_OPERATION"):
-        api.call(STORE, "wfs_inventory", approval_ref="op-1", params={"limit": 1})
-    result = api.call(STORE, "wfs_inbound_shipment_create", approval_ref="op-1", body=CREATE_BODY)
-    assert result.ok and gateway.calls[0][2] == "op-1"
-    # The read API still cannot issue the write even though it is enabled in the registry.
-    with pytest.raises(ValueError, match="WALMART_WRITE_NOT_AUTHORIZED"):
-        WalmartReadAPI(client).call(STORE, "wfs_inbound_shipment_create", params=None)
-
-
-# ---------------------------------------------------------------- bridge protocol v2
 
 
 @pytest.mark.parametrize("version", [1, 2, 4])

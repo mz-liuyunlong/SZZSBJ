@@ -7,12 +7,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path("backend/app/integrations/walmart")
 RETIRED = re.compile(
-    r"protected-shared-coexist|generic_(?:client|executor|protocol|transport)|"
+    r"WalmartReadAPI|WalmartWriteAPI|WalmartReadCollector|proxy_by_store|protected-shared-coexist|generic_(?:client|executor|protocol|transport)|"
     r"scf_write_factory|direct_readonly_transport|make_walmart_(?:read|write)_api|"
     r"FINANCE_WALMART_GATEWAY_(?:SEM|RECON|WFS)|WALMART_SCF_FUNCTION_BY_STORE|"
     r"walmart_gateway_routes|finance_walmart\.routing|walmart_scf\.service"
 )
 BOUNDARY = {
+    "WalmartCloudExecutor": {"scf_runtime", "cloud_executor"},
+    "WalmartClient(": {"server_probe", "routed_scf"},
     "create_scoped_client": {"gateway", "routed_scf"},
     "TencentScfInvoker": {"routed_scf", "tencent_scf"},
     "ProtectedScfBridge": {"scf_bridge", "routed_scf"},
@@ -37,7 +39,24 @@ def check(path, source):
     for name, owners in BOUNDARY.items():
         if name in source and (path.parent != SDK or path.stem not in owners):
             return "outside V3 boundary: " + name
-    if path.parent == SDK or "walmart" in str(path):
+    if (
+        "TencentApiClient" in source
+        and not (
+            path.parent == SDK
+            and path.stem
+            in {
+                "scf_read_factory",
+                "routed_scf",
+                "scf_runtime",
+                "tencent_api",
+                "tencent_scf",
+                "tencent_ssm",
+            }
+        )
+        and path != Path("backend/scripts/run_walmart_enrollment.py")
+    ):
+        return "raw Tencent client outside gateway"
+    if path.parent == SDK or "walmart" in str(path) or ".request(" in source:
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if (
