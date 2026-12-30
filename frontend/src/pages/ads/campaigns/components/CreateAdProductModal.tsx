@@ -39,6 +39,7 @@ interface CreateAdProductModalProps {
   currentCampaign: AdsCampaign | null;
   campaigns: AdsCampaign[];
   adGroups: CampaignDetailRow[];
+  onCampaignChange?: (id: string | undefined) => void;
   onCancel: () => void;
   onSubmit: (values: CreateAdProductValues) => void;
 }
@@ -91,6 +92,7 @@ function CreateAdProductModal({
   currentCampaign,
   campaigns,
   adGroups,
+  onCampaignChange,
   onCancel,
   onSubmit,
 }: CreateAdProductModalProps) {
@@ -137,6 +139,7 @@ function CreateAdProductModal({
   };
 
   const handleCampaignChange = (nextCampaignId: string) => {
+    onCampaignChange?.(nextCampaignId);
     setCampaignId(nextCampaignId);
     setAdGroupId(undefined);
     setKeyword("");

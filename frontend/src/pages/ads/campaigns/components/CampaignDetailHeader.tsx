@@ -34,15 +34,15 @@ function CampaignDetailHeader({
   if (!campaign) return null;
 
   const detailItems = [
-    { label: "状态", value: statusText[campaign.status] },
+    { label: "状态", value: statusText[campaign.status] ?? campaign.rawStatus },
     { label: "活动类型", value: campaign.type },
     { label: "投放类型", value: campaign.target },
-    { label: "每日预算", value: `$${campaign.dailyBudget}` },
+    { label: "每日预算", value: campaign.dailyBudget == null ? fallback : `$${campaign.dailyBudget}` },
 
     { label: "投放设置", value: fallback },
-    { label: "竞价策略", value: "固定竞价" },
+    { label: "竞价策略", value: campaign.biddingStrategy ?? fallback },
     { label: "Buy-Box", value: fallback },
-    { label: "Search Ingrid", value: "0%" },
+    { label: "Search Ingrid", value: fallback },
 
     { label: "Home Page", value: fallback },
     { label: "Stock Up", value: fallback },
@@ -53,7 +53,7 @@ function CampaignDetailHeader({
     { label: "开始时间", value: campaign.startDate },
     {
       label: "结束时间",
-      value: campaign.endDate && campaign.endDate !== "--" ? campaign.endDate : "无结束时间",
+      value: campaign.endDate && campaign.endDate !== "--" ? campaign.endDate : fallback,
     },
   ];
 
