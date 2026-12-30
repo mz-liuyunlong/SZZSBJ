@@ -138,6 +138,9 @@ def create_app() -> FastAPI:
     application.include_router(settlement_bills_router)
     application.include_router(wfs_fees_router)
     application.include_router(sem_ads_router)
+    from app.modules.ads_group_items.router import router as ads_group_items_router
+
+    application.include_router(ads_group_items_router)
     from app.modules.ads_billing.router import router as ads_billing_router
 
     application.include_router(ads_billing_router)
