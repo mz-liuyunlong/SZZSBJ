@@ -16,7 +16,7 @@ export async function createdList(filters: Filters, page: number, size: number, 
   const params = new URLSearchParams({ created_only: "true", page: String(page), page_size: String(size) });
   params.append("statuses", "created");
   params.append("statuses", "shipped");
-  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, String(value));
   const { data } = await backendRequest<Result>(`${pendingPrefix}/rows?${params}`, { signal });
   if (!data.created_counts || data.items.some(r => !["created", "shipped"].includes(r.status))) {
     throw new Error("已创建货件接口版本不匹配");
