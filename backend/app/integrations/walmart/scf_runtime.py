@@ -196,6 +196,24 @@ def _shared_contract_policy(
     return authorize
 
 
+class _BoundSeller:
+    """Use the very same SSM credential that is exchanged for the access token."""
+
+    def __init__(self, resolver, gate, required):
+        self.resolver, self.gate, self.required = resolver, gate, required
+        self.verified = None
+
+    def get_store_credentials(self, store_code):
+        pin = self.gate.seller_pin(store_code)
+        credential = self.resolver.get_store_credentials(store_code)
+        actual = hashlib.sha256(credential.client_id.encode()).hexdigest()
+        if pin is not None or self.required:
+            if pin != actual.encode() or not re.fullmatch(r"[!-9;-~]+", credential.client_id):
+                raise ContractError("WALMART_SELLER_MISMATCH")
+            self.verified = actual
+        return credential
+
+
 def main_handler(event: object, context: object) -> dict[str, Any]:
     """Tencent SCF handler; no raw error details, bodies, keys or tokens."""
     mode = security_mode(os.environ)
@@ -239,10 +257,18 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             approved_stores=frozenset({store}),
             version=os.environ.get("SZZSBJ_WALMART_SECRET_VERSION", "v1"),
         )
-        transport = _transport_from_env(
-            store=store, secrets=secrets, signed=True, write_mode=write_mode
-        )
         gate = CloudSafetyGate.from_env(os.environ)
+        probe = (
+            event.get("actor") == {"kind": "system", "uid": "enrollment"}
+            and event.get("contract", {}).get("key") == "wfs_inventory"
+        )
+        scoped = os.environ.get("SZZSBJ_WALMART_STORE_REPLAY") == "1"
+        if probe and not scoped:
+            raise ContractError("WALMART_SELLER_BINDING_REQUIRED")
+        bound = _BoundSeller(secrets, gate, probe or scoped)
+        transport = _transport_from_env(
+            store=store, secrets=bound, signed=True, write_mode=write_mode
+        )
         authorize_signed = _shared_contract_policy(store=store, gate=gate)
         executor = WalmartCloudExecutor(
             store_allowlist=frozenset({store}),
@@ -265,6 +291,9 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             )
             if re.fullmatch("[1-9][0-9]*", str(version)):
                 reply["executor_version"] = str(version)
+                if bound.verified:
+                    reply["seller_client_sha256"] = bound.verified
+                    reply["probe_id"] = event["auth"]["request_id"]
         return reply
     except Exception:
         return {"success": False, "status": "WALMART_RUNTIME_UNAVAILABLE"}

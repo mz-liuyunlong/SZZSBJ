@@ -205,3 +205,21 @@ def test_invalid_public_execution_mode_never_downgrades(monkeypatch) -> None:
     )
     with pytest.raises(TencentApiRejected, match="WALMART_PUBLIC_EXECUTION_MODE_INVALID"):
         client.request("scf", {"FunctionName": "legacy-generic-proxy"})
+
+
+def test_raw_marketplace_invoke_cannot_skip_signed_dispatch():
+    client = TencentApiClient(
+        fake_identity(),
+        transport=httpx.MockTransport(lambda req: pytest.fail("raw invocation reached network")),
+    )
+    function = "szzsbj-walmart-cn2601-executor"
+    event = dict(
+        version=3, operation="marketplace_call", store_code="CN2601", function_name=function
+    )
+    with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        client.request(
+            "scf",
+            dict(
+                FunctionName=function, Qualifier="protected-shared", ClientContext=json.dumps(event)
+            ),
+        )

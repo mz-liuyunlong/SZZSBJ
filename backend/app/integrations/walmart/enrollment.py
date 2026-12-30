@@ -57,6 +57,15 @@ def candidate(state, identity, grant, registry, release, kid):
     mapping[store_id] = code
     _require(len(set(mapping.values())) == len(mapping))
     _validate_catalog(registry)
+    # Independently reviewed *direct seller* client IDs. Never derive these
+    # from the secrets being tested. A collision with an existing store blocks.
+    pins = dict(state.get("seller_clients", {}))
+    _require(set(pins) == set(state["active"]))
+    pins[code] = grant.get("seller_client_sha256")
+    _require(
+        all(isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in pins.values())
+        and len(set(pins.values())) == len(pins)
+    )
     manifest = build_policy_manifest(
         registry,
         store=code,
@@ -95,7 +104,11 @@ def candidate(state, identity, grant, registry, release, kid):
         registry, manifest, reviewed_digest=digest, expected_release=release
     )
     return dict(
-        mapping=mapping, active=sorted(rules["stores"]), rules=rules, advertisers=ads
+        mapping=mapping,
+        active=sorted(rules["stores"]),
+        rules=rules,
+        advertisers=ads,
+        seller_clients=pins,
     ), encoded
 
 
@@ -191,7 +204,7 @@ def preflight(db, state, registry, release, code):
     )
 
 
-def prepare(db, state, registry, release, code, encoded):
+def prepare(db, state, registry, release, code, encoded, pin):
     """Stage a single inventory-only grant. Never activate a new signing key."""
     preflight(db, state, registry, release, code)
     policy = _snapshot(encoded.encode(), code)
@@ -202,11 +215,15 @@ def prepare(db, state, registry, release, code, encoded):
     control = _KEYS[0]
     with db.pipeline() as pipe:
         pipe.watch(rate, control)
+        _require(re.fullmatch("[0-9a-f]{64}", pin) and pin not in state["seller_clients"].values())
+        field = "seller-client:" + code
+        _require(pipe.hget(control, field) in (None, pin.encode()))
         current = pipe.hget(control, "policy:" + code)
         _require(current in (None, staged))
         if pipe.exists(rate):
             _require(pipe.pttl(rate) == -1 and pipe.hget(rate, "store") == code.encode())
         pipe.multi()
+        pipe.hsetnx(control, field, pin)
         pipe.hsetnx(rate, "store", code)
         pipe.hsetnx(control, "policy:" + code, staged)
         pipe.execute_command("HPEXPIRE", control, 120000, "FIELDS", 1, "policy:" + code)
@@ -237,7 +254,11 @@ def activate(db, state, target, registry, release, code, staged, encoded):
     *keys, field, identity = args
     identity = json.loads(identity)
     identity.append(
-        {"store": code, "key": "key:" + hashlib.sha256(rules[code].kid.encode()).hexdigest()}
+        {
+            "store": code,
+            "key": "key:" + hashlib.sha256(rules[code].kid.encode()).hexdigest(),
+            "seller_pin": target["seller_clients"][code],
+        }
     )
     keys[0] += 1
     changes = canonical_json([{"store": code, "snapshot": encoded}])

@@ -160,6 +160,8 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    from app.integrations.walmart.scf_bridge import signed_dispatch
+
     store = target.group(1)
     try:
         event = json.loads(payload["ClientContext"])
@@ -173,6 +175,7 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
                 and event.get("version") == 3
                 and event.get("store_code") == store.upper()
                 and event.get("function_name") == payload.get("FunctionName")
+                and signed_dispatch(event)
             )
         ):
             return

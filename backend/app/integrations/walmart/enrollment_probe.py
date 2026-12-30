@@ -6,6 +6,7 @@ import sys
 
 from app.integrations.walmart.cohort import MAPPING
 from app.integrations.walmart.planner import valid_store
+from app.integrations.walmart.tencent_scf import probe_identity
 
 
 def probe(code):
@@ -15,6 +16,7 @@ def probe(code):
 
     if not valid_store(code) or not os.getenv("SZZSBJ_WALMART_PROBE_VERSION"):
         raise ValueError
+    probe_identity.set(None)
     gateway = build_production_gateway(get_session_factory())
     result = gateway.call(
         code,
@@ -28,6 +30,10 @@ def probe(code):
 
 
 def validate_inventory(data, code):
+    expected = os.environ.get("SZZSBJ_WALMART_PROBE_CLIENT_SHA256")
+    if not expected or probe_identity.get() != (code, expected):
+        raise ValueError
+    probe_identity.set(None)
     mapping = json.loads(os.environ[MAPPING])
     if len(mapping) != 1 or list(mapping.values()) != [code] or not isinstance(data, dict):
         raise ValueError
@@ -41,8 +47,8 @@ def validate_inventory(data, code):
     for row in [data, payload, *rows]:
         if (
             not isinstance(row, dict)
-            or row.get("storeCode", code) != code
-            or str(row.get("storeId", number)) != number
+            or ("storeCode" in row and row["storeCode"] != code)
+            or ("storeId" in row and str(row["storeId"]) != number)
         ):
             raise ValueError
 

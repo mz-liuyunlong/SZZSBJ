@@ -19,16 +19,23 @@
 
 6. 在独立受保护的 backend 安装目录使用虚拟环境运行 python -B -m scripts.run_walmart_enrollment。仓库 infra/deploy/walmart 下提供 systemd 服务及定时器模板。模板读取 /etc/walmart-enrollment/owner.env，独立受审安装目录为 /opt/walmart-enrollment/backend，快照保存在 /var/lib/walmart-enrollment/active.json。每轮完成后等待 5 分钟，每次重新加载已审配置。仅在就绪后启用。监控非零退出、NOT_READY 和残留 pending。未启用本服务时不会自动新增店铺。
 
+## 一次性建立卖家身份基线
+
+本流程仅支持美国站卖家自有的直接应用。独立审核人登录目标店铺的 Walmart 开发者后台，核对卖家主体、店号、领星 ID 和专属应用归属。仅对该应用的 Client ID 去除首尾空白，以 UTF-8 无换行计算 SHA256，使用小写十六进制。不能从待验证的 SSM 密钥记录或库存响应反推期望值。禁止共享应用、委托应用和无法核实归属的账号。授权记录写权限须与卖家凭据配置权限隔离。
+
+首次启用前，在受信 active.json 的 seller_clients 对象中登记全部已批准店号及各自的 Client ID 摘要。缺失或重复会停止扩店，既有业务继续使用原审批。仅登记基线不会为原店改写 Redis 或更新云函数。
+
 ## 每家新店的云端操作
 
 1. 核对数据库已同步、来源账号正确、平台为 walmart、名称格式为店号加短横线和名称。店号为 CN 或 HK 加四位数字。ID 和店号必须唯一。CN2502 与其他候选遵守同一规则。
 2. 配置独立卖家密钥、函数角色和专属 SCF，函数名为 <项目小写前缀>-walmart-小写店号-executor。绑定本店、公钥、共享保护模式、文件暂存权限、固定出口、TLS CA。使用独立随机 Redis 密码，用户名为 wmt-小写店号-gate 和 wmt-小写店号-replay，新店设置 <项目前缀>_WALMART_STORE_REPLAY=1。核实 Invoke 权限、正式版本和别名。SCF 不得获得管理凭据。
 3. 独立审核人使用与登记版本相同的 reviewed_registry，审核全量操作后用 build_policy_manifest 生成本店初始清单，revision 为 1，previous_sha256 为空字符串，operation_keys 为该注册表全部键，release 为已登记 SHA。用 contracts.sha256_hex 计算规范摘要。不能批准全部操作的店铺保持未接入。
-4. 在独立授权命名空间配置 walmart-enrollment-大写店号 的 v1 版本。以下仅说明字段，示例无效。gate、replay 是两个不同随机密码的 SHA256 小写十六进制摘要。expires 为未来 24 小时内的 Unix 秒，限制新增授权使用时间。version 为正式函数版本数字字符串。advertiser 仅在另行核对后添加。
+4. 在独立授权命名空间配置 walmart-enrollment-大写店号 的 v1 版本。以下仅说明字段，示例无效。seller_client_sha256 由独立审核人按上述流程取得。gate、replay 是两个不同随机密码的 SHA256 小写十六进制摘要。expires 为未来 24 小时内的 Unix 秒，限制新增授权使用时间。version 为正式函数版本数字字符串。advertiser 仅在另行核对后添加。
 
 ```json
 {
   "store_id":"123456","store":"HK2701",
+  "seller_client_sha256":"独立核实的卖家专属客户端摘要",
   "function":"<项目小写前缀>-walmart-hk2701-executor","alias":"protected-shared",
   "version":"2","expires":0,"gate":"替换摘要","replay":"替换摘要",
   "rule":{"kid":"替换公钥编号","mode":"all-authorized-v3","manifest_sha256":"替换清单摘要"}
@@ -36,6 +43,12 @@
 ```
 
 5. 等待定时器执行。先校验身份和权限，再暂时仅授予库存查询。通过正式网关验证函数版本、真实库存结构和独立限流证据后，对比原策略并原子更新 Redis，随后发布活动名单。失败不替换旧名单，临时授权最多保留 120 秒。已创建的隔离 ACL 和限流标记保留供重试。接入成功后下次构造网关及下一轮符合条件的同步任务使用新名单。不自动开启已关闭任务。
+
+## 身份校验与轮换
+
+云函数从控制表读取 seller-client:店号，在使用实际 SSM 凭据请求令牌前校验 Client ID。新店验证还要求共享重放存储、正式版本、匹配本次请求号的凭据证明、令牌交换和库存请求成功。库存可为空，但单独的库存响应不能证明身份。激活提交再次核对绑定。新店之后的普通调用同样核对，密钥换错时拒绝。若同一 Client ID 的 Secret 更新，仍须通过平台认证。
+
+失败后保留首次登记的身份摘要，不允许自动覆盖。若 Client ID 确实变更或基线填错，先停该店并排空，独立复核卖家和新凭据、核对重复绑定，按审批同步更新控制表、授权和快照，重新验证后再恢复。严禁清空身份字段绕过核验。既有店铺若要启用持续核对，须逐店完成同样的授权登记、执行器升级和验收。
 
 ## 验收与回滚
 

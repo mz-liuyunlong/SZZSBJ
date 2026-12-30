@@ -94,7 +94,11 @@ httpx.Client = fake_client
 for old in (1,2,4):
     assert not main_handler({"version":old,"operation":"marketplace_call"},None)["success"]
 assert not requests
+import hashlib
+os.environ["SZZSBJ_WALMART_STORE_REPLAY"]="1"
 class ReadGate:
+    def seller_pin(self, store):
+        return hashlib.sha256(b"test-only").hexdigest().encode()
     def admit(self,*args,**kwargs):
         pass
 scf_runtime.CloudSafetyGate.from_env=lambda env: ReadGate()
@@ -147,6 +151,8 @@ for key, params in samples.items():
     assert result.get("success") is True, (key, result)
     if key=="wfs_inventory":
         assert result["executor_version"]=="12"
+        assert result["seller_client_sha256"]==hashlib.sha256(b"test-only").hexdigest()
+        assert result["probe_id"]==signed["auth"]["request_id"]
     assert result["protocol"] == 3
     assert result["api_key"] == key
     assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
@@ -199,6 +205,8 @@ preview = {"inboundOrderId": order["inboundOrderId"], "previews": [{
 
 admissions = []
 class SyntheticGate:
+    def seller_pin(self, store):
+        return hashlib.sha256(b"test-only").hexdigest().encode()
     def admit(self, request_id, *, key_id, approval_digest, contract_scope, rate_rules):
         assert rate_rules == signed["contract"]["rate_rules"] == expected_rates[key]
         assert request_id == signed["auth"]["request_id"] and key_id == signer.kid

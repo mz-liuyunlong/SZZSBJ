@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from contextvars import ContextVar
 from typing import Any
 
 from app.integrations.walmart.client import WriteGuard, write_options
@@ -19,6 +20,8 @@ from app.integrations.walmart.tencent_api import (
     TencentApiRejected,
     _public_wire_invocation,
 )
+
+probe_identity: ContextVar[tuple[str, str] | None] = ContextVar("seller_identity", default=None)
 
 
 class ScfInvokeRejected(RuntimeError):
@@ -92,6 +95,20 @@ class TencentScfInvoker:
                 raise ScfInvokeRejected("SCF_RESULT_INVALID")
             if expected and parsed.get("executor_version") != expected:
                 raise ScfInvokeRejected("SCF_PROBE_VERSION_MISMATCH")
+            if expected:
+                pin = os.environ.get("SZZSBJ_WALMART_PROBE_CLIENT_SHA256", "")
+                rid = payload.get("auth", {}).get("request_id")
+                if (
+                    not re.fullmatch("[a-f0-9]{64}", pin)
+                    or parsed.get("seller_client_sha256") != pin
+                    or not rid
+                    or parsed.get("probe_id") != rid
+                    or parsed.get("success") is not True
+                    or parsed.get("api_key") != "wfs_inventory"
+                    or parsed.get("store_code") != payload.get("store_code")
+                ):
+                    raise ScfInvokeRejected("SCF_PROBE_IDENTITY_MISMATCH")
+                probe_identity.set((parsed["store_code"], pin))
             return parsed
         except ScfInvokeRejected:
             raise

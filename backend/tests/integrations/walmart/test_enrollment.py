@@ -29,6 +29,7 @@ def grant(reg, code, number):
         )
     )
     return dict(
+        seller_client_sha256=hashlib.sha256(("direct-" + code).encode()).hexdigest(),
         store_id=number,
         store=code,
         function=f"szzsbj-walmart-{code.lower()}-executor",
@@ -61,7 +62,17 @@ def test_real_store_activation(monkeypatch, tmp_path):
           ('105','HK2703-a','primary','walmart',true),
           ('106','HK2703-b','primary','walmart',true)""")
         assert e.discover(session, "primary") == {"102": "CN2502"}
-    assert os.environ["TEST_REDIS_URL"].startswith("redis://127.0.0.1:")
+        session.exec_driver_sql("UPDATE dim_lingxing_stores SET is_sync=true WHERE store_id='103'")
+        candidates = e.discover(session, "primary")
+        assert candidates == {"102": "CN2502", "103": "HK2701"}
+    from urllib.parse import urlsplit
+
+    target_url = urlsplit(os.environ["TEST_REDIS_URL"])
+    assert (target_url.scheme, target_url.hostname, target_url.port) == (
+        "rediss",
+        "127.0.0.1",
+        16483,
+    )
     db = redis.Redis.from_url(os.environ["TEST_REDIS_URL"])
     assert db.dbsize() == 0 and db.acl_users() == ["default"]
     reg = reviewed_registry()
@@ -87,18 +98,32 @@ def test_real_store_activation(monkeypatch, tmp_path):
     code = "CN2502"
     g = grant(reg, code, "102")
     target, encoded = e.candidate(state, ("102", code), g, reg, release, kid)
+    from app.integrations.walmart.owner_approval import OwnerApprovalError
+
+    with pytest.raises(OwnerApprovalError):
+        e.candidate(
+            state,
+            ("102", code),
+            {**g, "seller_client_sha256": state["seller_clients"]["CN2601"]},
+            reg,
+            release,
+            kid,
+        )
     e.provision_acl(db, code, g)
     e.provision_acl(db, code, g)
     with (
-        redis.Redis.from_url(
-            os.environ["TEST_REDIS_URL"], username="wmt-cn2502-gate", password="test-gateCN2502"
-        ) as gate,
+        redis.Redis.from_url("rediss://wmt-cn2502-gate:test-gateCN2502@127.0.0.1:16483/0") as gate,
         pytest.raises(redis.exceptions.NoPermissionError),
     ):
         gate.hset(_RATE_PREFIX + "CN2501", "a", "b")
-    staged = e.prepare(db, state, reg, release, code, encoded)
+    staged = e.prepare(db, state, reg, release, code, encoded, g["seller_client_sha256"])
     assert len(json.loads(staged)["scopes"]) == 1
     assert len(deployed_rules(db, reg, e.rules_for(state))) == 8
+    db.hset(_KEYS[0], "seller-client:" + code, "c" * 64)
+    with pytest.raises(OwnerApprovalError):
+        e.activate(db, state, target, reg, release, code, staged, encoded)
+    assert db.hget(_KEYS[0], "policy:" + code) == staged
+    db.hset(_KEYS[0], "seller-client:" + code, g["seller_client_sha256"])
     e.activate(db, state, target, reg, release, code, staged, encoded)
     assert len(deployed_rules(db, reg, e.rules_for(target))) == 9
     for s, p in policies.items():
@@ -112,7 +137,9 @@ def test_real_store_activation(monkeypatch, tmp_path):
     path = tmp_path / "active.json"
     job.publish(path, state)
     job.publish(path.with_suffix(".pending"), target)
-    monkeypatch.setattr(job, "read_snapshot", lambda p: json.loads(p.read_text()))
+    monkeypatch.setattr(
+        job, "read_snapshot", lambda p: cohort._read_owned_snapshot(p, os.geteuid())
+    )
     assert job.reconcile(db, reg, path) == target
     assert not path.with_suffix(".pending").exists()
     assert json.loads(path.read_text()) == target
@@ -120,8 +147,9 @@ def test_real_store_activation(monkeypatch, tmp_path):
     assert len(cohort.owner_scope(e.rules_for(state), path)) == 9
     other = "HK2701"
     fresh = grant(reg, other, "103")
-    monkeypatch.setattr(db, "config_get", lambda k: {k: "test.acl"})
-    monkeypatch.setattr(db, "acl_save", lambda: True)
+    db.acl_save()
+    db.acl_load()
+    e.provision_acl(db, code, g)
 
     def fail(*args):
         raise TimeoutError
@@ -134,20 +162,13 @@ def test_real_store_activation(monkeypatch, tmp_path):
     assert json.loads(path.read_text()) == target
 
     monkeypatch.setattr(job, "run_probe", lambda *args: None)
-    from app.integrations.walmart.owner_approval import OwnerApprovalError
-
     with pytest.raises(OwnerApprovalError):
         job.enroll(db, reg, path, target, ("103", other), fresh, release, kid)
     assert not db.hexists(_KEYS[0], "policy:" + other)
 
-    def ok(number, store, version):
-        assert (number, store, version) == ("103", other, "2")
-        db.hset(_RATE_PREFIX + store, "group:provider_wfs_inventory", "1")
-
-    monkeypatch.setattr(job, "run_probe", ok)
-    updated = job.enroll(db, reg, path, target, ("103", other), fresh, release, kid)
-    assert len(deployed_rules(db, reg, e.rules_for(updated))) == 10
-    assert json.loads(path.read_text()) == updated
+    monkeypatch.undo()
+    monkeypatch.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", "1")
+    exercise_probe(monkeypatch, tmp_path, db, reg, job, path, target, fresh, candidates)
 
 
 @pytest.mark.parametrize("count", [8, 9, 11, 50, 100, 200])
@@ -164,6 +185,8 @@ def test_snapshot_scale(monkeypatch, count):
 @pytest.mark.parametrize(
     "change",
     [
+        dict(seller_client_sha256=""),
+        dict(seller_client_sha256=None),
         dict(alias="stable"),
         dict(version="0"),
         dict(expires=0),
@@ -192,21 +215,212 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
     from app.integrations.walmart.tencent_scf import ScfInvokeRejected, TencentScfInvoker
 
     monkeypatch.setenv(cohort.MAPPING, '{"123":"CN2502"}')
+    pin = "a" * 64
+    monkeypatch.setenv("SZZSBJ_WALMART_PROBE_CLIENT_SHA256", pin)
     for name in ["payload", "elements"]:
-        validate_inventory({name: {"inventory": []}}, "CN2502")
         with pytest.raises(ValueError):
-            validate_inventory({name: {"inventory": [{"storeId": "999"}]}}, "CN2502")
-    with pytest.raises(ValueError):
-        validate_inventory({"verification_required": True}, "CN2502")
+            validate_inventory({name: {"inventory": []}}, "CN2502")
     client = Mock()
     invoker = TencentScfInvoker(client, function_name="szzsbj-walmart-cn2502-executor")
     monkeypatch.setenv("SZZSBJ_WALMART_PROBE_VERSION", "12")
-    for version in ["$LATEST", "1", None, "12"]:
+    event = {"store_code": "CN2502", "auth": {"request_id": "one"}}
+    for change in [{"executor_version": v} for v in ["$LATEST", "1", None]] + [
+        {"seller_client_sha256": None},
+        {"seller_client_sha256": "b" * 64},
+        {"probe_id": "two"},
+        {"store_code": "HK2612"},
+        {},
+    ]:
+        reply = dict(
+            success=True,
+            store_code="CN2502",
+            api_key="wfs_inventory",
+            executor_version="12",
+            seller_client_sha256=pin,
+            probe_id="one",
+        )
         client.request.return_value = {
-            "Result": {"InvokeResult": 0, "RetMsg": json.dumps({"executor_version": version})}
+            "Result": {"InvokeResult": 0, "RetMsg": json.dumps({**reply, **change})}
         }
-        if version == "12":
-            assert invoker.invoke({})["executor_version"] == "12"
+        if change:
+            with pytest.raises(ScfInvokeRejected):
+                invoker.invoke(event)
         else:
-            with pytest.raises(ScfInvokeRejected, match="VERSION_MISMATCH"):
-                invoker.invoke({})
+            invoker.invoke(event)
+            validate_inventory({"payload": {"inventory": []}}, "CN2502")
+            invoker.invoke(event)
+            with pytest.raises(ValueError):
+                validate_inventory({"payload": {"inventory": [{"storeId": "999"}]}}, "CN2502")
+
+
+def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, candidates):
+    import subprocess
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.integrations.walmart import enrollment_probe
+    from app.integrations.walmart import scf_runtime as runtime
+    from app.integrations.walmart.contract_signing import ContractSigner
+    from app.integrations.walmart.gateway import GatewayError
+    from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
+    from app.integrations.walmart.tencent_api import TemporaryTencentIdentity
+
+    code = "HK2701"
+    signer = ContractSigner.generate(kid=kid, registry=reg)
+    pem = tmp_path / "key"
+    pem.write_bytes(signer.private_pem())
+    pem.chmod(0o600)
+    url = os.environ["TEST_REDIS_URL"]
+
+    def account(user, secret):
+        return f"rediss://{user}:{secret}@127.0.0.1:16483/0"
+
+    db.execute_command("ACL", "SETUSER", "relay", "on", ">fixture", "+ping")
+    db.set(_KEYS[1], "0")
+    db.hset(
+        "walmart:global:request_budget:v1",
+        mapping={"limit": 100, "window_ms": 60000, "start_ms": 0, "last_ms": 0, "used": 0},
+    )
+    app_env = dict(
+        SCF_CVM_ROLE="test",
+        SCF_TARGET_ROLE_ARN="qcs::cam::uin/1:roleName/test",
+        GATEWAY_AUTHORIZATION="all-authorized-v3",
+        APPROVAL_RELAY_REDIS_URL=account("relay", "fixture"),
+        OWNER_APPROVAL_DIR=str(tmp_path),
+        AUDIT_OUTBOX_DIR=str(tmp_path / "outbox"),
+        CONTRACT_SIGNING_KEY_FILE=str(pem),
+        CONTRACT_SIGNING_KEY_ID=kid,
+        SCAN_REDIS_URL=url,
+        REQUEST_BUDGET_LIMIT="100",
+        REQUEST_BUDGET_WINDOW_MS="60000",
+        REQUEST_BUDGET_REDIS_URL=url,
+    )
+    for k, v in app_env.items():
+        monkeypatch.setenv("SZZSBJ_WALMART_" + k, v)
+    cloud = {
+        "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS": json.dumps({kid: signer.public_key_b64()}),
+        "SZZSBJ_WALMART_BOUND_STORE": code,
+        "SZZSBJ_WALMART_FUNCTION_NAME": "szzsbj-walmart-hk2701-executor",
+        "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-only",
+        "SZZSBJ_WALMART_STORE_REPLAY": "1",
+        "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
+        runtime.EGRESS_MODE_ENV: "direct-vpc-protected",
+        runtime.DIRECT_PROTECTED_APPROVED_ENV: "1",
+        runtime.REPLAY_REDIS_ENV: account("wmt-hk2701-replay", "replayHK2701"),
+        "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL": account("wmt-hk2701-gate", "test-gateHK2701"),
+        "TENCENTCLOUD_SECRETID": "test-id",
+        "TENCENTCLOUD_SECRETKEY": "test-key",
+        "TENCENTCLOUD_SESSIONTOKEN": "test-session",
+        "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"],
+    }
+    monkeypatch.setattr(
+        CachedScfAssumeRoleIdentity,
+        "get_identity",
+        lambda self: TemporaryTencentIdentity("test-id", "test-key", "test-session"),
+    )
+    monkeypatch.setattr(runtime, "_REPLAY_CACHE", {})
+    seller = "direct-CN2601"
+    calls = []
+    replies = []
+
+    def external(req):
+        if req.url.host == "scf.tencentcloudapi.com":
+            args = json.loads(req.content)
+            assert args["Qualifier"] == "protected-shared"
+            with patch.dict(os.environ, cloud, clear=True):
+                reply = runtime.main_handler(
+                    json.loads(args["ClientContext"]), {"function_version": "2"}
+                )
+                replies.append(reply)
+            return httpx.Response(
+                200, json={"Response": {"Result": {"InvokeResult": 0, "RetMsg": json.dumps(reply)}}}
+            )
+        if req.url.host == "ssm.tencentcloudapi.com":
+            if json.loads(req.content)["SecretName"] == "walmart-enrollment-" + code:
+                return httpx.Response(200, json={"Response": {"SecretString": json.dumps(fresh)}})
+            assert json.loads(req.content)["SecretName"] == "walmart-" + code
+            record = dict(
+                WALMART_MARKET="US", WALMART_CLIENT_ID=seller, WALMART_CLIENT_SECRET="secret"
+            )
+            return httpx.Response(200, json={"Response": {"SecretString": json.dumps(record)}})
+        assert req.url.host == "marketplace.walmartapis.com"
+        calls.append((req.method, req.url.path))
+        if req.url.path == "/v3/token":
+            return httpx.Response(200, json={"access_token": "test-access"})
+        assert req.url.path == "/v3/wfs/inventory" and req.method == "GET"
+        return httpx.Response(200, json={"payload": {"inventory": []}})
+
+    original = httpx.Client
+
+    def transport(**kwargs):
+        return original(**{**kwargs, "transport": httpx.MockTransport(external)})
+
+    monkeypatch.setattr(httpx, "Client", transport)
+
+    def docker(args, **opts):
+        assert args[:2] == ["/usr/bin/docker", "exec"] and args[-2:] == [
+            "app.integrations.walmart.enrollment_probe",
+            code,
+        ]
+        values = dict(args[i + 1].split("=", 1) for i, k in enumerate(args) if k == "-e")
+        with patch.dict(os.environ, values):
+            enrollment_probe.probe(code)
+
+    monkeypatch.setattr(subprocess, "run", docker)
+
+    def enroll():
+        return job.enroll(db, reg, path, state, ("103", code), fresh, release, kid)
+
+    with pytest.raises(GatewayError):
+        enroll()
+    assert not calls and replies and not replies[-1]["success"], replies
+    assert not db.hexists(_KEYS[0], "policy:" + code) and json.loads(path.read_text()) == state
+    seller = "direct-" + code
+    from app.integrations.walmart.cohort import _read_owned_snapshot
+
+    env = {
+        "SZZSBJ_WALMART_ENROLL_" + k: v
+        for k, v in dict(
+            ROLE="owner", ARN="qcs::cam::uin/1:roleName/owner", RELEASE=release, KID=kid
+        ).items()
+    }
+    assert (
+        job.process(candidates, db, reg, path, _read_owned_snapshot(path, os.geteuid()), env) == 0
+    )
+    updated = _read_owned_snapshot(path, os.geteuid())
+    assert job.process(candidates, db, reg, path, updated, env) == 0
+    assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")]
+    assert len(deployed_rules(db, reg, e.rules_for(updated))) == 10
+    assert json.loads(path.read_text()) == updated
+    db.acl_load()
+    e.provision_acl(db, code, fresh)
+    seller = "direct-CN2601"
+    with pytest.raises(GatewayError):
+        job.run_probe("103", code, "2", fresh["seller_client_sha256"])
+    # No special enrollment actor or probe environment on an ordinary sync.
+    with patch.dict(
+        os.environ,
+        {job.MAPPING: json.dumps(updated["mapping"]), job.APPROVED: ",".join(updated["active"])},
+    ):
+        from app.db.session import get_session_factory
+        from app.integrations.walmart.gateway import Actor
+        from app.modules.walmart_scf.persistence import build_production_gateway
+
+        gw = build_production_gateway(get_session_factory())
+        actor = Actor.system("routine-sync", operations=["wfs_inventory"], store_codes=[code])
+        with pytest.raises(GatewayError):
+            gw.call(code, "wfs_inventory", actor=actor, params={"limit": 1})
+    assert len(calls) == 2
+    for old in state["active"]:
+        if old != "CN2502":
+            assert db.hget(_RATE_PREFIX + old, "counter") == b"42"
+        assert updated["rules"]["stores"][old] == state["rules"]["stores"][old]
+    with sa.create_engine(os.environ["TEST_DATABASE_URL"]).connect() as connection:
+        assert connection.scalar(
+            sa.text(
+                "SELECT count(*) FROM integration_walmart_calls "
+                "WHERE store_code='HK2701' AND actor_uid='enrollment' "
+                "AND operation_key='wfs_inventory' AND status_code=200"
+            )
+        )

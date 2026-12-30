@@ -641,15 +641,6 @@ jobs:
     name: Walmart gateway ledger PostgreSQL (FOR UPDATE concurrency)
     runs-on: ubuntu-latest
     services:
-      redis:
-        image: redis:8.2
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
       postgres:
         image: postgres:14
         env:
@@ -704,8 +695,20 @@ jobs:
         working-directory: backend
         env:
           WALMART_ENROLLMENT_TESTS: "1"
-          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          TEST_REDIS_URL: rediss://default:ci_fixture@127.0.0.1:16483/0
         run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          trap 'if [[ -n "${cid:-}" ]]; then docker rm -f "$cid"; fi; rm -rf "$d"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$d/key" -out "$d/ca" \
+            -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1" 2>/dev/null
+          export SSL_CERT_FILE="$d/ca"
+          cid=$(docker run -d --user "$(id -u):$(id -g)" -p 127.0.0.1:16483:16483 \
+            -v "$d:/tls:ro" --tmpfs /acl:mode=1777 redis:8.2 sh -ec '
+            echo "user default on >ci_fixture ~* &* +@all" >/acl/users.acl
+            exec redis-server --dir /acl --port 0 --tls-port 16483 --bind 0.0.0.0 \
+              --tls-cert-file /tls/ca --tls-key-file /tls/key --tls-ca-cert-file /tls/ca \
+              --tls-auth-clients no --aclfile /acl/users.acl --save ""')
           uv run pytest -q --junitxml=enrollment.xml tests/integrations/walmart/test_enrollment.py
           uv run python -c "import xml.etree.ElementTree as ET; t=ET.parse('enrollment.xml'); assert any(x.get('name')=='test_real_store_activation' for x in t.iter('testcase')) and t.find('.//skipped') is None"
 

@@ -196,6 +196,9 @@ class CloudSafetyGate:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
 
+    def seller_pin(self, store: str) -> bytes | None:
+        return self._redis.hget(_KEYS[0], "seller-client:" + store)
+
     def admit(
         self,
         request_id: str,

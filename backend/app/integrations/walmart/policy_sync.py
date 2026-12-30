@@ -48,6 +48,8 @@ local function current()
             end
         end
         if redis.call('HGET', KEYS[1], row.key) ~= '1' then return 'KEY_INACTIVE:' .. row.store end
+        if row.seller_pin and redis.call('HGET',KEYS[1],'seller-client:' .. row.store)
+            ~= row.seller_pin then return 'SELLER_CHANGED' end
         local raw = redis.call('HGET', KEYS[1], 'policy:' .. row.store)
         if not raw or #raw > 65536 then return 'POLICY_UNAVAILABLE:' .. row.store end
         values[#values+1] = raw

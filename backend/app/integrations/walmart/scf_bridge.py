@@ -12,6 +12,7 @@ import copy
 import logging
 import time
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from uuid import uuid4
@@ -58,6 +59,13 @@ class SafeResult:
 
 MAX_PDF_BYTES = 4 * 1024 * 1024
 MAX_ZIP_BYTES = 3 * 1024 * 1024 + 512 * 1024
+
+
+_approved_event: ContextVar[str | None] = ContextVar("signed_walmart_event", default=None)
+
+
+def signed_dispatch(event):
+    return _approved_event.get() == sha256_hex(event)
 
 
 class ProtectedScfBridge:
@@ -127,6 +135,7 @@ class ProtectedScfBridge:
                 # The invoker has not been called. An approval failure must not
                 # strand the business idempotency key in an unknown state.
                 raise GatewayNotDispatched("WALMART_CLOUD_APPROVAL_DENIED") from None
+        token = _approved_event.set(sha256_hex(event))
         try:
             result = self._invoker.invoke(
                 event, **write_options(actor, request.method, write_guard)
@@ -135,6 +144,8 @@ class ProtectedScfBridge:
             raise
         except Exception:
             raise GatewayRejected("WALMART_GATEWAY_UNAVAILABLE") from None
+        finally:
+            _approved_event.reset(token)
         if not isinstance(result, Mapping):
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if result.get("success") is not True:

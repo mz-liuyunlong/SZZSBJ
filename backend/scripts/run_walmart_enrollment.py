@@ -14,7 +14,7 @@ from pathlib import Path
 from app.integrations.walmart.cohort import APPROVED, MAPPING, SNAPSHOT, read_snapshot
 
 
-def run_probe(number, code, version):
+def run_probe(number, code, version, pin):
     subprocess.run(
         [
             "/usr/bin/docker",
@@ -29,6 +29,8 @@ def run_probe(number, code, version):
             APPROVED + "=" + code,
             "-e",
             "SZZSBJ_WALMART_PROBE_VERSION=" + version,
+            "-e",
+            "SZZSBJ_WALMART_PROBE_CLIENT_SHA256=" + pin,
             "szzsbj-production-api-1",
             "python",
             "-B",
@@ -87,11 +89,12 @@ def enroll(db, registry, path, state, identity, grant, release, kid):
     e.preflight(db, state, registry, release, code)
     e.provision_acl(db, code, grant)
     db.acl_save()
-    staged = e.prepare(db, state, registry, release, code, encoded)
+    pin = target["seller_clients"][code]
+    staged = e.prepare(db, state, registry, release, code, encoded, pin)
     try:
         field = "group:provider_wfs_inventory"
         prior = db.hget(e._RATE_PREFIX + code, field)
-        run_probe(number, code, grant["version"])
+        run_probe(number, code, grant["version"], pin)
         e._require(
             time.time() < grant["expires"]
             and db.hget(e._RATE_PREFIX + code, field) not in (None, prior)
@@ -117,8 +120,6 @@ def main():
 
     from app.integrations.walmart.auto_approval import mailbox_client
     from app.integrations.walmart.enrollment import discover
-    from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
-    from app.integrations.walmart.tencent_api import TencentApiClient
     from app.integrations.walmart.unified_api import reviewed_registry
 
     env = os.environ
@@ -133,41 +134,49 @@ def main():
     ):
         raise ValueError
     registry = reviewed_registry()
-    failed = False
     with open(env["OWNER_RULES"], "rb") as lock, mailbox_client(env[prefix + "REDIS_URL"]) as db:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = reconcile(db, registry, path)
         with create_engine(env[prefix + "DATABASE_URL"]).begin() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             stores = discover(connection, env[prefix + "SOURCE"])
-        provider = CachedScfAssumeRoleIdentity(
-            cvm_role=env[prefix + "ROLE"], target_role_arn=env[prefix + "ARN"]
-        )
-        for number, code in sorted(stores.items()):
-            if code in state["active"]:
-                continue
-            try:
-                client = TencentApiClient(provider.get_identity())
-                value = client.request(
-                    "ssm", {"SecretName": "walmart-enrollment-" + code, "VersionId": "v1"}
-                )
-                grant = json.loads(value["SecretString"])
-                state = enroll(
-                    db,
-                    registry,
-                    path,
-                    state,
-                    (number, code),
-                    grant,
-                    env[prefix + "RELEASE"],
-                    env[prefix + "KID"],
-                )
-                print(code, "ACTIVE")
-            except Exception:
-                failed = True
-                print(code, "NOT_READY")
-                if path.with_suffix(".pending").exists():
-                    break
+        return process(stores, db, registry, path, state, env)
+
+
+def process(stores, db, registry, path, state, env):
+    from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
+    from app.integrations.walmart.tencent_api import TencentApiClient
+
+    prefix = "SZZSBJ_WALMART_ENROLL_"
+    failed = False
+    provider = CachedScfAssumeRoleIdentity(
+        cvm_role=env[prefix + "ROLE"], target_role_arn=env[prefix + "ARN"]
+    )
+    for number, code in sorted(stores.items()):
+        if code in state["active"]:
+            continue
+        try:
+            client = TencentApiClient(provider.get_identity())
+            value = client.request(
+                "ssm", {"SecretName": "walmart-enrollment-" + code, "VersionId": "v1"}
+            )
+            grant = json.loads(value["SecretString"])
+            state = enroll(
+                db,
+                registry,
+                path,
+                state,
+                (number, code),
+                grant,
+                env[prefix + "RELEASE"],
+                env[prefix + "KID"],
+            )
+            print(code, "ACTIVE")
+        except Exception:
+            failed = True
+            print(code, "NOT_READY")
+            if path.with_suffix(".pending").exists():
+                break
     return int(failed)
 
 

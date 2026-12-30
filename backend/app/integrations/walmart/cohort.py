@@ -13,12 +13,16 @@ APPROVED = "SZZSBJ_WALMART_AUTO_APPROVAL_STORES"
 
 
 def read_snapshot(path):
+    return _read_owned_snapshot(path, 0)
+
+
+def _read_owned_snapshot(path, uid):
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
             info = os.fstat(handle.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
-                or info.st_uid != 0
+                or info.st_uid != uid
                 or info.st_mode & 0o022
                 or info.st_size > 131072
             ):
