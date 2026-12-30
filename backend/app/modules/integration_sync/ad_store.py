@@ -129,6 +129,20 @@ def check_history(db, aid, day, store, *, account="primary", require=False):
                 active.add((parser, str(page["id"])))
         if count and (require or spend):
             required.add(parser)
+    # Legacy facts can predate coverage, or have only a sibling report published.
+    # A previous SKU is never evidence that today's paid row belongs to this shop.
+    if require:
+        required.update(
+            db.scalars(
+                text("""
+                SELECT DISTINCT 'walmart_ad_item_'||ad_type||'_list'
+                FROM fact_walmart_ad_item_sp_daily
+                WHERE source_account_ref=:account AND business_date_la=:day AND advertiser_id=:aid
+                  AND store_id IS DISTINCT FROM :store AND ad_spend_amount IS DISTINCT FROM 0
+            """),
+                dict(p, store=store),
+            )
+        )
     witnesses = set()
     witnessed_pages = set()
     names = None

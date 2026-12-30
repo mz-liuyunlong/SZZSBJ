@@ -188,7 +188,7 @@ def publish(db, aid, day, seen, pages, campaigns):
         record.campaign_id: record
         for record in db.execute(
             text("""
-            SELECT campaign_id,budget_type,daily_budget,total_budget,start_date_la,
+            SELECT campaign_id,budget_type,daily_budget,total_budget,start_date_la,end_date_la,
                    bidding_strategy,target_roas,settings->'sp_config' AS prior_config,rollover,
                    is_apply_time,targeting_type
             FROM biz_ads_campaign_config
@@ -277,6 +277,10 @@ def publish(db, aid, day, seen, pages, campaigns):
                 partial = True
                 if prior is not None and (old_type == kind or old_type in modes):
                     config[field] = format(prior, "f")
+        # A complete snapshot can explicitly remove a deadline. A partial
+        # response with no deadline cannot distinguish removal from omission.
+        if partial and not config["endDate"] and old and old.end_date_la:
+            config["endDate"] = old.end_date_la.isoformat()
         values.append(
             dict(
                 cid=cid,

@@ -148,6 +148,8 @@ def publish(
         """),
             params,
         ).one_or_none()
+        # A verified archive can fill a zero-row placeholder. Never replace
+        # newer nonempty data, even when the archive contains additional keys.
         if archive and prior and not prior.row_count and not batch.rows:
             batch.archive_result = "IDENTICAL"
             return False
@@ -307,6 +309,8 @@ def compare_archive(db, params, prior, batch):
     )
     if len(existing) != prior.row_count:
         return "REVIEW_REQUIRED"
+    if prior.observed_at > batch.seen and len(existing) < len(batch.rows):
+        return "NEWER_INCOMPLETE"
     different = False
     for old in existing:
         key = (old["campaign_id"], old["entity_key"])
@@ -324,7 +328,7 @@ def compare_archive(db, params, prior, batch):
     if len(existing) == len(batch.rows) and not different:
         return "IDENTICAL"
     if prior.observed_at > batch.seen:
-        return "NEWER_INCOMPLETE" if len(existing) < len(batch.rows) else "NEWER_PROTECTED"
+        return "NEWER_PROTECTED"
     if different:
         return "REVIEW_REQUIRED"
     return "SUPERSET"

@@ -1,3 +1,4 @@
+from collections import namedtuple
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -15,6 +16,13 @@ def _result(value):
     return result
 
 
+def _spend_partition(*rows):
+    partition = namedtuple("Partition", "sid iid has_sku amount")
+    result = Mock()
+    result.all.return_value = [partition(*row) for row in rows]
+    return result
+
+
 def _assert_lock(session):
     call = session.execute.call_args_list[0]
     assert "pg_advisory_xact_lock" in str(call.args[0])
@@ -28,6 +36,7 @@ def test_recovery_updates_daily_and_profit_only_when_totals_agree():
         _result(0),  # no ambiguous Daily Sales business keys
         _result(285),
         _result(6185),
+        _spend_partition(("s", "1", True, Decimal("2020.51"))),
         _result(None),  # update Daily Sales SP spend
         _result(None),  # reconcile Daily Sales profit, margin and ROI
         _result(None),  # roll up SKU-day SP spend and profit
@@ -36,18 +45,20 @@ def test_recovery_updates_daily_and_profit_only_when_totals_agree():
     assert recover_standard_ad_spend(session, "account", "2026-10-29") == Decimal("2020.51")
     sql = [str(call.args[0]).lower() for call in session.execute.call_args_list]
     _assert_lock(session)
-    assert len(sql) == 8
+    assert len(sql) == 9
+    assert "has_sku" in sql[4]
+    assert "fact_walmart_ad_item_sp_daily" in sql[4]
     sql = sql[1:]
-    assert len(sql) == 7
-    assert "update mart_daily_sales_item_day" in sql[3]
+    assert len(sql) == 8
     assert "update mart_daily_sales_item_day" in sql[4]
-    assert "gross_profit_amount = e.profit" in sql[4]
-    assert "gross_margin = e.margin" in sql[4]
-    assert "roi = e.roi" in sql[4]
-    assert "update mart_order_profit_sku_day" in sql[5]
+    assert "update mart_daily_sales_item_day" in sql[5]
     assert "gross_profit_amount = e.profit" in sql[5]
-    assert "source_account_ref=:account" in sql[3]
-    assert "business_date_la = :day" in sql[5]
+    assert "gross_margin = e.margin" in sql[5]
+    assert "roi = e.roi" in sql[5]
+    assert "update mart_order_profit_sku_day" in sql[6]
+    assert "gross_profit_amount = e.profit" in sql[6]
+    assert "source_account_ref=:account" in sql[4]
+    assert "business_date_la = :day" in sql[6]
     assert "insert into" not in " ".join(sql)
     assert "delete from" not in " ".join(sql)
 
@@ -77,6 +88,7 @@ def test_recovery_refuses_inconsistent_profit_rollup():
         _result(0),
         _result(285),
         _result(6185),
+        _spend_partition(("s", "1", True, Decimal("2020.51"))),
         _result(None),  # update Daily Sales SP spend
         _result(None),  # reconcile Daily Sales profit, margin and ROI
         _result(None),  # roll up SKU-day SP spend and profit
@@ -85,7 +97,7 @@ def test_recovery_refuses_inconsistent_profit_rollup():
     with pytest.raises(ValueError, match="PROFIT_ROLLUP_MISMATCH"):
         recover_standard_ad_spend(session, "account", "2026-10-29")
     _assert_lock(session)
-    assert session.execute.call_count == 8
+    assert session.execute.call_count == 9
 
 
 def test_recovery_refuses_missing_source_snapshot():
@@ -95,3 +107,24 @@ def test_recovery_refuses_missing_source_snapshot():
         recover_standard_ad_spend(session, "account", "2026-10-29")
     _assert_lock(session)
     assert session.execute.call_count == 4
+
+
+@pytest.mark.parametrize(
+    "store,item,sku", [("s", "2", False), (None, "2", True), ("s", None, True)]
+)
+def test_recovery_stops_before_writing_when_any_charge_is_unassigned(store, item, sku):
+    session = Mock()
+    session.execute.side_effect = [
+        _result(None),
+        _result(0),
+        _result(1),
+        _result(2),
+        _spend_partition(("s", "1", True, Decimal("10")), (store, item, sku, Decimal("0.01"))),
+    ]
+    with pytest.raises(ValueError, match="PENDING_ALLOCATION"):
+        recover_standard_ad_spend(session, "account", "2026-10-29")
+    _assert_lock(session)
+    assert session.execute.call_count == 5
+    assert all(
+        "update " not in str(call.args[0]).lower() for call in session.execute.call_args_list
+    )

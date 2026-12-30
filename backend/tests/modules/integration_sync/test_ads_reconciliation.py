@@ -401,3 +401,56 @@ def test_archive_publisher_lock(shops):
         )
         == 1
     )
+
+
+@pytest.mark.parametrize("first", [333, 111])
+def test_older_archive_reports_incomplete_newer_snapshot(shops, first):
+    assert publish(shops, KEY, batch(row(keywordId=first), ts=TS + timedelta(days=1)))
+    older = batch(row(), row(keywordId=444))
+    assert not publish(shops, KEY, older, archive=True)
+    assert older.archive_result == "NEWER_INCOMPLETE"
+    assert shops.execute(
+        text("""
+        SELECT c.row_count,f.target_id FROM gov_ads_delivery_coverage c
+        JOIN fact_ads_delivery_daily f USING(run_id,advertiser_id,dimension)
+        WHERE c.advertiser_id='888' AND c.dimension='keywords' AND c.status='published'
+        AND c.business_date_la=:day
+    """),
+        dict(day=DAY),
+    ).one() == (1, str(first))
+
+
+def test_missing_publication_cannot_supply_historical_sku(shops):
+    repair.bind(shops, "888", "s")
+    shops.execute(
+        text("""
+        DELETE FROM gov_walmart_ad_daily_coverage;
+        UPDATE fact_walmart_ad_item_sp_daily SET ad_item_id='42',ad_spend_amount=9;
+        INSERT INTO fact_walmart_ad_item_sp_daily
+        (id,business_date_la,source_account_ref,advertiser_id,store_id,source_line_hash,
+        ad_type,campaign_id,item_id,ad_spend_amount,ad_spend_currency_code,synced_at,
+        created_at,updated_at,msku,ad_item_id)
+        VALUES(gen_random_uuid(),'2026-11-26','primary','888','s',repeat('b',64),
+          'sv','123','321',0,'USD',now(),now(),now(),'old','42')
+    """)
+    )
+    runner = SimpleNamespace(session=shops, source_account_ref="primary", business_date=ITEM_DAY)
+    assert Runner._resolve_historical_ad_identities(runner) == 0
+    assert shops.execute(
+        text("select store_id,msku from fact_walmart_ad_item_sp_daily where ad_spend_amount=9")
+    ).one() == (None, None)
+
+
+def test_partial_campaign_preserves_end_date_until_complete_update(shops):
+    for i, (extra, expected) in enumerate(
+        [
+            (dict(endDate="2027-01-30"), "2027-01-30"),
+            (dict(startDate=None, biddingStrategy=None, endDate=None), "2027-01-30"),
+            (dict(endDate=None), None),
+        ]
+    ):
+        pages, rows = data.read_pages(lambda _, kw=extra: page(sample() | kw), "888", DAY)
+        data.publish(shops, "888", DAY, TS + timedelta(hours=i), pages, rows)
+        assert (
+            shops.scalar(text("SELECT end_date_la::text FROM biz_ads_campaign_config")) == expected
+        )
