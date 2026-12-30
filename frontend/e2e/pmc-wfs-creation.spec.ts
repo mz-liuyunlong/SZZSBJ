@@ -327,8 +327,7 @@ test("分仓仅有回执时说明缺少方案且不提交货件", async ({ page 
   });
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
-  await dialog.getByRole("button", { name: "预览分仓" }).click();
-  await expect(page.getByText(/网关只返回了回执，未收到分仓方案/)).toBeVisible();
+  await expect(dialog.getByText(/网关只返回了回执，未收到分仓方案/)).toBeVisible();
   expect(requests.filter(r => r.path.endsWith("/inbound-preview"))).toHaveLength(1);
   expect(requests.some(r => r.method === "POST" && r.path.endsWith("/creation-operations"))).toBe(false);
 });
@@ -2847,7 +2846,7 @@ test("地址新增后选用且失效原预览，模拟不提交", async ({ page 
   await expect(page.getByText(/本次模拟未占箱、未提交 Walmart/)).toBeVisible();
   await page.getByRole("button", { name: "知道了" }).click();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
-  expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
+  await expect.poll(() => requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(true);
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
 
@@ -2863,7 +2862,7 @@ test("测试单无法正式提交", async ({ page }) => {
   await expect(dialog.getByText(/本次安排后剩余/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "模拟分箱" })).toBeEnabled();
-  await expect(dialog.getByRole("button", { name: "预览分仓" })).toBeDisabled();
+  await expect(dialog.getByRole("region", { name: "Walmart 分仓预览" })).toHaveCount(0);
 });
 
 
@@ -2882,21 +2881,19 @@ function inboundResult(ticket: number, units = 10) {
   };
 }
 
-test("预览分仓只展示普通和 ITS，不自动建单或允许从结果提交", async ({ page }, info) => {
+test("预览分仓默认 ITS，创建弹窗仅显示当前类型且不自动建单", async ({ page }, info) => {
   await page.setViewportSize({ width: 1480, height: 900 });
   const { requests } = await installApi(page, { permissions: [VIEW, ACT("preview")],
     inbound: (n) => ({ data: inboundResult(n) }) });
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
-  await dialog.getByRole("button", { name: "预览分仓" }).click();
-  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
-  for (const text of ["ORD1s", "LAX1", "LAX2T", "2 个目的仓", "USD 2.50"]) {
-    await expect(modal.getByText(text, { exact: true }).first()).toBeVisible();
-  }
-  await expect(modal.getByRole("button", { name: "确认创建" })).toHaveCount(0);
-  await modal.screenshot({ path: info.outputPath("wfs-preview.png"), animations: "disabled" });
-  await modal.getByText(/关\s*闭/).last().click();
-  await expect(modal).toHaveCount(0);
+  const panel = dialog.getByRole("region", { name: "Walmart 分仓预览" });
+  await expect(dialog.getByRole("radio", { name: /ITS/ })).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "预览分仓" })).toHaveCount(0);
+  await expect(panel.getByText("LAX2T", { exact: true })).toBeVisible();
+  await expect(panel.getByText("USD 2.50", { exact: true }).first()).toBeVisible();
+  await expect(panel.getByText("ORD1s", { exact: true })).toHaveCount(0);
+  await dialog.screenshot({ path: info.outputPath("wfs-preview.png"), animations: "disabled" });
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeDisabled();
   const posts = requests.filter((r) => r.method === "POST" && r.path.includes("pending-packing"));
   expect(posts.map((r) => r.path.split("/").pop())).toEqual(["allocation-preview", "inbound-preview"]);
@@ -2904,7 +2901,7 @@ test("预览分仓只展示普通和 ITS，不自动建单或允许从结果提�
     return_address: defaults.return_address, shipping_boxes: 2 });
 });
 
-test("预览分仓多票手动请求，限流不回退，切换后不沿用上一票", async ({ page }) => {
+test("预览分仓多票自动请求，限流不回退，切换后不沿用上一票", async ({ page }) => {
   let calls = 0;
   const { requests } = await installApi(page, { permissions: [VIEW, ACT("create"), ACT("batch")],
     preview: { remaining_boxes: 0, tickets: [1, 2].map(number => ({ number, boxes: 1, units: 5, ranges: [] })), preview_hash: "a".repeat(64) },
@@ -2912,18 +2909,17 @@ test("预览分仓多票手动请求，限流不回退，切换后不沿用上�
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
   await dialog.getByLabel("计划货件数量").fill("2");
-  await dialog.getByRole("button", { name: "预览分仓" }).click();
-  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
-  await modal.getByText("预览本票").click();
-  await expect(modal.getByText(/过于频繁/)).toBeVisible();
-  await modal.getByText("重新预览").click();
-  await expect(modal.getByText("Walmart 未提供该方案")).toBeVisible();
-  await modal.getByText(/第 1 票/).first().click();
-  await page.getByText(/第 2 票 · 1 箱/).last().click();
-  await expect(modal.getByText("ORD1s")).toHaveCount(0);
+  const panel = dialog.getByRole("region", { name: "Walmart 分仓预览" });
+  await expect(panel.getByText(/过于频繁/)).toBeVisible();
+  await panel.getByText("重新预览").click();
+  await expect(panel.getByText(/Walmart 未提供当前方案/)).toBeVisible();
+  await expect(panel.getByText("ORD1s")).toHaveCount(0);
+  await dialog.getByRole("radio", { name: /普通货件/ }).check();
+  await expect(panel.getByText("ORD1s", { exact: true })).toBeVisible();
   expect(calls).toBe(2);
-  await modal.getByText("预览本票").click();
-  await expect(modal.getByText("ORD1s", { exact: true })).toBeVisible();
+  await panel.getByText(/第 1 票 · 1 箱/).first().click();
+  await page.getByText(/第 2 票 · 1 箱/).last().click();
+  await expect(panel.getByText(/第 2 票 · 普通货件/)).toBeVisible();
   expect(requests.filter((r) => r.path.endsWith("/inbound-preview")).at(-1)?.body).toMatchObject({ ticket_number: 2 });
   expect(requests.some((r) => r.path.endsWith("/creation-operations") && r.method === "POST")).toBe(false);
 });
@@ -3118,17 +3114,12 @@ test("自动核对仅接受最新分箱，预览失败不阻止确认，模拟�
   await expect(confirm).toBeEnabled();
   release();
   await expect(dialog.getByText(/本次安排后剩余 0 箱/)).toBeVisible();
-  expect(requests.some(r => r.path.endsWith("/inbound-preview"))).toBe(false);
-  await dialog.getByRole("button", { name: "预览分仓" }).click();
-  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
-  await expect(modal.getByText(/暂时无法获取/)).toBeVisible();
-  await modal.getByText(/关\s*闭/).last().click();
-  await expect(modal).toHaveCount(0);
+  await expect(dialog.getByText(/暂时无法获取/)).toBeVisible();
   const submits = () => requests.filter(r => r.method === "POST" && r.path.endsWith("/creation-operations"));
   expect(submits()).toHaveLength(0);
   await confirm.click();
   await expect.poll(() => submits().length).toBe(1);
-  expect(submits()[0].body).toMatchObject({ shipping_boxes: 2, preview_hash: "2".repeat(64) });
+  expect(submits()[0].body).toMatchObject({ its: true, shipping_boxes: 2, preview_hash: "2".repeat(64) });
 });
 
 test("自动核对失败后可重新核对，通过前不能提交", async ({ page }) => {
@@ -3143,7 +3134,7 @@ test("自动核对失败后可重新核对，通过前不能提交", async ({ pa
   await expect(confirm).toBeEnabled();
 });
 
-test("非默认大件仓只提醒，返回创建保留当前方案并允许创建", async ({ page }, info) => {
+test("非默认大件仓只提醒，切换类型更新当前方案并允许创建", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const { requests } = await installApi(page, { permissions: [VIEW, ACT("create")], inbound: n => {
     const data = inboundResult(n);
@@ -3152,22 +3143,20 @@ test("非默认大件仓只提醒，返回创建保留当前方案并允许创�
   } });
   await page.goto("/#/pmc/wfs/pending-packing");
   const dialog = await openCreateDialog(page);
-  await dialog.getByRole("button", { name: "预览分仓" }).click();
-  const modal = page.getByRole("dialog", { name: "Walmart 分仓预览" });
-  await expect(modal.getByText("大件仓", { exact: true })).toBeVisible();
-  await expect(modal.getByText(/分仓异常，非默认仓/)).toBeVisible();
-  await modal.screenshot({ path: info.outputPath("fc-preview.png"), animations: "disabled" });
-  await modal.getByText(/关\s*闭/).last().click();
-  await expect(modal).toHaveCount(0);
+  await expect(dialog.getByText("LAX2T", { exact: true })).toBeVisible();
+  await dialog.getByRole("radio", { name: /普通货件/ }).check();
+  await expect(dialog.getByText("大件仓", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("2 个目的仓")).toBeVisible();
+  await expect(dialog.getByText(/USD 2.50/)).toHaveCount(0);
   await expect(dialog.getByText(/分仓异常，非默认仓/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
   await dialog.screenshot({ path: info.outputPath("fc-confirm.png"), animations: "disabled" });
   await dialog.getByText(/ITS（中转仓/).click();
   await expect(dialog.getByRole("button", { name: "确认创建" })).toBeEnabled();
-  await expect(dialog.getByText(/ITS · LAX2T/)).toBeVisible();
+  await expect(dialog.getByText("LAX2T", { exact: true })).toBeVisible();
   await expect(dialog.getByText(/分仓异常，非默认仓/)).toHaveCount(0);
   await dialog.getByLabel("本次发货箱数").fill("1");
-  await expect(dialog.getByText(/ITS · LAX2T/)).toHaveCount(0);
+  await expect(dialog.getByText("LAX2T", { exact: true })).toHaveCount(0);
   expect(requests.filter(r => r.path.endsWith("/inbound-preview"))).toHaveLength(1);
   expect(requests.some(r => r.method === "POST" && r.path.endsWith("/creation-operations"))).toBe(false);
 });

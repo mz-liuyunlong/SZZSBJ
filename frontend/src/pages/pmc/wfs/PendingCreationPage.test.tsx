@@ -581,7 +581,7 @@ test("rows/options meta has no capabilities: page button follows permissions + s
   expect(create).toBeEnabled();
   fireEvent.click(create);
   expect(await screen.findByText("创建 WFS 货件 · PK-TEST-0002")).toBeInTheDocument();
-  expect(await screen.findByText("已按系统默认值带出预计到仓日期（今天 + 15 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。")).toBeInTheDocument();
+  expect(await screen.findByText("已按系统默认值带出预计到仓日期（今天 + 15 天）。货件类型默认 ITS，这里改只影响这一次，不改 WFS 店铺设置。")).toBeInTheDocument();
 });
 
 test("preview-only: can tick and preview, shows the preview-only reason beside the button, and cannot confirm create", async () => {
