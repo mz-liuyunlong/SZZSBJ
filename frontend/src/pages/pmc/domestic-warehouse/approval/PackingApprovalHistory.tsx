@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { approvalErrorText, getPackingEvents, type PackingOrder } from "./packingApprovalApi";
 import { ReviewOrderModal } from "./ReviewOrderModal";
-interface Props { canApprove?: boolean; canReject?: boolean; saved?: () => void; open: boolean; onClose: () => void; rows: PackingOrder[]; total: number; page: number; onPage: (page: number) => void; loading: boolean; error: unknown; retry: () => void; scope: string }
+interface Props { canApprove?: boolean; canReject?: boolean; saved?: (notice: string) => void; open: boolean; onClose: () => void; rows: PackingOrder[]; total: number; page: number; onPage: (page: number) => void; loading: boolean; error: unknown; retry: () => void; scope: string }
 export default function PackingApprovalHistory(p: Props) {
   const [review, setReview] = useState<PackingOrder>();
   const [selected, setSelected] = useState<PackingOrder>();
@@ -21,7 +21,7 @@ export default function PackingApprovalHistory(p: Props) {
           <Button onClick={() => setReview(r)}>{r.snapshot.review_reason ? "修改并重新审批" : "驳回修改"}</Button> : null },
         { title: "数量", dataIndex: "qty" }, { title: "记录", render: (_, r) => <Button onClick={() => setSelected(r)}>查看审计</Button> },
       ]} />
-    {review && p.open && <ReviewOrderModal row={{ ...review, gtin: review.snapshot.gtin }} action={review.snapshot.review_reason ? "reapprove" : "return"} close={() => setReview(undefined)} saved={() => { setReview(undefined); p.saved?.(); }} />}
+    {review && p.open && <ReviewOrderModal row={{ ...review, gtin: review.snapshot.gtin }} action={review.snapshot.review_reason ? "reapprove" : "return"} close={() => setReview(undefined)} saved={notice => { setReview(undefined); p.saved?.(notice); }} />}
     <Drawer title="审批审计" open={!!selected && p.open} onClose={() => setSelected(undefined)} width={620}>
       {selected && <Descriptions column={1} items={[
         { key: "pk", label: "打包单", children: selected.pk ?? "未发号" },
