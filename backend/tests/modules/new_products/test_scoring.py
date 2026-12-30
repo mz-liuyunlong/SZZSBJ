@@ -155,3 +155,19 @@ def test_missing_mart_ratio_does_not_use_legacy_singles():
 
     assert result["dimensions"]["trust"] is None
     assert result["grade"] is None
+
+
+def test_pending_ad_does_not_turn_into_zero_speed_or_grade():
+    for zero in (True, False):
+        inputs = dict(
+            facts(),
+            zero_sales_verified=zero,
+            speed_start_source="pending",
+            speed_elapsed_days=None,
+            effective_orders_14d=None,
+            first_order_day=None,
+        )
+        result = evaluate(inputs, config(), 1)
+        assert result["dimensions"]["speed"] is None
+        assert result["grade"] is None
+        assert result["total"] is None

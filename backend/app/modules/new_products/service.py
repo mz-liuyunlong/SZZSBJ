@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError
 
 from . import rules
+from .ad_speed import load_speed
 from .bulk_read import (
     EMPTY_ADS,
     EMPTY_ORDERS,
@@ -472,6 +473,7 @@ class NewProductService:
         cutoff = datetime.now(LA).date() - timedelta(days=1)
         profit = load_testing_profit_page(self.repo.session, [key], cutoff).get(key)
         attach_testing_profit_facts(f, profit)
+        f.update(load_speed(self.repo.session, self.db, [key], cutoff)[key])
         config, version = self._config() if custom_config is None else (custom_config, -1)
         result = evaluate(f, config, version)
         return {
@@ -1322,6 +1324,7 @@ class NewProductService:
                     }
             if preview is not None and data.items:
                 keys = [ident(item) for item in data.items]
+                speeds = load_speed(self.repo.session, self.db, open_keys, cutoff_la)
                 snapshot = load_read_snapshot(
                     self.repo.session, keys, today_la, preview_since_first=True
                 )
@@ -1374,6 +1377,7 @@ class NewProductService:
                     facts["first_order_date"] = first_date.isoformat() if first_date else None
                     facts["orders_7d"] = snapshot.recent_orders.get(key, 0) if first_day else None
                     attach_testing_profit_facts(facts, profit_page.get(key))
+                    facts.update(speeds[key])
                     evaluation = evaluate(facts, config, version)
                     rows.append(
                         {
