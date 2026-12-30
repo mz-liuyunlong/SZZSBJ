@@ -458,6 +458,8 @@ class CreationService:
                 t.state == "SUCCEEDED"
                 and bound(op, t)
                 and delivery_state(t) == "ACCEPTED"
+                and not t.result.get("cancelled_at")
+                and not t.result.get("cancel_pending")
                 and any(
                     v.get("state") in ("PENDING", "FAILED")
                     for v in t.result.get("labels", {}).values()

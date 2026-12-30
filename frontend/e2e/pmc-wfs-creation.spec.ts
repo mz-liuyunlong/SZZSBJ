@@ -3138,3 +3138,26 @@ test("自动核对失败后可重新核对，通过前不能提交", async ({ pa
   await dialog.getByRole("button", { name: "重新核对" }).click();
   await expect(confirm).toBeEnabled();
 });
+
+
+test("整单取消必须确认包含分页外子货件并填写原因", async ({ page }) => {
+  const ticket = ticketView({ state: "SUCCEEDED", shipments: [{ shipment_id: "S1" }, { shipment_id: "S2" }] });
+  const row = shipmentRow(ticket, { status: "created", shipment_id: "S1", label_state: "READY" });
+  await installApi(page, { rows: [row], permissions: [VIEW, ACT("cancel"), ACT("reconcile")] });
+  let payload: unknown;
+  await page.route("**/tickets/t1/cancel", async route => {
+    payload = route.request().postDataJSON();
+    await route.fulfill({ json: { success: true, data: { state: "requested", ticket_id: "t1" }, meta: {}, request_id: "test" } });
+  });
+  await page.goto("/#/pmc/wfs/created-shipments");
+  await page.getByRole("button", { name: "取消整单" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/S1、S2/)).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "确认取消整单" });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByPlaceholder("请填写取消原因").fill("装箱调整");
+  await confirm.click();
+  await expect.poll(() => payload).toEqual({ inbound_order_id: ticket.inbound_order_id,
+    shipment_ids: ["S1", "S2"], confirmed: true, reason: "装箱调整" });
+  await expect(dialog).toHaveCount(0);
+});
