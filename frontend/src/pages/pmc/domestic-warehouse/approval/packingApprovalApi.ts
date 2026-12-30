@@ -2,6 +2,7 @@
 import { backendRequest, BackendRequestError } from "@/api/backendApi";
 import type { PackingApprovalFilters } from "./packingApprovalTypes";
 export interface ApprovalCandidate {
+  review_reason?: string | null;
   id: string; candidate_version: string; source_account_ref: string; warehouse_id: string; warehouse_name?: string | null;
   publication_id: string; board_id: string; inbound_order_sn: string; sku: string; product_name: string | null;
   store_id: string | null; store_name: string | null; item_id: string | null; gtin: string | null; msku: string | null;
@@ -51,11 +52,13 @@ export function approvalQuery(filters: PackingApprovalFilters, page?: number, pa
 export const listApprovalCandidates = (f: PackingApprovalFilters, page: number, size: number, signal?: AbortSignal) => backendRequest<{ items: ApprovalCandidate[]; total: number }>(`${prefix}/pending?${approvalQuery(f, page, size)}`, { signal });
 export const getApprovalSummary = (f: PackingApprovalFilters, signal?: AbortSignal) => backendRequest<PackingSummary>(`${prefix}/pending/summary?${approvalQuery(f)}`, { signal });
 export const getApprovalOptions = (signal?: AbortSignal) => backendRequest<{ stores: { value: string; label: string }[] }>(`${prefix}/filter-options`, { signal });
-export const listPackingOrders = (f: PackingApprovalFilters, page: number, signal?: AbortSignal) => backendRequest<{ items: PackingOrder[]; total: number }>(`${prefix}/orders?${approvalQuery(f, page, 20)}`, { signal });
+export const listPackingOrders = (f: PackingApprovalFilters, page: number, signal?: AbortSignal, returnedOnly = false) => backendRequest<{ items: PackingOrder[]; total: number }>(`${prefix}/orders?${approvalQuery(f, page, 20)}${returnedOnly ? "&returned_only=true" : ""}`, { signal });
 export const getPackingEvents = (id: string, signal?: AbortSignal) => backendRequest<{ items: PackingEvent[] }>(`${prefix}/orders/${encodeURIComponent(id)}/events`, { signal });
 export const decidePacking = (id: string, kind: DecisionKind, body: DecisionPayload) => backendRequest<PackingOrder>(`${prefix}/pending/${encodeURIComponent(id)}/${kind}`, { method: "POST", body: JSON.stringify(body) });
 const reasons: Record<string, string> = {
-  STORE_UNKNOWN: "店铺归属未知", ELIGIBLE_LISTING_MISSING: "无符合条件的在线商品（未上架或缺商品链接）", WFS_NOT_CONVERTED: "该 ItemID 是卖家自发货，需转为 WFS 或 WFS Eligible 才能打包",
+  WFS_BOXES_OCCUPIED: "请先取消占用这些箱子的货件并等待平台确认", FEE_APPROVED_LOCKED: "打包费已审核，请先处理费用审核",
+  ORDER_VERSION_CHANGED: "打包单已变化，请刷新重试", ORDER_STATE_CHANGED: "当前状态不能修改，请刷新",
+  STORE_UNKNOWN: "店铺归属未知", ELIGIBLE_LISTING_MISSING: "未找到对应商品，请核对店铺和 ItemID", WFS_NOT_CONVERTED: "该 ItemID 是卖家自发货，需转为 WFS 或 WFS Eligible 才能打包",
   GTIN_INVALID: "GTIN缺失或格式无效", MSKU_MISSING: "MSKU缺失", STOCK_PROOF_UNKNOWN: "良品或锁定量未知", STOCK_FULLY_ALLOCATED: "可用库存已分配完", EDIT_DRAFT_STALE: "来源已变化，请重新打开修改并保存",
   EDIT_REASON_REQUIRED: "修改原因必填", SKU_MISMATCH: "该 ItemID 在 Listing 管理里属于其他 SKU，不能用于本打包单", SPLIT_LINES_DUPLICATE: "拆单的店铺 / ItemID 不能重复",
   SPLIT_QTY_MISMATCH: "审批数量与拆单合计不一致，请重新打开修改并保存", CROSS_STORE_PROOF_MISSING: "可用库存未知，不能改到其他店铺", LISTING_MISSING_OR_AMBIGUOUS: "Listing 管理里找不到该店铺 / ItemID，或不唯一",
@@ -110,3 +113,9 @@ export interface ManualPackingPayload { source_account_ref: string; warehouse_id
 export const listManualPackingSources = (keyword: string, signal?: AbortSignal) => backendRequest<{ items: ApprovalCandidate[]; total: number }>(`${prefix}/manual/sources?${new URLSearchParams({ keyword, page: "1", page_size: "50" })}`, { signal });
 export const getManualPackingOptions = (row: ApprovalCandidate, signal?: AbortSignal) => backendRequest<PackingEditOptions>(`${prefix}/manual/${encodeURIComponent(row.board_id)}/options?${new URLSearchParams({ source_account_ref: row.source_account_ref })}`, { signal });
 export const submitManualPacking = (body: ManualPackingPayload) => backendRequest<{ id: string; status: "pending" }>(`${prefix}/manual`, { method: "POST", body: JSON.stringify(body) });
+
+export interface ReviewTarget { store_id: string; store_name?: string | null; item_id: string; msku?: string | null; gtin: string; listing_version: string }
+export const reviewTargets = (id: string, signal: AbortSignal) =>
+  backendRequest<ReviewTarget[]>(prefix + "/orders/" + encodeURIComponent(id) + "/targets", { signal });
+export const submitReview = (id: string, action: "return" | "reapprove" | "switch", body: Record<string, unknown>) =>
+  backendRequest<PackingOrder>(prefix + "/orders/" + encodeURIComponent(id) + "/" + action, { method: "POST", body: JSON.stringify(body) });

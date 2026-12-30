@@ -2,7 +2,7 @@
 import { expect, test } from "@playwright/test";
 test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
 
-test("list hides decisions, saves edits and reads existing approval audit", async ({ page }) => {
+test("list saves edits, reads audit and reapproves the returned order", async ({ page }) => {
   const base = { candidate_version: "a".repeat(64), source_account_ref: "fixture",
     warehouse_id: "16168", publication_id: "pub", board_id: "board", inbound_order_sn: "IB-SYN",
     sku: "SYN-SKU", store_id: "S1", store_name: "测试店铺", item_id: "11111111111",
@@ -10,7 +10,7 @@ test("list hides decisions, saves edits and reads existing approval audit", asyn
     available_quantity: 100, default_quantity: 60, can_approve: true, blocked_reasons: [] };
   const pending = [{ ...base, id: "candidate-a", edit_draft_pending: false },
     { ...base, id: "candidate-b", edit_draft_pending: false }];
-  // Historical decisions remain readable; this page no longer exposes decision actions.
+  let returned = false;
   const orders = [
     { id: "approved-order", pk: "PK261028-001", status: "approved", qty: 25 },
     { id: "rejected-order", pk: null, status: "rejected", qty: null },
@@ -41,8 +41,16 @@ test("list hides decisions, saves edits and reads existing approval audit", asyn
       row.edit_draft_pending = true;
       data = { candidate_id: row.id, edit_draft_pending: true, snapshot: row };
     }
+    else if (path.endsWith("/return") || path.endsWith("/reapprove")) {
+      returned = path.endsWith("/return");
+      data = orders[0];
+    }
+    else if (path.endsWith("/targets")) data = [{ store_id: "S2", item_id: "222", msku: "TEST",
+      gtin: "00012345600012", listing_version: "b".repeat(64) }];
     else if (path.endsWith("/events")) data = { items: [{ id: "evt", event_kind: "approve", actor_uid: "synthetic-user", occurred_at: "2026-10-28T00:00:00Z" }] };
-    else if (path.endsWith("/packing-approval/orders")) data = { items: orders, total: orders.length };
+    else if (path.endsWith("/packing-approval/orders")) data = { items: orders.map(order => returned && order.pk ? {
+      ...order, version: 2, snapshot: { ...base, review_reason: "修改数量" },
+    } : order), total: orders.length };
     else if (path.endsWith("/packing-approval/pending")) data = { items: pending, total: pending.length };
     await route.fulfill({ status: 200, contentType: "application/json", body: envelope(data) });
   });
@@ -60,7 +68,7 @@ test("list hides decisions, saves edits and reads existing approval audit", asyn
   expect(writes).toHaveLength(1);
   expect(writes[0].method).toBe("PUT");
   await page.getByRole("button", { name: "审批记录", exact: true }).click();
-  const history = page.getByRole("dialog", { name: "打包审批记录（本地验证）" });
+  const history = page.getByRole("dialog", { name: "打包审批记录（退回待审优先）" });
   await expect(history.getByText("PK261028-001", { exact: true })).toBeVisible();
   await expect(history.getByText("已驳回", { exact: true })).toBeVisible();
   await history.getByRole("row").filter({ hasText: "PK261028-001" }).getByRole("button", { name: "查看审计" }).click();
@@ -68,4 +76,20 @@ test("list hides decisions, saves edits and reads existing approval audit", asyn
   await expect(audit.getByRole("cell", { name: "approve", exact: true })).toBeVisible();
   expect(writes).toHaveLength(1);
   expect(writes[0].path).toMatch(/\/draft$/);
+
+  await page.keyboard.press("Escape");
+  await expect(audit).not.toBeVisible();
+  await history.getByRole("button", { name: "驳回修改" }).click();
+  const reject = page.getByRole("dialog", { name: /驳回修改 ·/ });
+  await reject.locator("textarea").fill("修改数量");
+  await reject.getByRole("button", { name: "驳回修改" }).click();
+  await history.getByRole("button", { name: "修改并重新审批" }).click();
+  const modal = page.getByRole("dialog", { name: /修改并重新审批 ·/ });
+  await modal.getByRole("combobox").click();
+  await page.getByText("S2 / 222 / TEST / 00012345600012").first().click();
+  await modal.getByRole("spinbutton").fill("23");
+  await modal.locator("textarea").fill("核实");
+  await modal.getByRole("button", { name: "修改并重新审批" }).click();
+  await expect(modal).not.toBeVisible();
+  expect(writes.at(-1)?.body).toMatchObject({ qty: 23, version: 2, store_id: "S2" });
 });

@@ -69,3 +69,6 @@ pending/orders：page>=1，page_size=50且<=200，sort=created_desc/created_asc�
 
 
 > 占位名称说明：`LOCAL_DATABASE_NAME` 与 `ISOLATED_TEST_DATABASE_NAME` 分别表示负责人已批准的本地开发库和隔离测试库；执行前必须与获批本地配置中的实际数据库名逐字核对，并同时核对环境、host、port及连接后数据库身份。占位名称不是可直接执行的数据库名，也不授权其他本地库或生产库。历史数量、指纹及备份哈希保持原记录。
+
+## 原单复审
+在 /api/pmc/domestic/packing-approval/orders/{order_id} 下提供 GET targets、POST return、POST reapprove。退回用 packing-reject，目标商品和复审用 packing-approve。限当前来源账号。请求 version、reason、idempotency_key，复审另传 store_id、item_id、listing_version、qty。响应为 ListingChoice 列表或 OrderRead。订单查询 returned_only=true 查看退回队列，keyword 多行精确匹配。review_reason 标记退回，保留库存和 PK。WFS_BOXES_OCCUPIED、ORDER_VERSION_CHANGED 和 INSUFFICIENT_STOCK 返回 409。审批后按当前商品主数据重验 WFS 资格。

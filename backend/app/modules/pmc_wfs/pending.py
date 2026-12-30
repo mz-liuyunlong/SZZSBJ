@@ -105,6 +105,7 @@ class PendingReader:
             .join(PackingBoxSet, PackingBoxSet.order_id == PackingOrder.id)
             .where(
                 PackingOrder.status == "approved",
+                PackingOrder.snapshot_json["review_reason"].as_string().is_(None),
                 PackingOrder.warehouse_id == DOMESTIC_PACKING_WAREHOUSE_ID,
                 PackingOrder.source_account_ref.in_(self.accounts),
                 PackingBoxSet.completed_at.is_not(None),
@@ -146,6 +147,7 @@ class PendingReader:
         if (
             row is None
             or row.status != "approved"
+            or row.snapshot_json.get("review_reason")
             or (self.stores is not None and row.store_id not in self.stores)
         ):
             missing()
@@ -167,11 +169,46 @@ class PendingReader:
         result = []
         read = self.warehouse.read_rows(orders)
         names = user_names(self.session, (o.box_set.completed_by for o in read if o.box_set))
+        # A listing may be published between packing and shipping. Never use an
+        # unrelated store's MSKU, or silently substitute a different printed GTIN.
+        from sqlalchemy import tuple_
+
+        from app.modules.data_pages.models import WalmartListingDimension as Listing
+
+        lookup = {}
+        keys = [
+            (r.source_account_ref, r.store_id, r.item_id)
+            for r in orders
+            if r.snapshot_json.get("check_listing")
+        ]
+        for start in range(0, len(keys), 500):
+            for item in self.session.scalars(
+                select(Listing).where(
+                    tuple_(Listing.source_account_ref, Listing.store_id, Listing.item_id).in_(
+                        keys[start : start + 500]
+                    )
+                )
+            ):
+                key = (item.source_account_ref, item.store_id, item.item_id)
+                lookup[key] = item if key not in lookup else None
         for raw, order in zip(orders, read, strict=True):
             box = order.box_set
             reasons = []
             if not box or not box.completed_at:
                 reasons.append("PACKING_NOT_COMPLETED")
+            if raw.snapshot_json.get("check_listing"):
+                listing = lookup.get((raw.source_account_ref, raw.store_id, raw.item_id))
+                if (
+                    not listing
+                    or listing.standard_status != "PUBLISHED"
+                    or listing.fulfillment_type not in ("1", "0")
+                    or not listing.msku
+                    or listing.gtin != order.gtin
+                    or (listing.local_sku and listing.local_sku != order.sku)
+                ):
+                    reasons.append("LISTING_NOT_READY")
+                else:
+                    order = order.model_copy(update={"msku": listing.msku})
             if not order.store_id or not order.item_id or not order.msku:
                 reasons.append("IDENTITY_MISSING")
             gtin = order.gtin or ""
