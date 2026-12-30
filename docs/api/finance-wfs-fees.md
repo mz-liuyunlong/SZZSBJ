@@ -20,7 +20,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 ## 表
 
 - `raw_walmart_wfs_fee_files`：每个上传 / 同步 / 历史迁入的文件一条（原件按 sha256 存档在 `media_storage_root`）；`status` parsed / rejected / empty；仓储 / 入库记账期和头部总额。
-- `fact_walmart_wfs_fee_lines`：一行 = 报表一笔；`(source_account_ref, store_id, line_key)` 唯一。`line_key`：结算 = WFS Reference ID（没有就 日期+类型+Reason+金额+GTIN+PO 的哈希，重复行按序号区分）；仓储 = GTIN × 账期；入库 = 货件 × 账期。分摊子行 `parent_line_id` 指向原行，子行 `attribution=allocated`。`missing_since`：仓储 / 入库同账期重传时上次有、这次没有的行。
+- `fact_walmart_wfs_fee_lines`：一行 = 报表一笔；`(source_account_ref, store_id, line_key)` 唯一。`line_key`：结算中的入库运输扣费和退款按 WFS Reference ID、类型、交易日期和同日序号区分，重导按同日内容复用历史键，不批量改历史记录。同日同引用号有多条且无法唯一匹配更正时拒收（409 WFS_AMBIGUOUS_REFERENCE）。其他结算费用按 WFS Reference ID（没有就 日期+类型+Reason+金额+GTIN+PO 的哈希，重复行按序号区分）；仓储 = GTIN × 账期；入库 = 货件 × 账期。分摊子行 `parent_line_id` 指向原行，子行 `attribution=allocated`。`missing_since`：仓储 / 入库同账期重传时上次有、这次没有的行。
 - `manual_walmart_wfs_fee_adjustments`：人工调整留痕（realloc / company / verified），不改原行的报表字段。
 - `mart_walmart_wfs_fee_checks`：店铺 × 账单期 × 费用类型，领星 vs 本表（ok / diff / lx_only / report_only），可标已核实。
 
@@ -29,6 +29,8 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 - 归期：结算报表按扣费周五（`date_charged`）找领星同店同类同日账单行 → 同店同日任一账单 → 账单期起止包含 → 多期重叠取较晚（`bill_match` 记依据）；RC_InventoryDisposalFee、ReturnProcessingFee 领星按天出账，按交易日。仓储按账期止日。入库运输专报保留原报告区间，按同店货件的结算交易归期。
 - 归属 `attribution`：matched（GTIN 对上商品表）、unmatched、allocated、allocated_check（新卖家补贴基数 × 10% 与返还额差 > 1%）、unallocated、company。规则见 `app/modules/wfs_fees/attribution.py`，和 7~10 月手工表一致。
 - 分摊：按比例最大余数法分到分，每行与原行同号，Σ = 原行；人工分摊过的行重导后原金额变了 → 标「已分摊，基数待核」，依据写「原金额已变，人工分摊需重做」。
+- 跨日处置费复核：已有唯一有效记录，引用号、订单号、GTIN 和金额全部一致，且领星该订单商品金额仅有一笔、日期与原记录一致或文件同时列出已存日和账单日时，跳过重复出现的处置费，保留已入账日期。
+- 仓储自动导入：若首日为周日或末日为周六，且唯一匹配到的账单有仓储扣费并全部记在周五，下载后还要按整期核对金额。超出原有对账容差时使用 WFS_STORAGE_DAYS_MISMATCH 转人工核对，警告说明需核实相邻周六。不平移回款日，不自动替换重叠原件。
 - 导入规则：同一文件再传只刷新；仓储报表同一 GTIN 多行：同 SKU 合并、不同 SKU 各一行；仓储 / 入库同账期重传 = 覆盖；账期交叉但起止不同 = 拒收；仓储头部 Total 与明细差 > 0.5 拒收；空报告留 0 行记录。人工调整过的行重新导入不重算。
 
 ## 接口

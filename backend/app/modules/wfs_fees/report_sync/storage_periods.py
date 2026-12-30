@@ -1,7 +1,9 @@
 """WFS storage uses the payout window [start, end), never posting-date extrema."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import select, tuple_
@@ -10,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.modules.walmart_bills.models import WalmartBillLine, WalmartBillPeriod
 from app.modules.wfs_fees.models import WalmartWfsFeeFile
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
-from app.modules.wfs_fees.service import SOURCE_REF
+from app.modules.wfs_fees.service import CHECK_TOLERANCE, SOURCE_REF
 
 Window = tuple[date, date]
 State = Literal["missing", "covered", "partial", "active", "review"]
@@ -157,3 +159,44 @@ def states(
                     state = "active"
             result[store, start, end] = state
     return result
+
+
+def check_boundary(
+    session: Session, store: str, start: date, end: date, today: date, total: Decimal
+) -> list[str]:
+    """Review a Sunday boundary before it can block adjacent weekly storage reports."""
+    if start.weekday() != 6 and end.weekday() != 5:
+        return []
+    periods = by_period(session, [store], today)
+    keys = [key for (_, key), span in periods.items() if span == (start, end)]
+    if len(keys) != 1:
+        return []
+    line = WalmartBillLine
+    charges = (
+        session.execute(
+            select(line.posted_date, line.amount).where(
+                line.source_account_ref == SOURCE_REF,
+                line.store_id == store,
+                line.report_key == keys[0],
+                line.transaction_description == "WFS StorageFee",
+                line.delete_flag == 0,
+                line.missing_since.is_(None),
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return boundary_warnings(start, end, charges, total)
+
+
+def boundary_warnings(
+    start: date, end: date, charges: Iterable[tuple[date | None, Decimal]], total: Decimal
+) -> list[str]:
+    if start.weekday() != 6 and end.weekday() != 5:
+        return []
+    rows = list(charges)
+    if not rows or any(day is None or day.weekday() != 4 for day, _ in rows):
+        return []
+    if abs(sum((amount for _, amount in rows), Decimal(0)) - total) >= CHECK_TOLERANCE:
+        return ["仓储区间与周五扣费不符，请核对相邻周六及整期金额，未导入"]
+    return []

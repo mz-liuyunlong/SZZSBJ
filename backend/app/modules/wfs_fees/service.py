@@ -58,6 +58,12 @@ from app.modules.wfs_fees.parsing import (
     parse,
 )
 from app.modules.wfs_fees.report_models import WalmartWfsInboundItem
+from app.modules.wfs_fees.settlement_identity import (
+    DATED_FEES,
+    DISPOSAL,
+    confirmed_repeats,
+    dated_keys,
+)
 
 SOURCE_REF: Final = "primary"
 INBOUND_STORE_HINT: Final = "（入库运输报告没有商品，要等入库货件明细同步后才能自动认店）"
@@ -566,6 +572,30 @@ class WfsFeeService:
     ) -> ImportResult:
         now = utc_now()
         lock_store(self.session, store_id)
+        repeats: set[int] = set()
+        if report.fee_source == FEE_SOURCE_SETTLEMENT:
+            refs = {
+                line.source_ref
+                for line in report.lines
+                if line.source_ref and (line.fee_type in DATED_FEES or line.fee_type == DISPOSAL)
+            }
+            if refs:
+                history = self.session.scalars(
+                    select(WalmartWfsFeeLine).where(
+                        WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
+                        WalmartWfsFeeLine.store_id == store_id,
+                        WalmartWfsFeeLine.fee_source == FEE_SOURCE_SETTLEMENT,
+                        WalmartWfsFeeLine.parent_line_id.is_(None),
+                        WalmartWfsFeeLine.source_ref.in_(refs),
+                    )
+                ).all()
+                repeats = confirmed_repeats(
+                    self.session, SOURCE_REF, store_id, report.lines, history
+                )
+                try:
+                    dated_keys(report.lines, history)
+                except ValueError as exc:
+                    raise WfsFeeError("WFS_AMBIGUOUS_REFERENCE", str(exc), 409) from exc
         keys = [line.line_key for line in report.lines]
         existing = (
             {
@@ -589,7 +619,9 @@ class WfsFeeService:
         prior_keys = {r.report_key for r in existing.values() if r.report_key}
         touched: list[WalmartWfsFeeLine] = []
         amount_changed: set[UUID] = set()
-        for parsed in report.lines:
+        for index, parsed in enumerate(report.lines):
+            if index in repeats:
+                continue
             row = existing.get(parsed.line_key)
             if row is None:
                 row = WalmartWfsFeeLine(
