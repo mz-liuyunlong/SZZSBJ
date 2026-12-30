@@ -11,6 +11,28 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+class DisplayPart(BaseModel):
+    amount: str | None
+    percent: str | None
+
+
+class RowDisplay(BaseModel):
+    components: dict[str, dict[str, DisplayPart]]
+    cost_difference: bool
+    values: dict[str, str | None]
+    fields: list[str]
+    version: str | None
+    split: bool
+    ad_count: int
+
+
+class PageStats(BaseModel):
+    item_count: int
+    sku_count: int
+    missing: dict[str, int]
+    values: dict[str, str | None]
+
+
 class ProfitRow(BaseModel):
     """一行 = 店铺 × ItemID（或没有 ItemID 时的 MSKU）× 账单月。"""
 
@@ -37,6 +59,7 @@ class ProfitRow(BaseModel):
     refund_usd: str
     promotion_usd: str
     platform_subsidy_usd: str | None = None
+    display: RowDisplay | None = None
     fee_parts: dict[str, dict[str, str]] | None = None
     commission_usd: str
     return_fee_usd: str
@@ -99,6 +122,7 @@ class PeriodOption(BaseModel):
 
 
 class SummaryData(BaseModel):
+    stats: PageStats | None = None
     platform_fee_issues: list[str] = []
     bill_fx_rate: str | None = None
     bill_fx_status: Literal["final", "missing", "mixed", "legacy"] | None = None

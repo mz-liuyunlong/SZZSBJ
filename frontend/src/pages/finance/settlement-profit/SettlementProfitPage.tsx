@@ -15,12 +15,13 @@ import {
   type ApiProfitRow,
 } from "./settlementProfitApi";
 
-import { convert } from "./profitCurrency";
 import { PlatformFees, PlatformWarnings } from "./PlatformFees";
 import { CostDetails, FeeDetails, OffsiteSpend, ProfitDetails } from "./ProfitBreakdown";
 import { headerHints } from "./ProfitHints";
 import { ProfitReason } from "./ProfitReason";
-import { sortProducts, type ProfitSort } from "./profitSort";
+import { DetailScope } from "./detailContext";
+import { LazyFee } from "./LazyFee";
+import { type ProfitSort } from "./profitSort";
 import profitTotals from "./ProfitTotals";
 import ProfitCheckNote from "./ProfitCheckNote";
 import "./settlement-profit.css";
@@ -31,12 +32,15 @@ const num = (value: string | null | undefined) => (value == null || value === ""
 function Money({ row, column, cur = "USD" }: { row: ApiProfitRow; column: keyof ApiProfitRow; cur?: "USD" | "CNY" }) {
   if (isGap(row, column as string)) return <ProfitReason kind="gap" />;
   if (row[column] == null) return <ProfitReason kind={column === "sales_revenue_usd" || column === "other_income_usd" ? "income" : column === "platform_subsidy_usd" ? "subsidy" : "missing"} />;
-  const amount = convert(num(row[column] as string | null), row, cur);
+  const amount = row.display ? num(row.display.values[column]) : cur === "USD" ? num(row[column] as string | null) : null;
   if (amount == null) return <ProfitReason kind={row.income_status === "legacy" ? "legacy" : "fx"} />;
   const money = <FinMoney value={amount} cur={cur} />;
   const title = column === "tax_withheld_usd" ? "代扣税构成" : column === "sales_revenue_usd" ? "销售收益构成" : column === "other_income_usd" ? "其他收入构成" : "费用明细";
+  if (row.display?.fields.includes(column) && !row.fee_parts) {
+    return <LazyFee row={row} render={loaded => <Money row={loaded} column={column} cur={cur} />}>{money}</LazyFee>;
+  }
   const parts = row.fee_parts?.[column];
-  return parts && Object.keys(parts).length ? <FeeDetails parts={parts} cur={cur} row={row} title={title}>{money}</FeeDetails> : money;
+  return parts && Object.keys(parts).length ? <FeeDetails field={column} cur={cur} row={row} title={title}>{money}</FeeDetails> : money;
 }
 
 function SettlementProfitPage({ page }: { page: NavigationPage }) {
@@ -45,7 +49,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const [stores, setStores] = useState<string[]>([]);
   const [hideZero, setHideZero] = useState(true);
   const [period, setPeriod] = useState("");
-  const [keyword, setKeyword] = useState("");
+  const [searchKey, resetSearch] = useState(0);
   const [q, setQ] = useState("");
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [current, setCurrent] = useState(1);
@@ -62,13 +66,14 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const storeParam = stores.length ? stores.join(",") : undefined;
   const [sort, setSort] = useState<ProfitSort>(null);
   const filter = { hide_zero: hideZero, period: period || undefined, bill_month: month, store_id: storeParam, q: q || undefined };
-  const summary = useSummary({ platform_view: true, income_view: true, split_fees: true, ...filter }, canRead, me.data?.id);
+  const request = { ...filter, platform_view: true, income_view: true, split_fees: true, currency: cur,
+    sort_key: sort?.key, sort_order: sort?.order, page: current, page_size: pageSize };
+  const summary = useSummary(request, canRead, me.data?.id);
   const loadingDetails = !summary.data && !isReadDenied(summary.error) && !sort;
   const snapshot = useProfitSnapshot({ ...filter, page: current, page_size: pageSize }, canRead && loadingDetails, me.data?.id);
   const quickPage = loadingDetails && snapshot.isFetchedAfterMount && snapshot.isSuccess && snapshot.data.items.length
     ? snapshot.data : undefined;
-  const sorted = useMemo(() => sortProducts(summary.data?.items ?? [], sort, cur), [summary.data, sort, cur]);
-  const visiblePage = Math.min(current, Math.max(1, Math.ceil(sorted.length / pageSize)));
+
   const recalcStores = useStores(month, canRead);
   const modalStores = useStores(recalcMonth, canRead && canRecalc && recalcOpen);
   const recalcOptions = (modalStores.data ?? []).map(o => ({ value: o.store_id, label: storeOptionLabel(o) }));
@@ -141,7 +146,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "income", title: "其他收入", width: 110, align: "right", render: (_, r) => <Money cur={cur} row={r} column="other_income_usd" /> },
     { key: "refund", title: "退款", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="refund_usd" /> },
     { key: "promotion", title: "促销折扣", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="promotion_usd" /> },
-    { key: "subsidy", title: "平台补贴", width: 110, align: "right", render: (_, r) => r.fee_parts == null
+    { key: "subsidy", title: "平台补贴", width: 110, align: "right", render: (_, r) => !(r.display?.split ?? (r.fee_parts != null))
       ? <ProfitReason kind="subsidy" />
       : <Money cur={cur} row={r} column="platform_subsidy_usd" /> },
     { key: "commission", title: "佣金", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="commission_usd" /> },
@@ -191,9 +196,9 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
         onChange={(value) => { setPeriod(value); setCurrent(1); }} /></Space>
       <Space>店铺<Select aria-label="店铺" mode="multiple" allowClear maxTagCount={1} placeholder="全部店铺" style={{ minWidth: 180, maxWidth: 310 }} value={stores} options={storeOptions}
         onChange={(value) => { setStores(value); setPeriod(""); setCurrent(1); }} /></Space>
-      <Input.Search allowClear value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="ItemID / SKU / MSKU" style={{ width: 220 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
+      <Input.Search allowClear key={searchKey} placeholder="ItemID / SKU / MSKU" style={{ width: 220 }} onSearch={(value) => { setQ(value.trim()); setCurrent(1); }} />
       <Checkbox checked={hideZero} onChange={e => { setHideZero(e.target.checked); setCurrent(1); }}>隐藏全零行</Checkbox>
-      <Button onClick={() => { setSort(null); setCur("USD"); setHideZero(true); setPeriod(""); setStores([]); setQ(""); setKeyword(""); setCurrent(1); }}>重置</Button>
+      <Button onClick={() => { setSort(null); setCur("USD"); setHideZero(true); setPeriod(""); setStores([]); setQ(""); resetSearch(k => k + 1); setCurrent(1); }}>重置</Button>
       <Space className="finance-board__toolbar-actions" size={8}>
         {canRecalc && <Button type="primary" onClick={openRecalc}>重算</Button>}
       </Space>
@@ -233,17 +238,19 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
           </>}>
         {(summary.error && !quickPage) || recalcStores.error ? <Alert type="error" showIcon message={spErrorText(summary.error ?? recalcStores.error)}
           action={<Button onClick={() => void (recalcStores.error ? recalcStores.refetch() : summary.refetch())}>重新加载</Button>} /> : summary.isPending && !quickPage ? <Spin aria-label="正在加载结算利润" /> : (
-          <BoardTable<ApiProfitRow> label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`}
-            rows={quickPage?.items ?? (summary.isPlaceholderData ? [] : sorted.slice((visiblePage - 1) * pageSize, visiblePage * pageSize))}
+          <DetailScope.Provider value={{ request, userId: me.data?.id }}>
+          <BoardTable<ApiProfitRow> virtual={!!(quickPage?.items.length || data?.items.length)} label="结算利润表格" rowKey={(r) => `${r.store_id}|${r.item_id ?? `msku:${r.msku}`}`}
+            rows={quickPage?.items ?? data?.items ?? []}
             columns={quickPage ? columns.map(c => initialKeys.has(String(c.key)) ? c : {
               ...c, onCell: undefined, render: () => <span aria-label="加载中">…</span>,
             }) : columns.map(c => ({ ...c, sorter: true, sortOrder: sort && sort.key === c.key ? sort.order : null }))}
             onSort={(key, order) => { setSort(order ? { key, order } : null); setCurrent(1); }}
             headerHints={headerHints} resizeKey="finance-settlement-profit" pageSize={pageSize}
             totals={fx && profitTotals(fx, cur)}
-            serverPage={{ current: quickPage?.page ?? visiblePage, pageSize, total: quickPage?.total ?? data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
+            serverPage={{ current: quickPage?.page ?? data?.page ?? current, pageSize, total: quickPage?.total ?? data?.total ?? 0, onChange: (p, size) => { setPageSize(size); setCurrent(size === pageSize ? p : 1); } }}
             emptyTitle={pending.length ? "该账期缺少商品明细" : "当前筛选下没有商品利润明细"}
             emptyText={pending.length ? `${pending.join("、")} 请核对月结状态，未结账时可重算整月。` : "请调整账期、店铺或商品筛选条件。"} />
+          </DetailScope.Provider>
         )}
       </FinanceBoardFrame>
       <Modal open={recalcOpen} title="重算结算利润" okText="确认重算" cancelText="取消"
