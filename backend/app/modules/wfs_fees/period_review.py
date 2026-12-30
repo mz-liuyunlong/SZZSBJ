@@ -559,7 +559,9 @@ def submit(session: Session, actor: Principal, cmd: Command, key: str) -> list[O
     return results
 
 
-def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
+def match_late_bills(
+    session: Session, sid: str, keys: set[str], *, recover_unassigned: bool = False
+) -> None:
     """Revisit affected open periods only. Caller holds the WFS store lock."""
     from app.core.config import get_settings
     from app.modules.settlement_profit.order_review.calc import load_settings
@@ -568,17 +570,20 @@ def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
     from app.modules.wfs_fees.parsing import FEE_SOURCE_INBOUND
     from app.modules.wfs_fees.service import WfsFeeService, _BillIndex
 
+    if recover_unassigned:
+        lock_store(session, sid)
     rules = active_rules(session)
-    if not rules or not keys:
+    if not keys or (not rules and not recover_unassigned):
         return
     bills = _BillIndex(session, sid)
+    valid = {(k, d) for k, d, _, _ in bills.periods}
     fee = WalmartWfsFeeLine
     changed = set(keys)
     from functools import cache
 
     @cache
     def eligible(rd: date | None) -> bool:
-        if not rd or not rule_for(rules, rd):
+        if not rd or (not rule_for(rules, rd) and (rules or not recover_unassigned)):
             return False
         month = bill_month_of(rd, load_settings(session, bill_month=rd).bill_month_cutoff_day)
         return not month_is_closed(session, store_id=sid, bill_month=month)
@@ -593,11 +598,25 @@ def match_late_bills(session: Session, sid: str, keys: set[str]) -> None:
         )
     )
     for row in rows:
+        if recover_unassigned and (
+            row.report_key is not None
+            or row.edit_conflict
+            or row.override_usd is not None
+            or row.report_date is not None
+        ):
+            continue
         if row.fee_source == FEE_SOURCE_INBOUND:
             continue
         rk, rd, reason = bills.locate(
             row.fee_type, row.date_charged, row.period_start, row.period_end
         )
+        if recover_unassigned and (
+            rk not in keys
+            or "待核" in reason
+            or (rk, rd) not in valid
+            or (row.fee_type, row.date_charged) in bills.ambiguous
+        ):
+            continue
         if not rk or not eligible(rd) or (rk, rd) == (row.report_key, row.report_date):
             continue
         if row.report_key:

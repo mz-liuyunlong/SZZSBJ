@@ -207,6 +207,10 @@ class WfsFeeService:
         root = self.settings.media_storage_root
         if root is None:
             raise StorageNotConfiguredError
+        if inbound_only and store_id:
+            # ZIP 预检后可能已有其他文件提交，取得店铺锁后再次确认归属。
+            lock_store(self.session, store_id)
+            self.checked_upload_store(content, store_id, period_start, period_end, {store_id})
         sha256 = hashlib.sha256(content).hexdigest()
         source = None
         try:
@@ -461,10 +465,54 @@ class WfsFeeService:
             )
             .distinct()
         ).all()
-        stores = {store for _shipment, store in found}
-        if len(stores) != 1 or {shipment for shipment, _store in found} != shipments:
+        from app.modules.pmc_wfs.lingxing_models import LingxingWfsShipment as Shipment
+
+        # 旧入库货件表已停更。领星归店须唯一，且同一窗口的结算原行按货件守恒。
+        mapped = self.session.execute(
+            select(Shipment.shipment_id, Shipment.store_id, Shipment.store_mapping_status).where(
+                Shipment.source_account_ref == SOURCE_REF,
+                Shipment.shipment_id.in_(shipments),
+                Shipment.missing_since.is_(None),
+            )
+        ).all()
+        owners = {sid for _, sid in found}
+        if not mapped:
+            if len(owners) == 1 and {cargo for cargo, _ in found} == shipments:
+                return owners.pop()
             return None
-        return stores.pop()
+        owners.update(sid for _, sid, _ in mapped)
+        if (
+            len(owners) != 1
+            or None in owners
+            or any(status != "mapped" for _, _, status in mapped)
+            or {cargo for cargo, _, _ in mapped} != shipments
+            or not report.period_start
+            or not report.period_end
+        ):
+            return None
+        owner = owners.pop()
+        fee = WalmartWfsFeeLine
+        charges = self.session.execute(
+            select(
+                fee.po_number, fee.store_id, fee.amount_usd, fee.override_usd, fee.edit_conflict
+            ).where(
+                fee.source_account_ref == SOURCE_REF,
+                fee.fee_source == FEE_SOURCE_SETTLEMENT,
+                fee.fee_type == INBOUND_FEE,
+                fee.po_number.in_(shipments),
+                fee.parent_line_id.is_(None),
+                fee.missing_since.is_(None),
+                fee.transaction_date.between(report.period_start, report.period_end),
+            )
+        )
+        totals: dict[str, Decimal] = defaultdict(Decimal)
+        for cargo, sid, amount, override, conflict in charges:
+            if sid != owner or override is not None or conflict:
+                return None
+            totals[cargo] += amount
+        if totals != {line.po_number: line.amount_usd for line in report.lines}:
+            return None
+        return owner
 
     def _vote_store(self, report: ParsedReport) -> str | None:
         skus = {line.sku.strip() for line in report.lines if line.sku.strip()}
@@ -1356,6 +1404,7 @@ class _BillIndex:
     """一家店的领星账单：按 (类型, 日期) / (日期) / 账期起止 找 report_key。"""
 
     def __init__(self, session: Session, store_id: str) -> None:
+        self.ambiguous: set[tuple[str, date]] = set()
         self.by_type: dict[tuple[str, date], tuple[str, date]] = {}
         self.by_day: dict[date, set[tuple[str, date]]] = defaultdict(set)
         for desc, posted, rk, rd in session.execute(
@@ -1373,7 +1422,8 @@ class _BillIndex:
             )
         ):
             fee_type = bill_fee_type(desc)
-            self.by_type.setdefault((fee_type, posted), (rk, rd))
+            if self.by_type.setdefault((fee_type, posted), (rk, rd)) != (rk, rd):
+                self.ambiguous.add((fee_type, posted))
             self.by_day[posted].add((rk, rd))
         self.periods = [
             (p.report_key, p.report_date, p.period_start_date, p.period_end_date)

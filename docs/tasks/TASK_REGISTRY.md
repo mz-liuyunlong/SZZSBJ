@@ -196,4 +196,8 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 
 ### FIN-PROFIT8-PLAN-1230 · 八店补数及结算利润重算方案
 
-架构师，docs/profit8-recovery-1230，工作树 SZZSBJ-profit8-prp-1230，基线 c9e5a12f。范围仅 PRPs/profit8-recovery*.md、docs/data-sources/decisions/profit8-recovery.md 和本登记。状态 approved，[方案已确认](../../PRPs/profit8-recovery.md)。
+架构师，docs/profit8-recovery-1230，工作树后缀 profit8-prp-1230，基线 c9e5a12f。范围仅 PRPs/profit8-recovery*.md、docs/data-sources/decisions/profit8-recovery.md 和本登记。状态 approved，[方案已确认](../../PRPs/profit8-recovery.md)。
+
+### FIN-PROFIT8-WFS-1230 · 运输归店和迟到账单
+
+后端工程师，fix/profit8-wfs-1230，工作树后缀 profit8-wfs-1230，基线 a0bf35ef。已确认 PRPs/profit8-recovery.md。限 wfs_fees、对应测试、API、SOP 和交接。
