@@ -14,6 +14,7 @@ from app.modules.integration_sync.ad_campaign_data import (
     METRICS,
     RETRY_SECONDS,
     SOURCE,
+    InvalidReport,
     rollup,
     transient,
 )
@@ -30,14 +31,18 @@ WITH published AS MATERIALIZED (
   WHERE source_account_ref=:source AND business_date_la=:day
     AND ad_type IN ('sp','sb','sv') AND currency_code='USD' AND published_at IS NOT NULL
 ), expected AS (
-  SELECT g.advertiser_id,upper(g.ad_type),f.campaign_id,g.run_id, {METRICS}
+  SELECT g.advertiser_id,upper(g.ad_type),f.campaign_id,g.run_id, {METRICS},
+    m.store_id
   FROM published g JOIN fact_walmart_ad_item_sp_daily f
     USING(source_account_ref,advertiser_id,ad_type,business_date_la)
+  LEFT JOIN biz_walmart_ad_account_store_mapping m
+    ON m.source_account_ref=f.source_account_ref AND m.advertiser_id=f.advertiser_id
+    AND m.mapping_status='confirmed'
   WHERE f.business_date_la=:day AND f.source_account_ref=:source
-  GROUP BY 1,2,3,4
+  GROUP BY 1,2,3,4,m.store_id
 ), actual AS (
   SELECT c.advertiser_id,c.ad_type,c.campaign_id,m.run_id,m.spend_amount,
-    m.attributed_sales_amount,m.attributed_orders,m.attributed_units,m.clicks,m.impressions
+    m.attributed_sales_amount,m.attributed_orders,m.attributed_units,m.clicks,m.impressions,c.store_id
   FROM mart_ads_campaign_daily m JOIN biz_ads_campaign_config c
     ON c.id=m.campaign_ref AND c.source_account_ref=m.source_account_ref
   JOIN published g ON g.source_account_ref=c.source_account_ref
@@ -79,6 +84,43 @@ def needs_day(db, day):
     return db.scalar(text(MISSING), dict(source=SOURCE, day=day))
 
 
+def isolated_days(factory, day):
+    """A bad scope cannot release incomplete data or starve other advertisers."""
+    with factory() as db:
+        ids = db.scalars(
+            text("""
+            SELECT DISTINCT advertiser_id FROM gov_walmart_ad_daily_coverage
+            WHERE source_account_ref=:source AND business_date_la=:day
+              AND published_at IS NOT NULL AND currency_code='USD'
+              AND ad_type IN ('sp','sb','sv') ORDER BY 1
+        """),
+            dict(source=SOURCE, day=day),
+        ).all()
+    failed = []
+    for aid in ids:
+        try:
+            with factory.begin() as db:
+                if not enabled(db):
+                    return
+                rollup(db, day, aid=aid, apply=True)
+        except InvalidReport:
+            failed.append(aid)
+            logger.warning("ads_scope_deferred day=%s advertiser=%s", day, aid)
+    if failed or not ids:
+        raise InvalidReport("incomplete advertiser scopes")
+
+
+def project(factory, day):
+    try:
+        with factory.begin() as db:
+            if not enabled(db) or not needs_day(db, day):
+                return
+            counts = rollup(db, day, apply=True)
+        logger.info("ads_campaign_projected day=%s campaigns=%s", day, counts[0])
+    except InvalidReport:
+        isolated_days(factory, day)
+
+
 @celery_app.task(
     name="integration_sync.ads_campaign_day",
     bind=True,
@@ -90,11 +132,7 @@ def needs_day(db, day):
 def project_day(self, business_date):
     day = date.fromisoformat(business_date)
     try:
-        with get_session_factory().begin() as db:
-            if not enabled(db) or not needs_day(db, day):
-                return
-            counts = rollup(db, day, apply=True)
-        logger.info("ads_campaign_projected day=%s campaigns=%s", day, counts[0])
+        project(get_session_factory(), day)
     except SoftTimeLimitExceeded:
         raise
     except Exception as exc:
@@ -137,3 +175,12 @@ def reconcile():
             raise
         except Exception as exc:
             logger.warning("ads_campaign_deferred day=%s error_type=%s", day, type(exc).__name__)
+    try:
+        from .ad_store_revisions import catch_up
+
+        with factory.begin() as db:
+            catch_up(db, slot)
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception as exc:
+        logger.warning("ad_store_catchup_deferred error_type=%s", type(exc).__name__)

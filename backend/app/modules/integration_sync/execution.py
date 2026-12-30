@@ -1284,13 +1284,6 @@ class SyncRunExecutionService:
         runner._source_fact_commit_completed = True
         heartbeat()
         if interface_key in AD_INTERFACES:
-            # A missed notification is recovered from published coverage by the sweep.
-            try:
-                from app.modules.integration_sync.ad_campaign_tasks import notify_day
-
-                notify_day(runner.source_account_ref, runner.business_date)
-            except Exception as exc:
-                logger.warning("campaign_notice_failed error_type=%s", type(exc).__name__)
             # Source facts are already durable. Extension errors cannot undo them.
             try:
                 from app.modules.new_products.sku_ad_foundation_runtime import after_ad_fact_commit
@@ -1303,6 +1296,13 @@ class SyncRunExecutionService:
                 logging.getLogger(__name__).warning(
                     "foundation_ad_hook_failed error_type=%s", type(exc).__name__
                 )
+            # A missed notification is recovered from published coverage by the sweep.
+            try:
+                from app.modules.integration_sync.ad_campaign_tasks import notify_day
+
+                notify_day(runner.source_account_ref, runner.business_date)
+            except Exception as exc:
+                logger.warning("campaign_notice_failed error_type=%s", type(exc).__name__)
             heartbeat()
         runner.summary.mart_daily_sales_rows = runner._refresh_daily_sales_mart()
         heartbeat()

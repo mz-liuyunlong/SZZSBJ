@@ -29,6 +29,10 @@ ROW = dict(
 
 
 class Result(list):
+    def one(self):
+        assert len(self) == 1
+        return self[0]
+
     def mappings(self):
         return self
 
@@ -89,7 +93,13 @@ class SimulatedSession:
                     )
                 ]
             )
-        if "from dim_lingxing_stores" in sql:
+        if "FROM biz_walmart_ad_account_store_mapping" in sql:
+            from collections import namedtuple
+
+            mapping = next(x[2] for x in self.dml if x[0] == "biz_walmart_ad_account_store_mapping")
+            pair = namedtuple("Pair", "store_id mapping_status")
+            return Result([pair(mapping["store_id"], mapping["mapping_status"])])
+        if "from dim_lingxing_stores" in sql.lower():
             assert params["account"] == self.account
             return Result([("S", "Store A"), ("T", "Store B")])
         if "from dim_walmart_listings" in sql:
@@ -143,12 +153,12 @@ def test_ad_enabled_positive_without_spend_and_exact_store_scope():
     assert not any(t == "fact_walmart_ad_item_sp_daily" for t, *_ in db.dml)
 
 
-def test_ambiguous_seller_and_conflicting_fact_store_never_enabled():
+def test_unique_seller_owns_account_but_conflicting_fact_never_enabled():
     db = SimulatedSession(store="T")
     out = run(db)
     assert out["enabled"] == 0
     mapped = next(x[2] for x in db.dml if x[0] == "biz_walmart_ad_account_store_mapping")
-    assert mapped["mapping_status"] == "ambiguous" and mapped["store_id"] is None
+    assert mapped["mapping_status"] == "confirmed" and mapped["store_id"] == "S"
     assert not any(
         t == "mart_listing_ad_status_current" and isinstance(stmt, Insert) for t, stmt, _ in db.dml
     )

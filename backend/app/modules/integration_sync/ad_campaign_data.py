@@ -342,8 +342,8 @@ SELECT source_account_ref,advertiser_id,upper(ad_type) AS kind,campaign_id,run_i
  bool_and(coalesce(ad_spend_currency_code='USD',false)
    AND coalesce(attributed_sales_currency_code,'USD')='USD'
    -- Only the campaign inherits the confirmed mapping. Keep item links as observed.
-   AND (mapped_store IS NULL OR coalesce(store_id=mapped_store,false)
-        OR (nullif(btrim(store_id),'') IS NULL AND can_infer))
+   AND (mapped_store IS NULL OR (can_infer AND
+        (store_id=mapped_store OR nullif(btrim(store_id),'') IS NULL)))
    AND coalesce(btrim(campaign_id)<>'',false)) AS valid,
  (array_agg(campaign_name ORDER BY source_observed_at DESC NULLS LAST,item_id))[1] AS name,
  (array_agg(campaign_status_raw ORDER BY source_observed_at DESC NULLS LAST,item_id))[1] AS status,
@@ -462,6 +462,17 @@ def rollup(db, day, aid=None, apply=False):
     )
     if invalid:
         raise InvalidReport("scope, currency, count or spend mismatch")
+    # Ownership is independent of the most recent item_day. Replaying an older
+    # day may fill a missing store, never replace newer settings or move an account.
+    db.execute(
+        text("""
+        UPDATE biz_ads_campaign_config c SET store_id=d.store_id
+        FROM pg_temp.ads_day d WHERE c.source_account_ref=d.source_account_ref
+        AND c.advertiser_id=d.advertiser_id AND c.ad_type=d.kind
+        AND c.campaign_id=d.campaign_id AND c.store_id IS NULL AND d.store_id IS NOT NULL
+    """),
+        p,
+    )
     db.execute(text(SEED_SQL), p)
     if db.scalar(
         text("""

@@ -38,6 +38,7 @@ def restore(marker):
             raise InvalidReport("manifest mismatch")
         stream.seek(0)
         batch = None
+        legacy = None
         with gzip.open(stream, "rt", encoding="utf8") as f:
             for n, line in enumerate(f, 1):
                 r = json.loads(line)
@@ -46,6 +47,19 @@ def restore(marker):
                 if type(size) is not int or not 1 <= size <= 200:
                     raise InvalidReport("page size")
                 expected = body_for(spec, aid, day, n, size)
+                # Unversioned V1 keyword pages omitted only this transport option.
+                omitted = "operationSourceType" not in body
+                if legacy is not None and omitted != legacy:
+                    raise InvalidReport("mixed archive request formats")
+                legacy = omitted
+                if (
+                    kind == "keywords"
+                    and "collector_version" not in meta
+                    and omitted
+                    and body.get("paging") is True
+                    and size == 200
+                ):
+                    expected.pop("operationSourceType")
                 if body.get("paging") is False and kind == "keywords" and n == 1:
                     expected["paging"] = False
                 for field in ("orderField", "orderType"):

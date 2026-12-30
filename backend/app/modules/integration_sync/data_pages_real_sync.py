@@ -1528,13 +1528,11 @@ class DataPagesRealSyncRunner:
         )
 
     def _resolve_ads(self, rows: Iterable[dict[str, Any]]) -> None:
-        store_name_rows = self.session.execute(
-            text(
-                "select store_id, store_name from dim_lingxing_stores "
-                "where source_account_ref = :account"
-            ),
-            {"account": self.source_account_ref},
-        ).all()
+        from .ad_store import directory, item_owners
+
+        rows = _dedupe_ad_rows_for_resolution(rows)
+        store_name_map, stores = directory(self.session, self.source_account_ref)
+        owners = item_owners(self.session, self.source_account_ref, rows, store_name_map, stores)
         listing_rows = self.session.execute(
             text(
                 "select store_id, item_id, msku from dim_walmart_listings "
@@ -1542,12 +1540,7 @@ class DataPagesRealSyncRunner:
             ),
             {"account": self.source_account_ref},
         ).all()
-        store_name_map: dict[str, set[str]] = defaultdict(set)
         store_item_map: dict[tuple[str, str], set[str]] = defaultdict(set)
-        item_map: dict[str, set[tuple[str, str]]] = defaultdict(set)
-        for store_id, store_name in store_name_rows:
-            if store_name:
-                store_name_map[_normalize_name(store_name)].add(str(store_id).strip())
         for store_id, item_id, msku in listing_rows:
             if not store_id or not item_id:
                 continue
@@ -1555,13 +1548,14 @@ class DataPagesRealSyncRunner:
             iid = str(item_id).strip()
             msku_text = str(msku).strip() if msku is not None else ""
             store_item_map[(sid, iid)].add(msku_text)
-            item_map[iid].add((sid, msku_text))
+
 
         mapped = 0
         unresolved = 0
         positive_unresolved = Decimal("0")
         now = _now()
-        for row in _dedupe_ad_rows_for_resolution(rows):
+        unallocated = Decimal("0")
+        for row in rows:
             advertiser_id = _field(row, "advertiserId", "advertiser_id")
             item_id = _field(row, "itemId", "item_id")
             if not advertiser_id or not item_id:
@@ -1569,14 +1563,13 @@ class DataPagesRealSyncRunner:
                 unresolved += 1
                 positive_unresolved += spend
                 continue
+            owner, state = owners[advertiser_id]
             store_id, msku, _method = _resolve_ad_identity(
-                row,
-                item_id=item_id,
-                store_name_map=store_name_map,
-                store_item_map=store_item_map,
-                item_map=item_map,
+                row, item_id=item_id, store_name_map=store_name_map,
+                store_item_map=store_item_map, item_map={}, owner=owner, state=state,
             )
-            if store_id and msku:
+            # Clear any unvalidated provider keys even on a failed match.
+            if store_id or _field(row, "storeId", "store_id", "msku"):
                 self.session.execute(
                     text(
                         "update fact_walmart_ad_item_sp_daily set store_id = :store_id, msku = :msku, "
@@ -1595,14 +1588,25 @@ class DataPagesRealSyncRunner:
                         "source_line_hash": _ad_identity_hash(row),
                     },
                 )
+            if store_id and msku:
                 mapped += 1
             else:
                 unresolved += 1
-                positive_unresolved += _decimal(row.get("adSpend")) or Decimal("0")
+                spend = _decimal(row.get("adSpend")) or Decimal("0")
+                if store_id:
+                    unallocated += spend
+                else:
+                    positive_unresolved += spend
 
         self.summary.ad_mapped_rows = mapped
         self.summary.ad_unresolved_rows = unresolved
-        self.summary.ad_unresolved_positive_spend = positive_unresolved
+        self.summary.ad_unresolved_positive_spend = positive_unresolved + unallocated
+        if unallocated:
+            import logging
+            logging.getLogger(__name__).warning(
+                "ads_store_spend_pending_sku account=%s day=%s amount=%s",
+                self.source_account_ref, self.business_date, unallocated,
+            )
         max_tolerated_unresolved = Decimal("20")
         if positive_unresolved > max_tolerated_unresolved:
             raise DataPagesRealSyncError("DATA_PAGES_POSITIVE_AD_SPEND_UNRESOLVED")
@@ -1821,36 +1825,23 @@ def _resolve_ad_identity(
     store_name_map: dict[str, set[str]],
     store_item_map: dict[tuple[str, str], set[str]],
     item_map: dict[str, set[tuple[str, str]]],
+    owner: str | None = None,
+    state: str | None = None,
 ) -> tuple[str | None, str | None, str | None]:
-    direct_store = _field(row, "storeId", "store_id")
-    direct_msku = _field(row, "msku")
-    if (
-        direct_store
-        and direct_msku
-        and direct_msku in store_item_map.get((direct_store, item_id), set())
-    ):
-        return direct_store, direct_msku, "provider_triple"
+    from .ad_store import resolve
 
-    seller_name = _normalize_name(row.get("mpSellerName"))
-    seller_stores = store_name_map.get(seller_name, set()) if seller_name else set()
-    if len(seller_stores) == 1:
-        store_id = next(iter(seller_stores))
-        msku_candidates = {
-            value for value in store_item_map.get((store_id, item_id), set()) if value
-        }
-        if len(msku_candidates) == 1:
-            return store_id, next(iter(msku_candidates)), "seller_store_item"
-
-    candidates = {
-        (store_id, msku) for store_id, msku in item_map.get(item_id, set()) if store_id and msku
-    }
-    stores = {store_id for store_id, _ in candidates}
-    if len(stores) == 1:
-        store_id = next(iter(stores))
-        mskus = {msku for candidate_store, msku in candidates if candidate_store == store_id}
-        if len(mskus) == 1:
-            return store_id, next(iter(mskus)), "unique_item_store_msku"
-    return None, None, None
+    direct = _field(row, "storeId", "store_id")
+    if state is None:
+        owner, state = resolve(store_name_map, [row.get("mpSellerName")], [direct])
+    if state != "confirmed" or not owner or (direct and direct != owner):
+        return None, None, None
+    choices = {m for m in store_item_map.get((owner, item_id), set()) if m}
+    sku = _field(row, "msku", "MSKU")
+    if sku in choices:
+        return owner, sku, "provider_triple"
+    if not sku and len(choices) == 1:
+        return owner, next(iter(choices)), "seller_store_item"
+    return owner, None, "pending_sku"
 
 
 def _dedupe_ad_rows_for_resolution(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
