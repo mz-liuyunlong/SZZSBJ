@@ -476,11 +476,12 @@ def test_settlement_rate_uses_later_provider_submission(session, settings, share
 @pytest.mark.parametrize(
     "case", ["match", "empty", "wrong_store", "partial", "changed", "duplicate", "wrong_count"]
 )
-def test_settlement_recovers_bounded_history_only_when_complete(session, settings, shared, case):
+@pytest.mark.parametrize("kind", ["SETTLEMENT", "WFS_STORAGE_FEE"])
+def test_recovers_bounded_history_only_when_complete(session, settings, shared, case, kind):
     from tests.modules.wfs_fees.test_report_sync_postgresql import OCT
 
     clock = Clock(T0)
-    job = _job(session, store_code=CODE)
+    job = _job(session, store_code=CODE, report_type=kind)
     first = _requested("failed", OCT, "ERROR", T0 - timedelta(days=1))
     older = _requested("previous", OCT, "READY", T0 - timedelta(days=2))
     if case == "wrong_store":
@@ -509,7 +510,7 @@ def test_settlement_recovers_bounded_history_only_when_complete(session, setting
         assert outcome == ["failed"] and len(calls) == 1
         return
     assert calls[1].kwargs["params"] == {
-        "reportType": "SETTLEMENT",
+        "reportType": kind,
         "requestSubmissionStartDate": "2026-12-04T02:00:00Z",
         "requestSubmissionEndDate": "2026-12-11T02:00:00Z",
     }
@@ -521,3 +522,46 @@ def test_settlement_recovers_bounded_history_only_when_complete(session, setting
     else:
         assert outcome == ["failed"] and job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "state,ledger,allowed",
+    [("covered", None, True), ("missing", None, False), ("covered", "unknown", False)],
+)
+def test_prior_import_does_not_block_distinct_storage_period(
+    session, settings, shared, monkeypatch, state, ledger, allowed
+):
+    from app.modules.wfs_fees.report_sync import storage_periods
+    from tests.modules.wfs_fees.test_report_sync_postgresql import OCT
+
+    clock = Clock(T0)
+    prior = _job(
+        session,
+        report_type="WFS_STORAGE_FEE",
+        store_code=CODE,
+        status="imported",
+        walmart_status="SUBMIT_UNKNOWN",
+        last_post_at=T0 - timedelta(days=2),
+        submit_attempts=1,
+    )
+    prior.submission_ref = receipt.reference(prior)
+    _job(
+        session,
+        report_type="WFS_STORAGE_FEE",
+        store_code=CODE,
+        period=(OCT[1] + timedelta(days=1), OCT[1] + timedelta(days=14)),
+    )
+    session.commit()
+    monkeypatch.setattr(
+        storage_periods, "loaded_state", lambda db, sid, a, b: state if b == OCT[1] else "missing"
+    )
+    monkeypatch.setattr(receipt, "ledger_status", lambda db, j: ledger)
+    shared.call.side_effect = [
+        _Result(200, {"requests": []}),
+        _Result(200, {"requestId": "later", "requestStatus": "RECEIVED"}),
+    ]
+    assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == [
+        "submitted" if allowed else "pending_review"
+    ]
+    assert prior.walmart_status == "SUBMIT_UNKNOWN"
+    assert shared.call.call_count == (2 if allowed else 1)
