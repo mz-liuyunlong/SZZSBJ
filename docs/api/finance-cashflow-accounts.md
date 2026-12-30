@@ -50,6 +50,6 @@
 
 `PATCH /api/finance/cashflow/manual-lines/{line_uid}` 接收手工录入完整表单及必填 expected_version、reason、idempotency_key。同一用户相同请求重试返回 replayed。统一响应 data 含 line_uid、version、replayed。GET /lines 的 manual_entry 用于标记来源，保存时后端另查虚拟文件、唯一归属和 manual_create 事件。
 
-需 page:finance:cash-flow:view、action:finance:cash-flow:journal-manual-entry 和对应 cash_account。摘要备注、类别发生变更时分别另需同前缀 edit-text、edit-category 动作。类别传人工指定值或 null，自动分类不固化。账户币种固定，仅允许未锁账 todo，拒绝关联审批、拆分、剔除、配对和人工折算。账户锁内复核原月及目标月、版本，跨日移至当日末尾。manual_edit 事件留存前后值、修改原因、操作人及请求号。现金余额按原有逻辑重新累计，银行流水余额不变。
+需 page:finance:cash-flow:view、action:finance:cash-flow:journal-manual-entry 和对应 cash_account。摘要备注、类别发生变更时分别另需同前缀 edit-text、edit-category 动作。类别传人工指定值或 null，自动分类不固化。更正账户时 account_key 为目标账户，必填 currency_code（CNY、CNH、USD），须与目标账户实际币种相符。仅改原账户的其他字段可省略 currency_code。原目标两账户均须在授权范围内且启用，现金仅限 CNY。跨币种在页面清空并重新输入 amount，不自动换算。仅允许未锁账 todo，拒绝关联审批、拆分、剔除、配对和人工折算。按账户键排序加锁，复核原账户原月、目标账户目标月及版本。换账户或跨日时移至目标账户当日末尾，同步手工虚拟文件归属与行序，保留创建事件和流水号。manual_edit 事件留存前后值、修改原因、操作人及请求号。现金余额按原有逻辑重新累计，银行流水余额不变。
 
 权限与数据范围不足 403。CASHFLOW_MANUAL_LINE_REJECTED 对应记录不可用 404、状态或幂等冲突 409、字段不合法 422。月锁返回 CASHFLOW_MONTH_CLOSED 409。冲突后重新读取再编辑。

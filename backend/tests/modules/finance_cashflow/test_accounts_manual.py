@@ -791,3 +791,125 @@ def test_month_guard_uses_business_month_not_review_timestamp(service, session):
     state.stage = "ok2"
     session.flush()
     assert closed_months(session, {key}) == {(key, past)}
+
+
+def _move_edit(session, uid, target, currency, *, keys, version=0, request="move", amount="9.75"):
+    from app.core.auth import Principal
+    from app.modules.finance_cashflow.access import PAGE, PREFIX, JournalAccess
+    from app.modules.finance_cashflow.account_schemas import ManualLineEdit
+    from app.modules.finance_cashflow.manual_edit import edit_manual_line
+
+    access = JournalAccess(
+        Principal("101", frozenset({PAGE, PREFIX + "manual-entry"})), frozenset(keys)
+    )
+    body = ManualLineEdit(
+        account_key=target,
+        currency_code=currency,
+        business_date=date(2025, 3, 2),
+        amount=Decimal(amount),
+        direction="in",
+        description="录入",
+        expected_version=version,
+        idempotency_key=request,
+        reason="核对原凭证",
+    )
+    return edit_manual_line(session, access, uid, body, "test-request")
+
+
+def test_manual_move_across_currencies_and_back(service, session):
+    from app.modules.finance_cashflow.models import FinanceCashLineOccurrence, FinanceCashRawFile
+
+    cash = new_cash(session)
+    bank = _usd_bank(AccountAdminService(session))
+    keys = {cash, bank}
+    day = date(2025, 3, 2)
+    uid = manual(session, cash, "20", "in", day).line_uid
+    later = manual(session, cash, "6", "in", day).line_uid
+    manual(session, bank, "1", "in", day)
+    assert lines_of(service, cash)[0].balance_after == Decimal("26")
+    result = _move_edit(session, uid, bank, "USD", keys=keys)
+    assert result.line_uid == uid and result.version == 1
+    assert _move_edit(session, uid, bank, "USD", keys=keys).replayed
+    cash_rows = lines_of(service, cash)
+    assert [(r.line_uid, r.balance_after) for r in cash_rows] == [(later, Decimal("6"))]
+    moved = lines_of(service, bank)[0]
+    assert (moved.line_uid, moved.currency_code, moved.amount, moved.balance_after) == (
+        uid,
+        "USD",
+        Decimal("9.75"),
+        None,
+    )
+    occurrence = session.scalar(select(FinanceCashLineOccurrence).filter_by(line_uid=uid))
+    raw = session.get(FinanceCashRawFile, occurrence.raw_file_id)
+    assert raw.account_keys == [bank]
+    assert occurrence.file_row_order == moved.file_row_order == 2
+    audit = session.scalars(
+        select(FinanceCashLineEvent).filter_by(line_uid=uid, kind="manual_edit")
+    ).one()
+    assert audit.payload["before"]["account_key"] == cash
+    assert audit.payload["before"]["currency_code"] == "CNY"
+    assert audit.payload["after"]["currency_code"] == "USD"
+    assert audit.payload["after"]["account_key"] == bank
+    with pytest.raises(ManualLineRejectedError, match="状态"):
+        _move_edit(session, uid, cash, "CNY", keys=keys, request="stale")
+    session.rollback()
+    _move_edit(session, uid, cash, "CNY", keys=keys, version=1, request="return", amount="20")
+    assert lines_of(service, cash)[0].balance_after == Decimal("26")
+    assert len(lines_of(service, bank)) == 1
+    assert raw.account_keys == [cash]
+
+
+def test_manual_move_requires_both_grants_currency_and_open_month(service, session):
+    from app.core.api import ApiError
+
+    cash = new_cash(session)
+    bank = _usd_bank(AccountAdminService(session))
+    uid = manual(session, cash, "20", "in", date(2025, 2, 1)).line_uid
+    for keys in [{cash}, {bank}]:
+        with pytest.raises(ApiError) as caught:
+            _move_edit(session, uid, bank, "USD", keys=keys)
+        assert caught.value.status_code == 403
+        session.rollback()
+    for code in [None, "CNY"]:
+        with pytest.raises(ManualLineRejectedError, match="币种"):
+            _move_edit(session, uid, bank, code, keys={cash, bank})
+        session.rollback()
+    closed = manual(session, bank, "10", "in", date(2025, 3, 2))
+    service._state_for_update(closed.line_uid).stage = "ok2"
+    session.commit()
+    with pytest.raises(ApiError) as caught:
+        _move_edit(session, uid, bank, "USD", keys={cash, bank})
+    assert caught.value.code == "CASHFLOW_MONTH_CLOSED"
+    session.rollback()
+    assert lines_of(service, cash)[0].line_uid == uid
+    assert not session.scalar(select(FinanceCashLineEvent).filter_by(kind="manual_edit"))
+
+
+def test_manual_move_same_currency_and_inactive_target(service, session):
+    cash = new_cash(session)
+    bank = (
+        AccountAdminService(session)
+        .create(
+            CashAccountCreate(
+                display_name="人民币银行",
+                entity="甲",
+                currency_code="CNY",
+                kind="对公",
+                provider="boc",
+                identity={"inquiry_account": "21123344"},
+            )
+        )
+        .account_key
+    )
+    uid = manual(session, cash, "9.75", "in", date(2025, 3, 2)).line_uid
+    target = session.get(FinanceCashAccount, bank)
+    target.is_active = False
+    session.commit()
+    with pytest.raises(ManualLineRejectedError, match="账户"):
+        _move_edit(session, uid, bank, "CNY", keys={cash, bank})
+    session.rollback()
+    target.is_active = True
+    session.commit()
+    _move_edit(session, uid, bank, "CNY", keys={cash, bank})
+    assert not lines_of(service, cash)
+    assert lines_of(service, bank)[0].amount == Decimal("9.75")

@@ -68,6 +68,9 @@ class ManualLineCreate(BaseModel):
 
 class ManualLineEdit(ManualLineCreate):
     model_config = {"extra": "forbid"}
+    currency_code: Literal["CNY", "CNH", "USD"] | None = Field(
+        default=None, description="更换账户时必填，须与目标账户币种一致。跨币种需重新输入金额。"
+    )
     expected_version: int = Field(ge=0)
     reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
     idempotency_key: str = Field(min_length=1, max_length=128, pattern=r"\S")
