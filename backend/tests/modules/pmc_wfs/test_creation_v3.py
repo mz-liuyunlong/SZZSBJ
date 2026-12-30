@@ -211,9 +211,16 @@ def test_openapi_contract():
     ].keys()
     ref = models["TicketRead"]["properties"]["shipments"]["items"]["$ref"].split("/")[-1]
     assert "platform_status" in models[ref]["properties"]
-    assert len(schema["paths"]) == 13
+    assert len(schema["paths"]) == 14
     ticket = "/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}"
     assert set(schema["paths"][ticket + "/refresh"]) == {"post"}
+    assert set(schema["paths"][ticket + "/cancel"]) == {"post"}
+    assert set(models["CancelCommand"]["required"]) == {
+        "inbound_order_id",
+        "shipment_ids",
+        "reason",
+        "confirmed",
+    }
     assert set(schema["paths"]["/api/pmc/wfs/pending-packing/label-batch"]) == {"post"}
     assert set(models["LabelBatch"]["properties"]) == {"action", "items"}
     assert set(schema["paths"]["/api/pmc/wfs/pending-packing/inbound-preview"]) == {"post"}
