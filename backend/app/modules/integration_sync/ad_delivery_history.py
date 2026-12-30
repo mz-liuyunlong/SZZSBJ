@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import text
 
+from .ad_campaign_data import InvalidReport
 from .ad_delivery_contract import number
 
 
@@ -119,6 +122,18 @@ def settings(db, batch, ids):
         """),
             groups,
         )
+
+    # Seed installations without replay pointers. Never let a mutable current
+    # row leapfrog an unconsumed snapshot after the new publisher is active.
+    if db.scalar(
+        text("""
+       SELECT EXISTS(SELECT 1 FROM gov_integration_sync_run_events e
+         JOIN gov_integration_sync_runs r ON r.id=e.run_id
+         WHERE e.message_code='ADS_DAILY_SNAPSHOT_READY' AND r.provider='lingxing'
+         AND r.source_account_ref='primary' AND e.safe_details ? 'sp_observations')
+    """)
+    ):
+        return
     # Item bids must never be promoted to a group default or copied across products.
     items = {}
     for c, g, i, sku, bid, suggestion, state, ts, blob in db.execute(
@@ -127,7 +142,7 @@ def settings(db, batch, ids):
         ad_status_raw,source_observed_at,source_blob_id FROM dwd_walmart_ad_item_config_ext
         WHERE source_account_ref='primary' AND advertiser_id=:aid
         AND lower(campaign_and_targeting_type)
-          IN ('sponsoredproducts+auto','sponsoredproducts-auto')
+           IN ('sponsoredproducts+auto','sponsoredproducts-auto')
         AND source_observed_at IS NOT NULL
     """),
         dict(aid=aid),
@@ -138,3 +153,69 @@ def settings(db, batch, ids):
             dict(bid=price(bid), suggested_bid=price(suggestion), state=state),
         )
     remember(db, "sp_auto_item", items)
+
+
+def replay_auto(service, run_id):
+    """Consume one committed snapshot, independently of the latest mutable item config."""
+    db = service.session
+    event = db.execute(
+        text("""
+      SELECT e.id,e.safe_details->'sp_observations' FROM gov_integration_sync_run_events e
+      JOIN gov_integration_sync_runs r ON r.id=e.run_id
+      WHERE r.provider='lingxing' AND r.source_account_ref='primary'
+        AND e.message_code='ADS_DAILY_SNAPSHOT_READY'
+        AND jsonb_array_length(e.safe_details->'sp_observations')>0
+        AND NOT EXISTS (
+            SELECT 1 FROM gov_integration_sync_run_events a
+            WHERE a.message_code='ADS_AUTO_OBSERVED'
+              AND a.safe_details->>'snapshot_id'=e.id::text)
+      ORDER BY e.id LIMIT 1
+    """)
+    ).one_or_none()
+    if not event:
+        return False
+    snapshot_id, refs = event
+    observed = {UUID(b): datetime.fromisoformat(ts) for b, ts in refs}
+    items = {}
+    for blob, payload in db.execute(
+        text("""
+      SELECT id,payload_json FROM ods_api_raw_blobs WHERE id=ANY(:ids)
+    """),
+        dict(ids=list(observed)),
+    ):
+        ts = observed.pop(blob)
+        data = payload["data"]
+        for row in data["list"] if isinstance(data, dict) else data:
+            if str(row.get("campaignAndTargetingType")).lower() not in (
+                "sponsoredproducts+auto",
+                "sponsoredproducts-auto",
+            ):
+                continue
+            parts = [
+                str(row.get(k) or "").strip()
+                for k in ("advertiserId", "campaignId", "adGroupId", "adItemId", "itemId")
+            ]
+            if not all(parts) or any("/" in part for part in parts):
+                raise InvalidReport("invalid auto item")
+            key = "/".join(parts)
+            values = dict(
+                bid=price(row.get("bid")),
+                suggested_bid=price(row.get("suggestedBid")),
+                state=row.get("adStatus"),
+            )
+            if key in items and items[key][2] != values:
+                raise InvalidReport("ambiguous auto item")
+            items[key] = (ts, blob, values)
+    if observed:
+        raise InvalidReport("missing auto pages")
+    service._renew_live_lease(run_id, commit=False)
+    remember(db, "sp_auto_item", items)
+    service._event(
+        run_id,
+        "running",
+        "running",
+        "ADS_AUTO_OBSERVED",
+        dict(snapshot_id=snapshot_id, items=len(items)),
+    )
+    db.commit()
+    return True

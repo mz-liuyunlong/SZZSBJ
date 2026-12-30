@@ -45,6 +45,14 @@ def row(**kw):
             keywordStatus="approved",
             matchType="exact",
             numAdsShown=0,
+            numAdsClicks=0,
+            attributedOrders=0,
+            advertisedSkuSales=0,
+            otherSkuSales=0,
+            advertisedSkuUnits=0,
+            otherSkuUnits=0,
+            attributedSales=0,
+            attributedUnits=0,
             adSpend="0.00",
         ),
         **kw,
@@ -90,6 +98,11 @@ def test_search():
         campaignId=1,
         searchedKeyword="red",
         adSpend=1,
+        numAdsShown=2,
+        numAdsClicks=1,
+        attributedOrders=1,
+        advertisedSkuUnits=1,
+        otherSkuUnits=1,
         advertisedSkuSales="2.25",
         otherSkuSales="0.30",
     )
@@ -349,3 +362,252 @@ def test_partial_retry_stays_on_original_day(db, monkeypatch):
     worker.execute(again.run_id)
     assert db.get(IntegrationSyncRun, again.run_id).status == "succeeded"
     assert [a for a, _ in calls] == [888, 999, 999] and calls[1] == calls[2]
+    assert (
+        db.scalar(
+            text("select count(*) from hist_ads_config_version where object_type='sp_keyword'")
+        )
+        == 2
+    )
+
+
+def test_bad_refresh_is_not_published(db):
+    assert publish(
+        db, KEY, batch(row(adSpend=33, numAdsShown=100, numAdsClicks=8, attributedOrders=2))
+    )
+    for changes in (
+        dict(adSpend=None),
+        dict(campaignType="video"),
+        dict(currencyCode="CAD"),
+        dict(numAdsClicks=None),
+        dict(attributedSales=None),
+        {},
+    ):
+        with pytest.raises(InvalidReport):
+            publish(db, KEY, batch(row(**changes), ts=TS + timedelta(minutes=1)))
+    assert db.execute(
+        text("""select f.impressions,f.clicks,f.spend_amount,f.attributed_orders
+       from fact_ads_delivery_daily f join gov_ads_delivery_coverage c using(run_id)
+       where f.advertiser_id='888' and c.status='published'""")
+    ).one() == (100, 8, 33, 2)
+
+
+def test_past_due_and_source_anchor(db, monkeypatch):
+    now = TS + timedelta(days=50)
+    monkeypatch.setattr(job, "utc_now", lambda: now)
+    publish(db, KEY, batch(row()))
+    db.execute(
+        text("""
+        INSERT INTO gov_walmart_ad_daily_coverage
+        (source_account_ref,business_date_la,ad_type,advertiser_id,run_id,pages,row_count,
+         ad_spend_amount,currency_code,fetched_at,published_at)
+        VALUES ('primary',:start,'sp','888',gen_random_uuid(),'[]',1,0,'USD',now(),now())
+    """),
+        dict(start=DAY - timedelta(days=1)),
+    )
+    run = SimpleNamespace(window_start=None, trigger_type="schedule", interface_key=KEY)
+    jobs = job.plan(db, SPECS[KEY], run)
+    assert ("888", DAY) in jobs
+    assert ("888", DAY - timedelta(days=1)) in jobs
+    assert len(jobs) <= 10
+
+
+def test_manifest_requires_both_kinds_and_exact_totals(tmp_path, db):
+    from app.modules.integration_sync.ad_delivery_archive import inventory
+
+    manifest = {
+        "from": str(DAY),
+        "to": str(DAY),
+        "advertisers": ["888"],
+        "keywords": 1,
+        "searchTerms": 1,
+    }
+    for kind, key in (("keywords", KEY), ("searchTerms", SEARCH)):
+        root = tmp_path / kind / str(DAY)
+        root.mkdir(parents=True)
+        spec = SPECS[key]
+        data = dict(
+            provider="lingxing",
+            api=spec.api,
+            report=kind,
+            business_date_la=str(DAY),
+            advertiser_id="888",
+            page=1,
+            total=1,
+            detail_count=1,
+            received_at=TS.isoformat(),
+            request=body_for(spec, "888", DAY, 1, 200),
+            response=page(row(searchedKeyword="abc")),
+        )
+        content = gzip.compress(json.dumps(data).encode())
+        (root / "888.jsonl.gz").write_bytes(content)
+        with pytest.raises(InvalidReport):
+            inventory(tmp_path, manifest)
+        (root / "888.done.json").write_text(
+            json.dumps(
+                dict(
+                    status="complete",
+                    kind=kind,
+                    date=str(DAY),
+                    advertiser="888",
+                    rows=1,
+                    pages=1,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                )
+            )
+        )
+        if kind == "keywords":
+            with pytest.raises(InvalidReport):
+                inventory(tmp_path, manifest)
+    with pytest.raises(InvalidReport):
+        inventory(tmp_path, dict(manifest, keywords=2))
+    assert publish(db, KEY, batch(ts=TS + timedelta(hours=1)))
+    for marker in inventory(tmp_path, manifest):
+        assert publish(db, *restore(marker), archive=True)
+        assert not publish(db, *restore(marker), archive=True)
+    assert (
+        db.scalar(
+            text("""select sum(row_count) from gov_ads_delivery_coverage
+        where status='published'""")
+        )
+        == 2
+    )
+
+
+def manual(db, monkeypatch, key):
+    from app.modules.integration_sync.repository import IntegrationSyncRepository
+    from app.modules.integration_sync.schemas import TriggerRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "false")
+    monkeypatch.setattr(job, "get_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(job, "allowed", lambda s: True)
+    monkeypatch.setattr(job, "get_shared_lingxing_token_manager", lambda s: None)
+    monkeypatch.setattr(job, "campaign_client", lambda s: nullcontext(None))
+    repo = IntegrationSyncRepository(db)
+    cfg = repo.get_config_by_scope(repo.get_interface_by_key("lingxing", key).id, "primary")
+    cfg.page_size = 1
+    db.commit()
+    return (
+        IntegrationSyncService(db)
+        .create_manual_run(
+            cfg.id,
+            TriggerRequest(reason="test"),
+            actor_ref="test",
+            request_id="turn",
+            account_refs=frozenset({"primary"}),
+        )
+        .run_id
+    )
+
+
+def test_turn_resume_and_reservation(db, monkeypatch):
+    from app.modules.integration_sync import ad_delivery_checkpoint as cp
+    from app.modules.integration_sync.execution import SyncRunExecutionService
+    from app.modules.integration_sync.models import IntegrationSyncRun, utc_now
+
+    rid = manual(db, monkeypatch, KEY)
+    service = SyncRunExecutionService(db)
+    repo = service.repository
+    calls = []
+
+    def read(client, manager, s, spec, body, attempts, heartbeat):
+        heartbeat()
+        calls.append(body["pageNum"])
+        return page(row(keywordId=calls[-1]), total=3)
+
+    monkeypatch.setattr(job, "fetch", read)
+    monkeypatch.setattr(cp, "PAGE_BUDGET", 1)
+    for n in range(1, 4):
+        assert repo._reserve_run(rid, utc_now())
+        db.commit()
+        assert repo.claim_has_reservation(rid)
+        service.execute(rid)
+        run = db.get(IntegrationSyncRun, rid)
+        assert not repo.get_lock_for_run(rid)
+        if n < 3:
+            assert run.status == "queued"
+            assert not repo.claim_has_reservation(rid)
+            assert rid in repo.dispatch_candidates(utc_now())
+            assert (
+                db.scalar(
+                    text("select count(*) from fact_ads_delivery_daily where dimension='keywords'")
+                )
+                == 0
+            )
+        else:
+            assert run.status == "succeeded" and run.records_written == 3
+    assert calls == [1, 2, 3]
+    assert (
+        db.scalar(
+            text("select count(*) from ods_api_raw_request_refs where run_id=:rid"), dict(rid=rid)
+        )
+        == 3
+    )
+
+
+def test_auto_replay_sequence(db, monkeypatch):
+    from app.modules.integration_sync.execution import SyncRunExecutionService
+    from app.modules.integration_sync.models import IntegrationSyncRun
+
+    key = "walmartGroupSpList"
+    rid = manual(db, monkeypatch, key)
+    service = SyncRunExecutionService(db)
+    for i, bid in enumerate(("0.2", "0.4", "0.2", "0.2")):
+        payload = page(
+            row(
+                adItemId=444,
+                itemId=555,
+                campaignAndTargetingType="sponsoredProducts+auto",
+                bid=bid,
+                suggestedBid="0.33",
+            )
+        )
+        blob = db.scalar(
+            text("""
+           INSERT INTO ods_api_raw_blobs(id,response_hash,payload_json,payload_bytes,
+             content_type,storage_mode,retention_policy_id,received_at,created_at)
+           SELECT gen_random_uuid(),:hash,cast(:payload as jsonb),10,'application/json',
+             'database',id,now(),now() FROM gov_raw_retention_policies
+             WHERE policy_key='lingxing-data-pages-walmart-ad-item-sp-list-v1' RETURNING id
+        """),
+            dict(hash=hashlib.sha256(str(i).encode()).hexdigest(), payload=json.dumps(payload)),
+        )
+        service._event(
+            rid,
+            "running",
+            "running",
+            "ADS_DAILY_SNAPSHOT_READY",
+            dict(sp_observations=[[str(blob), (TS + timedelta(hours=i)).isoformat()]]),
+        )
+        db.commit()
+    monkeypatch.setattr(job, "fetch", lambda *a: page(row()))
+    service.execute(rid)
+    assert db.get(IntegrationSyncRun, rid).status == "succeeded"
+    assert db.scalars(
+        text("""select snapshot->>'bid' from hist_ads_config_version
+        where object_key='888/111/222/444/555' order by version""")
+    ).all() == ["0.2", "0.4", "0.2"]
+    assert not job.replay_auto(service, rid)
+
+
+def test_rejected_metrics_keep_evidence(db, monkeypatch):
+    from app.modules.integration_sync.execution import SyncRunExecutionService
+    from app.modules.integration_sync.models import IntegrationSyncRun
+
+    rid = manual(db, monkeypatch, KEY)
+    monkeypatch.setattr(job, "fetch", lambda *a: page(row(adSpend=None)))
+    SyncRunExecutionService(db).execute(rid)
+    assert db.get(IntegrationSyncRun, rid).status == "failed"
+    assert (
+        db.scalar(
+            text("""select count(*) from gov_integration_sync_run_events e
+       join ods_api_raw_blobs b on b.id::text=e.safe_details->>'blob'
+       where e.run_id=:rid and e.message_code='ADS_DELIVERY_REJECTED'"""),
+            dict(rid=rid),
+        )
+        == 1
+    )
+    assert not db.scalar(
+        text("""select count(*) from gov_ads_delivery_coverage
+              where dimension='keywords'""")
+    )

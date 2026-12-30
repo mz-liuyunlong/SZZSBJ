@@ -53,7 +53,7 @@ def raw_pages(db, batch, job):
     return ids
 
 
-def trace(db, batch, ids, run_id, ordinal):
+def trace(db, batch, ids, run_id, ordinal, start=0):
     items = []
     refs = []
     scope = f"{batch.spec.dimension}:{batch.aid}:{batch.day}"
@@ -72,7 +72,7 @@ def trace(db, batch, ids, run_id, ordinal):
                 id=wid,
                 ordinal=ordinal + i + 1,
                 scope_key=scope,
-                offset_value=i * size,
+                offset_value=(i + start) * size,
                 length_value=size,
                 status="succeeded",
                 attempt_count=1,
@@ -125,7 +125,9 @@ def directory(db, batch):
     )
 
 
-def publish(db, key, batch, *, historical=False, archive=False, run_id=None, ordinal=0):
+def publish(
+    db, key, batch, *, historical=False, archive=False, run_id=None, ordinal=0, page_ids=None
+):
     if SPECS[key] != batch.spec or not batch.complete:
         raise InvalidReport("unfinished batch")
     kind = batch.spec.dimension
@@ -146,12 +148,41 @@ def publish(db, key, batch, *, historical=False, archive=False, run_id=None, ord
         """),
             params,
         ).one_or_none()
-        if prior and (archive or prior.observed_at >= batch.seen):
+        if archive and prior and (prior.row_count or not batch.rows):
+            return False
+        if not archive and prior and prior.observed_at >= batch.seen:
             if run_id:
                 raise InvalidReport("stale delivery")
             return False
         if prior and prior.row_count and not batch.rows:
             raise InvalidReport("unexpected empty replacement")
+        if prior and prior.row_count:
+            # A complete-looking provider placeholder must not erase a good snapshot.
+            missing = [
+                col
+                for col in (
+                    "impressions",
+                    "clicks",
+                    "spend_amount",
+                    "attributed_orders",
+                    "attributed_sales_amount",
+                    "attributed_units",
+                )
+                if not any(r[col] for _, r in batch.rows.values())
+            ]
+            if missing:
+                predicate = " OR ".join(f"{col}>0" for col in missing)
+                if db.scalar(
+                    text(f"""
+                    SELECT EXISTS(SELECT 1 FROM fact_ads_delivery_daily
+                    WHERE source_account_ref='primary' AND provider='lingxing'
+                    AND ad_type='SP' AND attribution_days=14 AND advertiser_id=:aid
+                    AND dimension=:kind AND business_date_la=:day AND run_id=:run
+                    AND ({predicate}))
+                """),
+                    dict(params, run=prior.run_id),
+                ):
+                    raise InvalidReport("unexpected metric reset")
         store = db.execute(
             text("""
           SELECT m.store_id FROM dim_walmart_advertisers a
@@ -162,8 +193,10 @@ def publish(db, key, batch, *, historical=False, archive=False, run_id=None, ord
         """),
             params,
         ).scalar_one()
-    ids = raw_pages(db, batch, key)
-    if run_id:
+    ids = raw_pages(db, batch, key) if page_ids is None else page_ids
+    if len(ids) != len(batch.pages):
+        raise InvalidReport("missing raw pages")
+    if run_id and page_ids is None:
         trace(db, batch, ids, run_id, ordinal)
     if kind == ACCOUNT:
         directory(db, batch)

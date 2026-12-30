@@ -5,7 +5,7 @@ import gzip
 import hashlib
 import json
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from app.db.session import get_session_factory
@@ -80,10 +80,53 @@ def restore(marker):
     return key, batch
 
 
+def inventory(data, manifest):
+    """Independent expected scope, never inferred from whichever files survived."""
+    start, end = (date.fromisoformat(manifest[k]) for k in ("from", "to"))
+    advertisers = [str(a) for a in manifest["advertisers"]]
+    days = (end - start).days + 1
+    if (
+        not 1 <= days <= 366
+        or not advertisers
+        or len(set(advertisers)) != len(advertisers)
+        or any(not a.isascii() or not a.isdecimal() or int(a) <= 0 for a in advertisers)
+    ):
+        raise InvalidReport("invalid expected scope")
+    kinds = ("keywords", "searchTerms")
+    expected = {
+        data / k / str(start + timedelta(days=i)) / (a + ext)
+        for k in kinds
+        for i in range(days)
+        for a in advertisers
+        for ext in (".done.json", ".jsonl.gz")
+    }
+    actual = {
+        p for k in kinds for ext in ("*.done.json", "*.jsonl.gz") for p in (data / k).rglob(ext)
+    }
+    if expected != actual:
+        for path in sorted(expected ^ actual):
+            print("MISSING" if path in expected else "EXTRA", path.relative_to(data))
+        raise InvalidReport("incomplete archive inventory")
+    totals = dict.fromkeys(kinds, 0)
+    checked = {}
+    for marker in sorted(p for p in expected if p.name.endswith(".done.json")):
+        fingerprint = hashlib.sha256(marker.read_bytes()).digest()
+        _, batch = restore(marker)
+        totals[batch.spec.dimension] += len(batch.rows)
+        checked[marker] = fingerprint
+    if any(totals[k] != manifest[k] for k in kinds):
+        raise InvalidReport("unexpected archive totals")
+    print("VALIDATED", len(checked), totals)
+    return checked
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["register", "import"])
     parser.add_argument("--data", type=Path, help="V3 data/ directory")
+    parser.add_argument(
+        "--manifest", type=Path, help="JSON: from,to,advertisers,keywords,searchTerms"
+    )
     parser.add_argument("--enable-advertisers", action="store_true")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -100,14 +143,16 @@ def main():
         return 0
     if not args.data or args.data.is_symlink():
         parser.error("provide the archive data directory")
-    markers = sorted(
-        p for k in ("keywords", "searchTerms") for p in (args.data / k).glob("*/*.done.json")
-    )
-    if not markers:
-        parser.error("no completed archives")
+    if not args.manifest:
+        parser.error("import requires an independent --manifest")
+    markers = inventory(args.data, json.loads(args.manifest.read_text()))
+    if not args.apply:
+        return 0
     failures = 0
     for marker in markers:
         try:
+            if hashlib.sha256(marker.read_bytes()).digest() != markers[marker]:
+                raise InvalidReport("manifest changed")
             key, batch = restore(marker)
             result = "VALID"
             if args.apply:

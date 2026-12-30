@@ -1112,7 +1112,18 @@ class IntegrationSyncRepository:
 
     @staticmethod
     def _reserved_since(now: datetime) -> tuple[ColumnElement[bool], ...]:
+        # A cooperative delivery yield releases only reservations preceding
+        # that transition. Leave all other interface reservations untouched.
+        released = aliased(IntegrationSyncRunEvent)
         return (
+            ~select(released.id)
+            .where(
+                released.run_id == IntegrationSyncRunEvent.run_id,
+                released.sequence_no > IntegrationSyncRunEvent.sequence_no,
+                released.message_code == "ADS_DELIVERY_YIELD",
+            )
+            .correlate(IntegrationSyncRunEvent)
+            .exists(),
             IntegrationSyncRunEvent.event_type == "dispatch_reserved",
             IntegrationSyncRunEvent.occurred_at
             > now - timedelta(seconds=DISPATCH_RESERVATION_SECONDS),

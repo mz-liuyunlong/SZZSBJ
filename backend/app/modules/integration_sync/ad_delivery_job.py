@@ -13,14 +13,16 @@ from app.integrations.lingxing.token_manager import get_shared_lingxing_token_ma
 
 from .ad_campaign_data import SOURCE, InvalidReport, transient
 from .ad_campaign_job import allowed, campaign_client
+from .ad_delivery_checkpoint import Turn, YieldTurn, frozen, release
 from .ad_delivery_contract import ACCOUNT, LA, SPECS, Batch, body_for
+from .ad_delivery_history import replay_auto
 from .ad_delivery_store import publish
 from .models import utc_now
 from .repository import IntegrationSyncRepository
 
 
-def plan(db, spec, run):
-    today = utc_now().astimezone(LA).date()
+def plan(db, spec, run, today=None):
+    today = today or utc_now().astimezone(LA).date()
     if spec.dimension == ACCOUNT:
         return [(None, today)]
     accounts = db.scalars(
@@ -54,32 +56,83 @@ def plan(db, spec, run):
         SELECT e.safe_details,e.occurred_at FROM gov_integration_sync_run_events e
         JOIN gov_integration_sync_runs r ON r.id=e.run_id
         WHERE r.provider='lingxing' AND r.source_account_ref='primary' AND r.interface_key=:key
-          AND e.message_code='ADS_DELIVERY_UNCHANGED' AND e.occurred_at>=now()-interval '35 days'
+          AND e.message_code='ADS_DELIVERY_UNCHANGED'
     """),
         dict(key=run.interface_key),
     ):
         scope = (details["advertiser_id"], date.fromisoformat(details["date"]))
         if scope in coverage:
             coverage[scope] = max(coverage[scope], ts.astimezone(LA).date())
+    # Source publication predates the first delivery slice. Remember failed plans
+    # too, even if the account was subsequently removed and re-registered.
+    anchors = dict(
+        db.execute(
+            text("""
+      SELECT advertiser_id,min(business_date_la) FROM gov_walmart_ad_daily_coverage
+      WHERE source_account_ref='primary' AND ad_type='sp' AND published_at IS NOT NULL
+      GROUP BY advertiser_id
+    """)
+        ).all()
+    )
+    for aid, first in db.execute(
+        text("""
+      SELECT pair->>0,min((pair->>1)::date) FROM gov_integration_sync_run_events e
+      JOIN gov_integration_sync_runs r ON r.id=e.run_id
+      CROSS JOIN LATERAL jsonb_array_elements(e.safe_details->'slices') pair
+      WHERE r.provider='lingxing' AND r.source_account_ref='primary' AND r.interface_key=:key
+      AND e.message_code='ADS_DELIVERY_PLAN' GROUP BY 1
+    """),
+        dict(key=run.interface_key),
+    ):
+        anchors[aid] = min(first, anchors.get(aid, first))
+    failures = {
+        (v["advertiser_id"], date.fromisoformat(v["date"])): ts
+        for v, ts in db.execute(
+            text("""
+          SELECT e.safe_details,e.occurred_at FROM gov_integration_sync_run_events e
+          JOIN gov_integration_sync_runs r ON r.id=e.run_id
+          WHERE r.provider='lingxing' AND r.source_account_ref='primary'
+            AND r.interface_key=:key AND e.message_code='ADS_DELIVERY_SLICE_FAILED'
+          ORDER BY e.occurred_at
+        """),
+            dict(key=run.interface_key),
+        )
+    }
     jobs = []
     for aid in accounts:
         recent = today - timedelta(days=2)
         jobs.append((aid, recent))
         if run.trigger_type == "manual":
             continue
-        start = min([recent - timedelta(days=19)] + [d for a, d in coverage if a == aid])
+        start = min(
+            [recent - timedelta(days=19), anchors.get(aid, recent)]
+            + [d for a, d in coverage if a == aid]
+        )
         due = []
+        late = []
         for age in range(3, (today - start).days + 1):
             d = today - timedelta(days=age)
             last = coverage.get((aid, d))
             checkpoint = max(x for x in (3, 7, 14, 16, 21) if x <= age)
-            if last is None or (age <= 21 and last < d + timedelta(days=checkpoint)):
+            if last is None:
                 due.append(d)
-        # Rotate a second slot so an unavailable date cannot block other gaps.
+            elif last < d + timedelta(days=checkpoint):
+                if age <= 21:
+                    jobs.append((aid, d))
+                else:
+                    late.append(d)
+
+        # Keep final attribution debt separate from missing days. Failed dates
+        # cannot monopolize all slots, and no overdue revision ages out.
+        def priority(d, account=aid):
+            failure = failures.get((account, d))
+            return (failure is not None, failure, d)
+
+        jobs.extend((aid, d) for d in sorted(late, key=priority)[:2])
         if due:
             jobs.append((aid, due[0]))
         if len(due) > 1:
-            jobs.append((aid, due[1 + today.toordinal() % (len(due) - 1)]))
+            jobs.append((aid, min(due[1:], key=priority)))
     return sorted(jobs, key=lambda x: x[1], reverse=True)
 
 
@@ -138,53 +191,52 @@ def execute_delivery(service, run):
         service._fail(run, "ADS_DELIVERY_DISABLED")
         return
     run_id = run.id
-    if run.retry_of_run_id:
-        # Freeze the original date/account list across midnight, partial failures
-        # and directory changes. No success can be credited to a different scope.
-        prior = db.execute(
-            text("""
-        SELECT e.message_code,e.safe_details FROM gov_integration_sync_run_events e
-        JOIN gov_integration_sync_runs r ON r.id=e.run_id
-        WHERE e.run_id=:parent AND r.source_account_ref='primary' AND r.provider='lingxing'
-        AND r.interface_key=:key AND r.config_id=:config
-        AND e.message_code IN ('ADS_DELIVERY_PLAN','ADS_DELIVERY_STORED','ADS_DELIVERY_UNCHANGED')
-        ORDER BY e.sequence_no
-        """),
-            dict(parent=run.retry_of_run_id, key=key, config=cfg.id),
-        ).all()
-        if not prior or prior[0][0] != "ADS_DELIVERY_PLAN":
-            service._fail(run, "ADS_DELIVERY_PLAN_MISSING")
-            return
-        completed = {(v["advertiser_id"], v["date"]) for _, v in prior[1:]}
-        jobs = [
-            (a, date.fromisoformat(d)) for a, d in prior[0][1]["slices"] if (a, d) not in completed
-        ]
-    else:
-        jobs = plan(db, spec, run)
-    service._renew_live_lease(run_id, commit=False)
-    service._event(
-        run_id,
-        "running",
-        "running",
-        "ADS_DELIVERY_PLAN",
-        {"slices": [[a, str(d)] for a, d in jobs]},
-    )
-    db.commit()
+    try:
+        jobs, observe, failed, written, seen = frozen(
+            service, run, spec, plan, utc_now().astimezone(LA).date()
+        )
+    except InvalidReport:
+        service._fail(run, "ADS_DELIVERY_PLAN_MISSING")
+        return
+    turn = Turn(service, run)
+    if spec.dimension == "adGroups" and not run.window_start:
+        try:
+            while replay_auto(service, run.id):
+                if time.monotonic() >= turn.deadline:
+                    release(service, run)
+                    return True
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as exc:
+            # Keep the failed receipt outstanding. A bad page must not block
+            # the independent group report or allow later bids to pass it.
+            db.rollback()
+            service._renew_live_lease(run_id, commit=False)
+            service._event(
+                run_id,
+                "running",
+                "running",
+                "ADS_AUTO_DEFERRED",
+                dict(error_type=type(exc).__name__),
+            )
+            db.commit()
+            failed += 1
     attempts = cfg.max_attempts
     manager = get_shared_lingxing_token_manager(s)
 
     def heartbeat():
+        if time.monotonic() >= turn.deadline:
+            raise YieldTurn
         service._renew_live_lease(run_id, commit=True)
 
     def read(body):
         return fetch(client, manager, s, spec, body, attempts, heartbeat)
 
-    failed = ordinal = written = seen = 0
     with campaign_client(s) as client:
         for aid, day in jobs:
             info = dict(advertiser_id=aid, date=str(day), dimension=spec.dimension)
             try:
-                batch = collect(spec, aid, day, cfg, read)
+                batch, ids = turn.collect(spec, aid, day, cfg, read)
                 seen += len(batch.rows)
                 for attempt in range(3):
                     try:
@@ -192,10 +244,9 @@ def execute_delivery(service, run):
                             db,
                             key,
                             batch,
-                            historical=bool(run.window_start)
-                            or day != utc_now().astimezone(LA).date() - timedelta(days=2),
+                            historical=str(day) != observe,
+                            page_ids=ids,
                             run_id=run_id,
-                            ordinal=ordinal,
                         )
                         service._renew_live_lease(run_id, commit=False)
                         service._event(
@@ -206,7 +257,7 @@ def execute_delivery(service, run):
                             dict(info, rows=len(batch.rows), pages=len(batch.pages)),
                         )
                         db.commit()
-                        ordinal += len(batch.pages)
+
                         if stored:
                             written += len(batch.rows)
                         break
@@ -216,6 +267,9 @@ def execute_delivery(service, run):
                             raise
                         time.sleep(2**attempt)
                         heartbeat()
+            except YieldTurn:
+                release(service, run)
+                return True
             except SoftTimeLimitExceeded:
                 raise
             except Exception as exc:
@@ -235,8 +289,8 @@ def execute_delivery(service, run):
     service._renew_live_lease(run_id, commit=False)
     run.records_seen = seen
     run.records_written = written
-    run.work_items_total = ordinal + failed
-    run.work_items_succeeded = ordinal
+    run.work_items_total = turn.ordinal + failed
+    run.work_items_succeeded = turn.ordinal
     run.work_items_failed = failed
     if failed:
         service._fail(run, "ADS_DELIVERY_SLICE_FAILED")
@@ -248,6 +302,6 @@ def execute_delivery(service, run):
         "running",
         "succeeded",
         "ADS_DELIVERY_COMPLETE",
-        dict(slices=len(jobs), rows=written),
+        dict(pages=turn.ordinal, rows=written),
     )
     db.commit()

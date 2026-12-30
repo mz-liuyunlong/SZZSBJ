@@ -136,6 +136,17 @@ def identity(row, key):
 
 
 def fact(kind, row):
+    if any(row.get(k) not in (None, "", "USD") for k in ("currency", "currencyCode")):
+        raise InvalidReport("unexpected currency")
+    if row.get("campaignType") not in (
+        None,
+        "SP",
+        "sp",
+        "sponsoredProducts",
+        "sponsoredProducts-manual",
+        "sponsoredProducts-auto",
+    ):
+        raise InvalidReport("unexpected campaign type")
     campaign = identity(row, "campaignId")
     group = identity(row, "adGroupId") if kind in {"keywords", "adGroups"} else None
     target = identity(row, "keywordId") if kind == "keywords" else None
@@ -173,6 +184,11 @@ def fact(kind, row):
             if metrics["attributed_" + suffix] is None and a is not None and b is not None:
                 metrics["attributed_" + suffix] = a + b
                 attrs["derived_" + suffix] = True
+    required = set(FIELDS)
+    if kind in {"platforms", "adGroups"}:
+        required = {k for k in required if not k.startswith(("direct_", "other_"))}
+    if any(metrics[k] is None for k in required):
+        raise InvalidReport("incomplete metrics")
     return dict(
         campaign_id=campaign,
         ad_group_id=group,
