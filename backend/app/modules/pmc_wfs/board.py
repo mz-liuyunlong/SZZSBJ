@@ -70,6 +70,7 @@ class TicketRow(Strict):
     polls: int | None = None
     max_polls: int | None = None
     next_poll_at: datetime | None = None
+    cancellation: str | None = None
     shipments: list[ShipmentRead] = Field(default_factory=list)
     expected_delivery_at: str | None = None
     created_at: datetime
@@ -247,13 +248,18 @@ def ticket_row(op, ticket, names: dict[str, str] | None = None) -> TicketRow:
         polls=polling.get("count") if polling else None,
         max_polls=polling.get("max", POLL_MAX_ATTEMPTS) if polling else None,
         next_poll_at=polling.get("next_at") if polling else None,
+        cancellation="cancelled"
+        if ticket.result.get("cancelled_at")
+        else ticket.result.get("cancel_pending")
+        or ("blocked" if ticket.result.get("cancel_blocked") else None),
         shipments=[
             ShipmentRead(
                 shipment_id=sid,
                 label_state=value.get("state", "PENDING"),
                 fc=(shipments.get(sid) or {}).get("fc"),
             )
-            for sid, value in ticket.result.get("labels", {}).items()
+            for sid in dict.fromkeys([*shipments, *ticket.result.get("labels", {})])
+            for value in [ticket.result.get("labels", {}).get(sid, {})]
         ],
         expected_delivery_at=op.snapshot.get("expected_delivery_at"),
         created_at=op.created_at,

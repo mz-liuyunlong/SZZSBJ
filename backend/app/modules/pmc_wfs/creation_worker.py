@@ -586,6 +586,7 @@ def _labels(factory, gateway, ident, ticket_id, snapshot, *, lease=None):
         op = session.get(WfsCreation, ident)
         if (
             ticket.error_code == "WFS_REVIEW_REQUIRED"
+            or ticket.result.get("cancel_pending")
             or delivery_state(ticket) != "ACCEPTED"
             or ticket.result.get("delivery_state") != "ACCEPTED"
             or not bound(op, ticket)

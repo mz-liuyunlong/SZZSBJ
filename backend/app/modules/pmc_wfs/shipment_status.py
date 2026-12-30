@@ -84,6 +84,7 @@ def refresh_ticket(session, gateway, op, ticket_id, actor):
     result = {
         **t.result,
         "platform_checked_at": stamp,
+        "status_attempted_at": stamp,
         "shipments": {k: {**r, "status": statuses[k]} for k, r in records.items()},
     }
     complete = all(cancelled(v) for v in statuses.values())
@@ -143,7 +144,12 @@ def refresh_due(factory, gateway, account, lease):
                 or_(WfsCreationTicket.result["cancel_pending"].as_string().is_not(None), hint),
             )
             .order_by(
-                WfsCreationTicket.result["platform_checked_at"].as_string().asc().nulls_first(),
+                func.coalesce(
+                    WfsCreationTicket.result["status_attempted_at"].as_string(),
+                    WfsCreationTicket.result["platform_checked_at"].as_string(),
+                )
+                .asc()
+                .nulls_first(),
                 WfsCreationTicket.id,
             )
             .limit(10)
@@ -153,6 +159,9 @@ def refresh_due(factory, gateway, account, lease):
         with factory() as session:
             try:
                 op = session.get(WfsCreation, ident)
+                from app.modules.pmc_wfs.shipment_cancel import dispatch_once
+
+                dispatch_once(session, gateway, op, ticket_id, lease)
                 refresh_ticket(session, gateway, op, ticket_id, "wfs-worker")
                 lease.guard(session)
                 session.commit()
@@ -160,6 +169,16 @@ def refresh_due(factory, gateway, account, lease):
                 raise
             except ApiError as exc:
                 session.rollback()
+                # Unavailable stores must not occupy every slot on the next cycle.
+                failed = session.get(WfsCreationTicket, ticket_id, with_for_update=True)
+                if failed is not None:
+                    require_writable_database(session)
+                    failed.result = {
+                        **failed.result,
+                        "status_attempted_at": datetime.now(UTC).isoformat(),
+                    }
+                    lease.guard(session)
+                    session.commit()
                 logging.getLogger(__name__).warning(
                     "wfs_status_pending ticket=%s code=%s", ticket_id, exc.code
                 )

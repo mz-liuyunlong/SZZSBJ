@@ -37,8 +37,8 @@ export const time = (v?: string | null) => v ? new Intl.DateTimeFormat("zh-CN", 
 
 export const dispatchName = { unlinked: "待关联发货单", linked: "已关联待发货", shipped: "已发货" };
 export const cancelled = (r: BoardRow) => ["CANCELLED", "CANCELED", "已取消"].includes(r.platform_status?.trim().toUpperCase() ?? "");
-export const ready = (r: BoardRow) => !cancelled(r) && r.source !== "lingxing" && !!r.ticket?.operation_id && !!r.shipment_id && r.label_state === "READY";
-export const labelName = (r: BoardRow) => r.source === "lingxing" ? "不适用" : cancelled(r) ? "已失效" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
+export const ready = (r: BoardRow) => !cancelled(r) && !cancelling(r) && r.source !== "lingxing" && !!r.ticket?.operation_id && !!r.shipment_id && r.label_state === "READY";
+export const labelName = (r: BoardRow) => cancelling(r) ? "暂停使用" : r.source === "lingxing" ? "不适用" : cancelled(r) ? "已失效" : r.label_state === "READY" ? (r.print_count ? "已打印" : "待打印")
   : r.label_state === "FAILED" ? "待补取" : "获取中";
 export const dispatchGroup = (r: BoardRow): Dispatch => r.status === "shipped" ? "shipped"
   : r.shipping?.dispatches.length ? "linked" : "unlinked";
@@ -70,4 +70,16 @@ export function refreshShipment(row: BoardRow) {
   if (!row.ticket || row.source === "lingxing") throw new Error("无本地创建记录");
   return backendRequest<{ cancelled: boolean; released_boxes: number }>(
     pendingPrefix + "/creation-operations/" + encodeURIComponent(row.ticket.operation_id) + "/tickets/" + encodeURIComponent(row.ticket.ticket_id) + "/refresh", { method: "POST" });
+}
+
+export const cancelling = (row: BoardRow) => ["requested", "verifying"].includes(row.ticket?.cancellation ?? "");
+
+export function cancelShipment(row: BoardRow, reason: string) {
+  const t = row.ticket;
+  if (!t || !t.shipments?.length || row.source === "lingxing") throw new Error("无本地创建记录");
+  return backendRequest<{ state: string }>(
+    pendingPrefix + "/creation-operations/" + encodeURIComponent(t.operation_id) + "/tickets/" + encodeURIComponent(t.ticket_id) + "/cancel", {
+      method: "POST",
+      body: JSON.stringify({ inbound_order_id: t.inbound_order_id, shipment_ids: t.shipments.map(s => s.shipment_id), reason: reason.trim(), confirmed: true }),
+    });
 }

@@ -431,3 +431,13 @@ def test_create_without_order_echo_requires_exact_read_back(read_id):
             gateway.create(TICKET, snapshot(), ALLOCATION)
     assert [entry.request.method for entry in transport.requests] == ["POST", "GET"]
     assert transport.requests[1].request.query["inboundOrderId"] == TICKET
+
+
+def test_cancel_order_uses_approved_delete_contract():
+    transport = ScriptedTransport(WalmartResult(200, {"status": "OK"}))
+    gateway, _, _ = adapter(transport)
+    approval = "cancel:00000000-0000-4000-8000-000000000001"
+    gateway.cancel_order(TICKET, snapshot(approval_ref=approval))
+    (sent,) = transport.requests
+    assert sent.request.path == "/v3/fulfillment/inbound-shipments/" + TICKET
+    assert sent.request.method == "DELETE" and sent.ref == approval and sent.store == STORE
