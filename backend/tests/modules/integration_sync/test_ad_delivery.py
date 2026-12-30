@@ -611,3 +611,9 @@ def test_rejected_metrics_keep_evidence(db, monkeypatch):
         text("""select count(*) from gov_ads_delivery_coverage
               where dimension='keywords'""")
     )
+    # A terminal run failure has no slice metadata. The next schedule must
+    # still see the dated failure and plan compensation.
+    run = SimpleNamespace(window_start=None, trigger_type="schedule", interface_key=KEY)
+    SyncRunExecutionService(db)._event(rid, "running", "failed", "ADS_DELIVERY_SLICE_FAILED")
+    db.commit()
+    assert job.plan(db, SPECS[KEY], run)

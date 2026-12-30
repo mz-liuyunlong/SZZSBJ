@@ -38,7 +38,8 @@ def frozen(service, run, spec, planner, today):
           SELECT e.message_code,e.safe_details FROM gov_integration_sync_run_events e
           JOIN gov_integration_sync_runs r ON r.id=e.run_id
           WHERE e.run_id=:rid AND r.source_account_ref='primary' AND r.provider='lingxing'
-          AND r.interface_key=:key AND r.config_id=:config AND e.message_code IN
+          AND r.interface_key=:key AND r.config_id=:config AND e.to_status='running'
+          AND e.message_code IN
           ('ADS_DELIVERY_PLAN','ADS_DELIVERY_STORED','ADS_DELIVERY_UNCHANGED',
            'ADS_DELIVERY_SLICE_FAILED') ORDER BY e.sequence_no
         """),

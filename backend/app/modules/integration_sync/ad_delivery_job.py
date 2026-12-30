@@ -93,6 +93,8 @@ def plan(db, spec, run, today=None):
           JOIN gov_integration_sync_runs r ON r.id=e.run_id
           WHERE r.provider='lingxing' AND r.source_account_ref='primary'
             AND r.interface_key=:key AND e.message_code='ADS_DELIVERY_SLICE_FAILED'
+            AND e.to_status='running' AND e.safe_details ? 'advertiser_id'
+            AND e.safe_details ? 'date'
           ORDER BY e.occurred_at
         """),
             dict(key=run.interface_key),
@@ -293,7 +295,7 @@ def execute_delivery(service, run):
     run.work_items_succeeded = turn.ordinal
     run.work_items_failed = failed
     if failed:
-        service._fail(run, "ADS_DELIVERY_SLICE_FAILED")
+        service._fail(run, "ADS_DELIVERY_INCOMPLETE")
         return
     run.status = "succeeded"
     run.finished_at = utc_now()
