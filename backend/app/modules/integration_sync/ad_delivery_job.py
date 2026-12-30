@@ -138,24 +138,38 @@ def execute_delivery(service, run):
         service._fail(run, "ADS_DELIVERY_DISABLED")
         return
     run_id = run.id
-    jobs = plan(db, spec, run)
     if run.retry_of_run_id:
-        # A retry carries the parent scope. Skip every successful ancestor slice.
-        prior = db.scalars(
+        # Freeze the original date/account list across midnight, partial failures
+        # and directory changes. No success can be credited to a different scope.
+        prior = db.execute(
             text("""
-        WITH RECURSIVE attempts AS (
-          SELECT id,retry_of_run_id FROM gov_integration_sync_runs WHERE id=:parent
-          UNION SELECT r.id,r.retry_of_run_id FROM gov_integration_sync_runs r
-          JOIN attempts a ON a.retry_of_run_id=r.id
-        )
-        SELECT e.safe_details FROM gov_integration_sync_run_events e
-        JOIN attempts a ON a.id=e.run_id
-        WHERE e.message_code IN ('ADS_DELIVERY_STORED','ADS_DELIVERY_UNCHANGED')
+        SELECT e.message_code,e.safe_details FROM gov_integration_sync_run_events e
+        JOIN gov_integration_sync_runs r ON r.id=e.run_id
+        WHERE e.run_id=:parent AND r.source_account_ref='primary' AND r.provider='lingxing'
+        AND r.interface_key=:key AND r.config_id=:config
+        AND e.message_code IN ('ADS_DELIVERY_PLAN','ADS_DELIVERY_STORED','ADS_DELIVERY_UNCHANGED')
+        ORDER BY e.sequence_no
         """),
-            dict(parent=run.retry_of_run_id),
-        )
-        completed = {(v["advertiser_id"], v["date"]) for v in prior}
-        jobs = [(a, d) for a, d in jobs if (a, str(d)) not in completed]
+            dict(parent=run.retry_of_run_id, key=key, config=cfg.id),
+        ).all()
+        if not prior or prior[0][0] != "ADS_DELIVERY_PLAN":
+            service._fail(run, "ADS_DELIVERY_PLAN_MISSING")
+            return
+        completed = {(v["advertiser_id"], v["date"]) for _, v in prior[1:]}
+        jobs = [
+            (a, date.fromisoformat(d)) for a, d in prior[0][1]["slices"] if (a, d) not in completed
+        ]
+    else:
+        jobs = plan(db, spec, run)
+    service._renew_live_lease(run_id, commit=False)
+    service._event(
+        run_id,
+        "running",
+        "running",
+        "ADS_DELIVERY_PLAN",
+        {"slices": [[a, str(d)] for a, d in jobs]},
+    )
+    db.commit()
     attempts = cfg.max_attempts
     manager = get_shared_lingxing_token_manager(s)
 

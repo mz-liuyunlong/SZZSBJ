@@ -275,3 +275,77 @@ def test_auto_product_grain(db):
         )
         == "0.35"
     )
+
+
+def test_bootstrap_keeps_directory_and_upstream(db_factory):  # noqa: F811
+    from app.modules.integration_sync.catalog import IntegrationCatalogService
+    from app.modules.integration_sync.repository import IntegrationSyncRepository
+
+    with db_factory() as session:
+        svc = IntegrationCatalogService(session)
+        svc.bootstrap_data_pages_governance("primary", ads_only=True)
+        repo = IntegrationSyncRepository(session)
+        directory = repo.get_interface_by_key("lingxing", "walmartAdvertiserList")
+        item = repo.get_interface_by_key("lingxing", "walmartAdItemSpList")
+        old = repo.get_config_by_scope(item.id, "primary")
+        assert not directory.outbound_enabled
+        register(session, enable_directory=True)
+        svc.bootstrap_data_pages_governance("primary")
+        session.expire_all()
+        cfg = repo.get_config_by_scope(directory.id, "primary")
+        assert directory.outbound_enabled and cfg.schedule_enabled and cfg.is_enabled
+        assert not old.is_enabled and not old.schedule_enabled
+        cfg.is_enabled = False
+        session.flush()
+        register(session)
+        assert not cfg.is_enabled
+
+
+def test_partial_retry_stays_on_original_day(db, monkeypatch):
+    from app.modules.integration_sync.execution import SyncRunExecutionService
+    from app.modules.integration_sync.models import IntegrationSyncRun
+    from app.modules.integration_sync.repository import IntegrationSyncRepository
+    from app.modules.integration_sync.schemas import TriggerRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+
+    monkeypatch.setenv("INTEGRATION_SYNC_EXECUTION_QUEUE_ENABLED", "false")
+    monkeypatch.setattr(job, "get_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(job, "allowed", lambda s: True)
+    monkeypatch.setattr(job, "get_shared_lingxing_token_manager", lambda s: None)
+    monkeypatch.setattr(job, "campaign_client", lambda s: nullcontext(None))
+    db.execute(
+        text("""
+       INSERT INTO dim_walmart_advertisers
+       (source_account_ref,id,advertiser_id,synced_at,created_at,updated_at)
+       VALUES ('primary',gen_random_uuid(),'999',now(),now(),now())
+    """)
+    )
+    calls = []
+
+    def read(client, manager, s, spec, body, attempts, heartbeat):
+        heartbeat()
+        aid = body["advertiserIds"][0]
+        calls.append((aid, body["startDate"]))
+        if len(calls) == 2:
+            return {"code": 400}
+        return page(row(advertiserId=aid))
+
+    monkeypatch.setattr(job, "fetch", read)
+    repo = IntegrationSyncRepository(db)
+    cfg = repo.get_config_by_scope(repo.get_interface_by_key("lingxing", KEY).id, "primary")
+    svc = IntegrationSyncService(db)
+    actor = dict(actor_ref="test", account_refs=frozenset({"primary"}))
+    first = svc.create_manual_run(
+        cfg.id, TriggerRequest(reason="two accounts"), request_id="one", **actor
+    )
+    worker = SyncRunExecutionService(db)
+    worker.execute(first.run_id)
+    assert db.get(IntegrationSyncRun, first.run_id).status == "failed"
+    stamp = job.utc_now() + timedelta(days=1)
+    monkeypatch.setattr(job, "utc_now", lambda: stamp)
+    again = svc.create_retry_run(
+        first.run_id, TriggerRequest(reason="retry"), request_id="two", **actor
+    )
+    worker.execute(again.run_id)
+    assert db.get(IntegrationSyncRun, again.run_id).status == "succeeded"
+    assert [a for a, _ in calls] == [888, 999, 999] and calls[1] == calls[2]

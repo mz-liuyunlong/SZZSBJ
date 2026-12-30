@@ -394,7 +394,9 @@ class IntegrationCatalogService:
                     continue
                 interface, interface_status = self._bootstrap_data_pages_interface(
                     spec,
-                    preserve_outbound=ads_only or spec.interface_key.startswith("walmartAdItem"),
+                    preserve_outbound=ads_only
+                    or spec.interface_key == "walmartAdvertiserList"
+                    or spec.interface_key.startswith("walmartAdItem"),
                 )
                 policy, retention_policy_status = self._bootstrap_data_pages_retention_policy(spec)
                 sync_config_status = self._bootstrap_data_pages_sync_config(
