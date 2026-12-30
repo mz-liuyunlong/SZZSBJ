@@ -136,3 +136,23 @@ def test_other_fee_cannot_overwrite_legacy_refund(service, session):  # noqa: F8
         _upload(service, S.settlement([other]), store_id=S.STORE_A)
     assert caught.value.code == "WFS_AMBIGUOUS_REFERENCE"
     assert old.fee_type == "Refund" and old.amount_usd == 4
+
+
+def test_sync_refund_replay_keeps_shipment_from_richer_report(service, session):  # noqa: F811
+    from app.modules.wfs_fees.service import WfsFeeError
+
+    blank = S.fee("Refund", "2026-10-07", "-4", ref="refund-week")
+    full = {**blank, "PO Number": S.CARGO}
+
+    def sync(row):
+        return _upload(service, S.settlement([row]), store_id=S.STORE_A, origin="sync")
+
+    assert sync(blank).rows_new == 1
+    assert sync(full).rows_new == 0
+    assert sync(blank).rows_new == 0
+    (saved,) = _lines(session)
+    assert saved.po_number == S.CARGO
+    with pytest.raises(WfsFeeError) as caught:
+        sync({**full, "PO Number": "9900002WFA"})
+    assert caught.value.code == "WFS_AMBIGUOUS_REFERENCE"
+    assert saved.po_number == S.CARGO and saved.amount_usd == 4

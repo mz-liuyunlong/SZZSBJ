@@ -624,6 +624,18 @@ class WfsFeeService:
                 raise WfsFeeError(
                     "WFS_AMBIGUOUS_REFERENCE", "该引用号已用于其他类型的运输扣费或退款，请复核", 409
                 )
+            # Some settlement exports omit the shipment on an otherwise identical refund.
+            if (
+                previous is not None
+                and line.fee_type == "Refund"
+                and line.source_ref
+                and previous.po_number
+            ):
+                if line.po_number and line.po_number != previous.po_number:
+                    raise WfsFeeError(
+                        "WFS_AMBIGUOUS_REFERENCE", "同日同引用号的退款货件号冲突，请复核", 409
+                    )
+                line.po_number = previous.po_number
         bills = _BillIndex(self.session, store_id)
         shipments = {
             r.po_number.strip().upper() for r in existing.values() if r.fee_type == INBOUND_FEE
