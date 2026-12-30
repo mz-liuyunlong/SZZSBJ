@@ -26,7 +26,7 @@ DAY_FILTER = """
                  AND (k.missing_cost_codes_json ? 'wfs_order_price_pending'
                      OR k.calculation_warnings_json ? 'wfs_order_price_pending'
                      OR coalesce(k.source_lineage_json->'wfs_order_surcharge_v1'->>'state','')
-                     IN ('','retained','partial')))
+                     IN ('','retained','partial','complete')))
       FROM ops_wfs_operating_rates r
       WHERE r.source_account_ref=k.source_account_ref
         AND r.store_id=k.store_id AND r.item_id=k.item_id
@@ -138,13 +138,12 @@ def adjust(row, rates, evidence):
     ):
         raise ValueError("WFS_BOOK_REQUIRES_REVIEW")
     eligible = rates.eligibility[k]
-    old_extra = row["wfs_low_price_surcharge_amount"]
     disputed = lp.disputed_sale(row)
-    extra, proof = lp.decide(row, evidence, eligible, row, disputed)
+    extra, proof = lp.operating(row, eligible, row, evidence=evidence)
     if proof["state"] in ("partial", "retained"):
         # Reject corrupt books, but never override a newly verified partial amount.
         lp.booked_extra(row, row)
-    rate = refine_row(rates, row, extra, disputed)
+    rate = refine_row(rates, row, lp.audit_extra(proof, extra), disputed)
     basis = (
         getattr(rates, "normal_today", {}).get(k, row["basis"]) if normal and was else row["basis"]
     )
@@ -159,6 +158,12 @@ def adjust(row, rates, evidence):
     lineage["wfs_cost_basis"] = source
     if not normal:
         lineage.update(wfs_protected_base_usd=str(rate), wfs_period_nonstandard=eligible is False)
+    return projection(row, proof, lineage, total, unit, extra, source, basis, basis * qty)
+
+
+def projection(row, proof, lineage, total, unit, extra, source, basis, expected):
+    old = row["wfs_fee_total_amount"]
+    old_extra = row["wfs_low_price_surcharge_amount"]
     status, codes, warnings = _cost_state(row, proof)
     if (total, unit, extra, source, lineage, status, codes, warnings) == (
         old,
@@ -181,7 +186,7 @@ def adjust(row, rates, evidence):
     )
     return dict(
         basis=basis,
-        expected=basis * qty,
+        expected=expected,
         total=total,
         unit=unit,
         extra=extra,
@@ -236,10 +241,15 @@ def replay_wfs(db, account, day, where, args, rates):
     if not rows:
         return
     evidence = lp.load_day(db, account, day, rows)
+    updates = {r["id"]: adjust(r, rates, evidence.get(lp.key(r))) for r in rows}
+    publish(db, account, day, rows, rates, updates)
+
+
+def publish(db, account, day, rows, rates, changes, *, refresh_ratios=False):
     updates, changed = [], []
     deltas = defaultdict(lambda: [D(0), D(0)])
     for r in rows:
-        v = adjust(r, rates, evidence.get(lp.key(r)))
+        v = changes[r["id"]]
         if not v:
             # Reconcile stale SKU state even when the daily row was already repaired.
             if lp.key(r) in rates and r["wfs_fee_source"] in (
@@ -294,7 +304,7 @@ def replay_wfs(db, account, day, where, args, rates):
             if db.execute(text(_SUMMARY), args_status).rowcount != 1:
                 raise ValueError("WFS_PROFIT_COUNT")
         delta, addon = deltas[r["local_sku"]]
-        if not delta and not addon:
+        if not delta and not addon and not refresh_ratios:
             continue
         value = r["wfs_fee_total_amount"] + delta
         gp, margin, roi = amounts(
