@@ -175,3 +175,14 @@
     flex-wrap: wrap;
   }
 }
+
+.shipment-management-workspace {
+  height: 100%;
+  min-height: 0;
+}
+.shipment-management-workspace .wfs-create__page-card > .ant-card-body {
+  overflow-y: auto;
+}
+.shipment-management-workspace .wfs-create__table-wrap {
+  min-height: 260px;
+}

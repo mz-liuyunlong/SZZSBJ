@@ -917,6 +917,10 @@ POST /api/finance/wfs-fees/periods/review，GET /api/finance/wfs-fees/periods/hi
 
 [接口与验收说明](../delivery/permissions-only/business-super-admin.md)覆盖 ADS、采集历史、结算审核、审批补充和清货撤销。沿用会话、权限、范围及原业务事实表，接口字段、来源、粒度和同步条件不变。
 
+### 日记账更正手工流水账户及币种（codex/journal-edit-account-currency）
+
+沿用 PATCH /api/finance/cashflow/manual-lines/{line_uid}，更换账户时提交目标账户及 currency_code。校验双账户权限与月锁，审计变更。见 [数据源决策](../data-sources/decisions/journal-edit-account.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无迁移。
+
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
@@ -954,3 +958,5 @@ GET /api/sales/performance-report 从 mart_daily_sales_item_day 读取 LA 两期
 - 2026-12-28 财务官方历史归档复用 availableReconFiles / reconFileJson，仅写 raw_walmart_recon_report_pages，见 [操作手册](../delivery/walmart-recon-history-1228.md)。
 
 PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_domestic_packing_orders、分配、事件及同账号 Listing | 见 pmc-domestic-packing-approval-api.md。
+
+- [PMC 货件管理](../api/pmc-wfs-pending-creation-api.md#货件管理) 扩展已创建列表，复用当前发布的入仓进度及原店铺范围，见[数据源决策](../data-sources/decisions/pmc-shipment-management.md)。

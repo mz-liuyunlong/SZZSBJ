@@ -176,7 +176,7 @@ def staged(*, role, bound_store):
     yield file_stage.RedisFileStage(SmokeStage(), role=role, bound_store=bound_store)
 with patch.object(file_stage, "required_stage", staged):
     signed = event_for("wfs_inventory", samples["wfs_inventory"], uid="enrollment",
-                       approval_ref="enrollment:"+"a"*32)
+                       approval_ref="enrollment:files:"+"a"*32)
     rid = signed["auth"]["request_id"]
     file_stage.probe_upload(STORE, rid, executor=False)
     with patch.dict(os.environ, {

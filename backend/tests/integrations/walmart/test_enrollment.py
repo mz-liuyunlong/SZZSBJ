@@ -117,7 +117,9 @@ def test_real_store_activation(monkeypatch, tmp_path, request):
         pytest.raises(redis.exceptions.NoPermissionError),
     ):
         gate.hset(_RATE_PREFIX + "CN2501", "a", "b")
-    staged = e.prepare(db, state, reg, release, code, encoded, g["seller_client_sha256"], kid)
+    staged = e.prepare(
+        db, state, reg, release, code, encoded, g["seller_client_sha256"], kid, "owner"
+    )
     assert len(json.loads(staged)["scopes"]) == 1
     assert len(deployed_rules(db, reg, e.rules_for(state))) == 8
     db.hset(_KEYS[0], "seller-client:" + code, "c" * 64)
@@ -299,7 +301,6 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
     monkeypatch.setenv("SZZSBJ_WALMART_PROBE_VERSION", "12")
     from app.integrations.walmart import file_stage
 
-    monkeypatch.setattr(file_stage, "probe_upload", Mock())
     monkeypatch.setattr(file_stage, "read_response", lambda store, rid, data: data)
     event = {
         "store_code": "CN2502",
@@ -416,7 +417,7 @@ def exercise_probe(
         lambda self: TemporaryTencentIdentity("test-id", "test-key", "test-session"),
     )
     monkeypatch.setattr(runtime, "_REPLAY_CACHE", {})
-    seller = "direct-CN2601"
+    seller = "direct-" + code
     calls = []
     replies = []
     events = []
@@ -517,36 +518,93 @@ def exercise_probe(
     rule_path.write_text(json.dumps(state["rules"]))
     rule_path.chmod(0o600)
     # Test uid owns the snapshot. Worker receives no signing key or admin credentials.
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-B",
-            "-u",
-            "-c",
-            "import os;from app.integrations.walmart import cohort;"
-            "cohort.read_snapshot=lambda p:cohort._read_owned_snapshot(p,os.geteuid());"
-            "from scripts.run_walmart_auto_approval import main;raise SystemExit(main())",
-            "--rules",
-            str(rule_path),
-            "--reviewed-digest",
-            sha256_hex(state["rules"]),
-            "--follow-deployment",
-        ],
-        env={
-            "SZZSBJ_WALMART_AUTO_OWNER_REDIS_URL": account("owner", "ownersecret"),
-            "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS": cloud["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"],
-            "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
-            "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://owner:fixtureowner@127.0.0.1:16484/0",
-            "SZZSBJ_WALMART_ACTIVE_SNAPSHOT": str(path),
-            "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"],
-        },
-    )
+    from app.integrations.walmart import file_stage
+    from app.integrations.walmart.auto_approval import PREFIX
 
-    def stop():
-        proc.terminate()
-        proc.wait(timeout=10)
+    owner_url = "rediss://owner:fixtureowner@127.0.0.1:16484/0"
 
-    request.addfinalizer(stop)
+    def launch_owner(url):
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-u",
+                "-c",
+                "import os;from app.integrations.walmart import cohort;"
+                "cohort.read_snapshot=lambda p:cohort._read_owned_snapshot(p,os.geteuid());"
+                "from scripts.run_walmart_auto_approval import main;raise SystemExit(main())",
+                "--rules",
+                str(rule_path),
+                "--reviewed-digest",
+                sha256_hex(state["rules"]),
+                "--follow-deployment",
+            ],
+            env={
+                "SZZSBJ_WALMART_AUTO_OWNER_REDIS_URL": account("owner", "ownersecret"),
+                "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS": cloud["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"],
+                "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
+                **({file_stage.REDIS_ENV: url} if url else {}),
+                "SZZSBJ_WALMART_ACTIVE_SNAPSHOT": str(path),
+                "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"],
+            },
+        )
+
+    def stop(worker):
+        worker.terminate()
+        worker.wait(timeout=10)
+
+    def denied_before_dispatch(worker):
+        before = set(db.keys(PREFIX + "reply:*"))
+        with pytest.raises(GatewayError):
+            enroll()
+        assert worker.poll() is None and not calls and not replies
+        (reply_key,) = set(db.keys(PREFIX + "reply:*")) - before
+        assert db.get(reply_key) == b"denied"
+        digest = reply_key.split(b":")[-1]
+        assert not db.hexists(_KEYS[0], b"approval:" + digest)
+        assert not db.hexists(_CONSUMED, digest)
+        assert not db.hexists(_KEYS[0], "policy:" + code)
+        assert not path.with_suffix(".pending").exists() and json.loads(path.read_text()) == state
+
+    for invalid in (
+        None,
+        owner_url.replace("fixtureowner", "wrong"),
+        owner_url.replace("rediss:", "redis:"),
+        account("owner", "ownersecret"),  # control Redis cannot serve files
+        cloud[file_stage.REDIS_ENV],  # executor can read this upload but is not the owner
+    ):
+        worker = launch_owner(invalid)
+        try:
+            denied_before_dispatch(worker)
+        finally:
+            stop(worker)
+
+    proc = launch_owner(owner_url)
+    request.addfinalizer(lambda: stop(proc))
+    upload = file_stage.probe_upload
+
+    def damage(store, rid, *, executor):
+        assert not executor
+        upload(store, rid, executor=False)
+        key = f"{scope}upload:{rid}:0"
+        assert files.exists(key)
+        if fault == "permissions":
+            files.execute_command("ACL", "SETUSER", "owner", "clearselectors")
+        elif fault == "missing":
+            files.delete(key)
+        else:
+            bad_store = "CN2601" if fault == "store" else store
+            bad_id = "0" * 32 if fault == "request" else rid
+            files.set(key, f"v3-stage-check:{bad_store}:{bad_id}", xx=True, keepttl=True)
+
+    for problem in ("permissions", "missing", "store", "request"):
+        fault = problem
+        with patch.object(file_stage, "probe_upload", damage):
+            try:
+                denied_before_dispatch(proc)
+            finally:
+                files.acl_load()
+    seller = "direct-CN2601"
     with pytest.raises(GatewayError):
         enroll()
     assert proc.poll() is None
@@ -640,7 +698,7 @@ def exercise_probe(
     updated = _read_owned_snapshot(path, os.geteuid())
     assert all(files.acl_getuser(user) == value for user, value in original_roles.items())
     assert all(files.acl_getuser(user)["selectors"] == value for user, value in selectors.items())
-    assert events[-1]["approval_ref"].startswith("enrollment:")
+    assert events[-1]["approval_ref"].startswith("enrollment:files:")
     assert db.hexists(_CONSUMED, sha256_hex(events[-1]))
     with patch.dict(os.environ, cloud, clear=True):
         runtime._REPLAY_CACHE.clear()

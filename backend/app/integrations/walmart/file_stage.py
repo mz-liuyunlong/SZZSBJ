@@ -303,10 +303,22 @@ def read_response(store: str, request_id: str, data: Any) -> Any:
 
 
 def probe_upload(store: str, request_id: str, *, executor: bool) -> None:
-    """Exercise both roles on the upload path without changing the signed GET body."""
+    """Write once before approval. The executor independently rechecks the same marker."""
+    _probe_upload(store, request_id, "executor" if executor else "main")
+
+
+def verify_owner_upload(store: str, request_id: str, expected_user: str | None) -> None:
+    """Only the owner identity pinned by the independent enrollment supervisor may attest."""
+    actual = urlsplit(os.environ.get(REDIS_ENV, "")).username
+    if not expected_user or actual != expected_user:
+        raise StageRejected("WALMART_FILE_STAGE_CONFIG_INVALID")
+    _probe_upload(store, request_id, "owner")
+
+
+def _probe_upload(store: str, request_id: str, role: str) -> None:
     marker = f"v3-stage-check:{store}:{request_id}".encode("ascii")
-    with required_stage(role="executor" if executor else "main", bound_store=store) as stage:
-        if not executor:
+    with required_stage(role=role, bound_store=store) as stage:
+        if role == "main":
             stage.put(store, "upload", request_id, marker)
             return
         reference = dict(

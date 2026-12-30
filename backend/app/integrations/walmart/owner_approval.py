@@ -294,6 +294,7 @@ def _grant_exact_event(
     automatic_manifest: str | None,
     delegated: bool = False,
     inventory_probe: bool = False,
+    probe_files_owner: str | None = None,
     shared_policy: bool,
     trusted_registry: ContractRegistry | None = None,
 ) -> dict[str, Any]:
@@ -308,7 +309,7 @@ def _grant_exact_event(
         and event.get("params") == {"limit": 1}
         and type(event["params"]["limit"]) is int
         and event.get("risk") == "read"
-        and re.fullmatch(r"enrollment:[0-9a-f]{32}", event.get("approval_ref") or "")
+        and re.fullmatch(r"enrollment:files:[0-9a-f]{32}", event.get("approval_ref") or "")
     ):
         raise OwnerApprovalError("WALMART_CLOUD_APPROVAL_DENIED")
     try:
@@ -350,6 +351,8 @@ def _grant_exact_event(
                 raise ValueError
         if operation.key != operation_key or operation.key != verified.operation.key:
             raise ValueError
+        if inventory_probe:
+            file_stage.verify_owner_upload(store, event["auth"]["request_id"], probe_files_owner)
         body = file_stage.read_event_body(event, operation.wire, role="owner")
         prepared = ContractRegistry((operation,)).prepare(
             operation.key,

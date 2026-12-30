@@ -145,6 +145,7 @@ export interface TicketRow {
   expected_delivery_at: string | null; created_at: string; created_by: string; created_by_name: string | null;
 }
 export interface BoardRow {
+  tracking?: Pick<import("./shipmentBoardApi").ShipmentRow, "inbound_order_id" | "status_group" | "shipment_type" | "arrival_date" | "arrival_source" | "earliest_saleable_date" | "ship_date" | "received_qty" | "listed_qty" | "shipped_qty" | "declared_qty" | "damaged_qty" | "listing_unknown" | "in_transit" | "received_qty_missing" | "shipped_qty_missing"> | null;
   destination_info?: DestinationInfo | null;
   source?: "system" | "lingxing";
   platform_status?: string | null;

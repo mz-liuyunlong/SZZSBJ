@@ -91,6 +91,12 @@ test("仅待初审手工流水可编辑，保存时提交原版本并刷新", as
     if (path.endsWith("/accounts")) data = [{
       account_key: "CASH_CNY", display_name: "现金", entity: "合成公司", currency_code: "CNY",
       kind: "现金", provider: "manual", account_no_last4: "", is_active: true, line_count: 3,
+    }, {
+      account_key: "BANK_CNY", display_name: "人民币银行", entity: "合成公司", currency_code: "CNY",
+      kind: "对公", provider: "boc", account_no_last4: "1234", is_active: true, line_count: 0,
+    }, {
+      account_key: "BANK_USD", display_name: "美元银行", entity: "合成公司", currency_code: "USD",
+      kind: "对公", provider: "boc", account_no_last4: "5678", is_active: true, line_count: 0,
     }];
     if (path.endsWith("/lines")) data = { items: [
       line, { ...line, line_uid: "M000002", manual_entry: false }, { ...line, line_uid: "M000003", stage: "ok1" },
@@ -99,6 +105,8 @@ test("仅待初审手工流水可编辑，保存时提交原版本并刷新", as
       const body = request.postDataJSON();
       writes.push(body);
       line.amount = "-" + body.amount;
+      line.account_key = body.account_key;
+      line.currency_code = body.currency_code;
       line.version++;
       data = { line_uid: line.line_uid, version: line.version, replayed: false };
     }
@@ -122,4 +130,36 @@ test("仅待初审手工流水可编辑，保存时提交原版本并刷新", as
   expect(writes).toMatchObject([{ amount: "12.75", direction: "out", expected_version: 4, reason: "核对凭证", memo: "原备注" }]);
   await edit.click();
   await expect(amount).toHaveValue("12.75");
+  const account = dialog.locator(".ant-select").first();
+  await account.click();
+  await page.locator(".ant-select-item-option").filter({ hasText: "1234" }).click();
+  await expect(amount).toHaveValue("12.75");
+  await dialog.getByPlaceholder("填写修改原因").fill("更正账户");
+  await dialog.getByRole("button", { name: "保存修改" }).click();
+  await expect(page.getByText("金额：12.75 → 12.75")).toBeVisible();
+  await page.getByRole("button", { name: "返回核对" }).click();
+  await expect(amount).toHaveValue("12.75");
+  await dialog.getByText("美元", { exact: true }).click();
+  await expect(amount).toHaveValue("");
+  await expect(amount).toBeDisabled();
+  await account.click();
+  await page.locator(".ant-select-item-option").filter({ hasText: "5678" }).click();
+  await expect(amount).toBeEnabled();
+  await dialog.getByPlaceholder("填写修改原因").fill("更正账户币种");
+  await dialog.getByRole("button", { name: "保存修改" }).click();
+  await expect(dialog.getByText("填金额", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await amount.fill("3.80");
+  await dialog.getByRole("button", { name: "保存修改" }).click();
+  await expect(page.getByText("金额：CNY 12.75 → USD 3.80")).toBeVisible();
+  await expect(page.getByText(/账户：.*CASH_CNY.*BANK_USD/)).toBeVisible();
+  await page.getByRole("button", { name: "确认修改" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[1]).toMatchObject({ account_key: "BANK_USD", currency_code: "USD", amount: expect.stringMatching(/^3\.80?$/), expected_version: 5 });
+  await edit.click();
+  await expect(account).toContainText("5678");
+  await expect(amount).toHaveValue("3.80");
+  await dialog.getByText("人民币", { exact: true }).click();
+  await expect(amount).toHaveValue("");
+  await expect(amount).toBeDisabled();
 });

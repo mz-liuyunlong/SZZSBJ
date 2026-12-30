@@ -112,7 +112,7 @@ class ProtectedScfBridge:
         if probe:
             if self._owner_approval is None or request.method != "GET":
                 raise GatewayNotDispatched("WALMART_SHARED_APPROVAL_REQUIRED")
-            approval_ref = "enrollment:" + uuid4().hex
+            approval_ref = "enrollment:files:" + uuid4().hex
         event = self._signed_event(
             store_code=store_code, request=request, approval_ref=approval_ref, actor=actor
         )
@@ -134,6 +134,9 @@ class ProtectedScfBridge:
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
             try:
+                # The owner must see this exact upload before granting the signed request.
+                if probe:
+                    file_stage.probe_upload(store_code, event["auth"]["request_id"], executor=False)
                 expected_digest = sha256_hex(event)
                 approved_digest = self._owner_approval(copy.deepcopy(event))
                 if approved_digest != expected_digest or time.time() >= event["auth"]["expires_at"]:

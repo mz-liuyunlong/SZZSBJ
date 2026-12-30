@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { DestinationCount, DestinationFilters, DestinationInfo } from "./destinationTypes";
 
 const status = { exception: "分仓异常", normal: "正常", pending: "待返回" };
-const kinds = { bulky: "大件仓", standard: "标准仓", unknown: "仓型待核实" };
+import { warehouseNames as kinds } from "./destinationTypes";
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }));
 
 export function DestinationTags({ info }: { info?: DestinationInfo | null }) {
@@ -11,7 +11,7 @@ export function DestinationTags({ info }: { info?: DestinationInfo | null }) {
   if (info.status === "pending") return <Tag>待返回</Tag>;
   const abnormal = info.status === "exception";
   return <Space size={2} wrap>
-    <Tooltip title={info.basis === "preview" ? "按 Walmart 本次预览的可分拣属性推定" : info.basis === "verified" ? "已核实仓型" : "缺少明确仓型资料"}>
+    <Tooltip title={info.basis === "preview" ? "按 Walmart 本次预览的可分拣属性推定" : info.basis === "verified" ? "按 WFS 仓库分布图匹配" : "缺少明确仓型资料"}>
       <Tag color={info.kind === "bulky" ? "purple" : info.kind === "standard" ? "blue" : undefined}>{kinds[info.kind]}</Tag>
     </Tooltip>
     <Tag color={abnormal ? "red" : "green"}>{abnormal ? "分仓异常 · 非 LAX2T" : "正常"}</Tag>
@@ -35,7 +35,7 @@ export function DestinationSummary({ rows }: { rows: DestinationCount[] }) {
   return <>
     <Button type="link" onClick={() => setOpen(true)}>目的仓分布 · 进行中异常 {active} 票</Button>
     <Modal open={open} onCancel={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>关闭</Button>} width={730} title="目的仓分布">
-      <p>按看板当前筛选统计。进行中不含已关闭、已取消货件。默认仓 LAX2T。</p>
+      <p>按当前筛选统计。进行中不含已关闭、已取消货件。默认仓 LAX2T。</p>
       <Table size="small" rowKey="fc" dataSource={sorted} pagination={false} scroll={{ x: 580, y: 380 }}
         columns={[
           { title: "目的仓", render: (_, r) => r.fc || "—" },

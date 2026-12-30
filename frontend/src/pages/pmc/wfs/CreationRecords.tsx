@@ -570,7 +570,7 @@ export default function CreationRecords({
       const shipKey = `shipment:${op.id}:${s.shipment_id}`;
       return <div key={s.shipment_id}>
         <strong>{s.shipment_id}</strong>
-        {canViewBoard && <> <Link to={boardLink(s.shipment_id, storeId)}>去货件看板</Link></>}
+        {canViewBoard && <> <Link to={boardLink(s.shipment_id, storeId)}>去货件管理</Link></>}
         {" · "}{s.fc ?? "FC 待返回"}{" · "}
         {s.label_state === "READY" ? <>
           箱唛已就绪

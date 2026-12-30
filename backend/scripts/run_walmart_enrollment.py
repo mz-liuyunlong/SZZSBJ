@@ -127,7 +127,7 @@ def enroll(db, registry, path, state, identity, grant, release, kid, files):
     print(code, "FILES_ACL", flush=True)
     files.provision(code, grant)
     pin = target["seller_clients"][code]
-    staged = e.prepare(db, state, registry, release, code, encoded, pin, kid)
+    staged = e.prepare(db, state, registry, release, code, encoded, pin, kid, files.owner)
     try:
         field = "group:provider_wfs_inventory"
         rate = e._RATE_PREFIX + code

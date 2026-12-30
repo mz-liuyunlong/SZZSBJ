@@ -93,7 +93,6 @@ class TencentScfInvoker:
                     or payload.get("contract", {}).get("key") != "wfs_inventory"
                 ):
                     raise ScfInvokeRejected("SCF_PROBE_INVALID")
-                file_stage.probe_upload(store, rid, executor=False)
             response = self._client.request(
                 "scf",
                 request,

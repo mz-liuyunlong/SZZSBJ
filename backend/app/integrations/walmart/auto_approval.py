@@ -288,6 +288,7 @@ class OwnerWorker:
             automatic_manifest=rule.manifest,
             delegated=rule.delegated,
             inventory_probe=probe,
+            probe_files_owner=staged["probe_files_owner"] if probe else None,
         )
         return canonical_json(receipt)
 

@@ -50,6 +50,8 @@ function hasAllPagePermissions(
   permissions: readonly string[] | undefined,
   page: NavigationPage,
 ) {
+  // The single WFS entry opens only the views granted to the user.
+  if (page.key === "pmc_wfs_shipment_board" && hasPermission(permissions, "page:pmc:wfs-pending-packing:view")) return true;
   return getPagePermissionKeys(page).every((permissionKey) =>
     hasPermission(permissions, permissionKey),
   );

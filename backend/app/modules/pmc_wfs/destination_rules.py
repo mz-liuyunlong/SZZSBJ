@@ -5,10 +5,19 @@ from typing import Literal
 from pydantic import BaseModel
 
 DEFAULT_FC = "LAX2T"
-WarehouseKind = Literal["standard", "bulky", "unknown"]
+WarehouseKind = Literal["standard", "bulky", "transfer", "hybrid", "returns", "unknown"]
 RouteStatus = Literal["normal", "exception", "pending"]
-# Only add confirmed warehouse assignments. Suffixes and sample payloads are not a directory.
-VERIFIED_WAREHOUSES: dict[str, WarehouseKind] = {}
+# Owner-supplied WFS distribution map (2026-12-30). Exact codes, not suffixes.
+VERIFIED_WAREHOUSES: dict[str, WarehouseKind] = {
+    **dict.fromkeys(
+        "LAX1S LAX2S PHX1S DFW5S DFW6S ORD1S IND3S KY1S MEM1S ATL1S MCO1S PHL1S PHL5S NJ3S".split(),
+        "standard",
+    ),
+    **dict.fromkeys("SMF1N SLC1N LAX2N DFW2N IND2N CVG1N BNA1N ATL2N MCO2N PHL2N".split(), "bulky"),
+    **dict.fromkeys("SMF1T LAX2T IND2T NJ3T".split(), "transfer"),
+    **dict.fromkeys("MCI1 ATL3 PHL4".split(), "hybrid"),
+    **dict.fromkeys("KY1R PHL2R".split(), "returns"),
+}
 
 
 class DestinationInfo(BaseModel):
