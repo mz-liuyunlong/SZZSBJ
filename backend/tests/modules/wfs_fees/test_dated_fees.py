@@ -88,3 +88,51 @@ def test_check_storage_against_own_bill(session):  # noqa: F811
     args = (session, S.STORE_A, date(2026, 8, 2), date(2026, 8, 15), date(2026, 9, 9))
     assert check_boundary(*args, Decimal("-95.31"))
     assert not check_boundary(*args, Decimal("-104.17"))
+
+
+def test_seller_period_header_replay_preserves_legacy_slots(service, session):  # noqa: F811
+    from app.modules.wfs_fees.parsing import _key
+
+    kind = "InboundTransportationFee"
+    ref = "shared-weekly"
+    days = ["2026-10-07", "2026-10-14", "2026-10-21", "2026-10-28"]
+    fees = [
+        S.fee(kind, day, amount, ref=ref, po=S.CARGO)
+        for day, amount in zip(days, ["5", "5", "4", "3"], strict=True)
+    ]
+    assert _upload(service, S.settlement(fees), store_id=S.STORE_A).rows_new == 4
+    base = _key("settlement", ref)
+    for row, slot in zip(_lines(session, fee_type=kind), [3, 4, 1, 2], strict=True):
+        row.line_key = base if slot == 1 else _key(base, str(slot))
+    session.flush()
+
+    def snapshot():
+        return [
+            (r.id, r.line_key, r.report_key, r.transaction_date, r.amount_usd)
+            for r in _lines(session, fee_type=kind)
+        ]
+
+    before = snapshot()
+    for subset in [fees[1:2], fees[1::-1], fees[::-1]]:
+        csv = S.settlement(subset, seller_center=True).decode("utf-8-sig")
+        prefix = "Shop\nReportingPeriod_StartDate,ReportingPeriod_EndDate\n2026-10-01,2026-10-31\n"
+        result = _upload(service, (prefix + csv).encode(), store_id=S.STORE_A)
+        assert result.status == "parsed" and result.rows_new == 0
+        assert snapshot() == before
+
+
+def test_other_fee_cannot_overwrite_legacy_refund(service, session):  # noqa: F811
+    from app.modules.wfs_fees.parsing import _key
+    from app.modules.wfs_fees.service import WfsFeeError
+
+    ref = "shared-legacy"
+    refund = S.fee("Refund", "2026-10-07", "-4", ref=ref)
+    _upload(service, S.settlement([refund]), store_id=S.STORE_A)
+    (old,) = _lines(session)
+    old.line_key = _key("settlement", ref)
+    session.flush()
+    other = S.fee("LostInventory", "2026-10-21", "-5", ref=ref)
+    with pytest.raises(WfsFeeError) as caught:
+        _upload(service, S.settlement([other]), store_id=S.STORE_A)
+    assert caught.value.code == "WFS_AMBIGUOUS_REFERENCE"
+    assert old.fee_type == "Refund" and old.amount_usd == 4

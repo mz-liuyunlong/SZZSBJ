@@ -20,7 +20,7 @@ Rocky 2026-11-12 口径：一个 tab、一张表、一列费用类型；展示�
 ## 表
 
 - `raw_walmart_wfs_fee_files`：每个上传 / 同步 / 历史迁入的文件一条（原件按 sha256 存档在 `media_storage_root`）；`status` parsed / rejected / empty；仓储 / 入库记账期和头部总额。
-- `fact_walmart_wfs_fee_lines`：一行 = 报表一笔；`(source_account_ref, store_id, line_key)` 唯一。`line_key`：结算中的入库运输扣费和退款按 WFS Reference ID、类型、交易日期和同日序号区分，重导按同日内容复用历史键，不批量改历史记录。同日同引用号有多条且无法唯一匹配更正时拒收（409 WFS_AMBIGUOUS_REFERENCE）。其他结算费用按 WFS Reference ID（没有就 日期+类型+Reason+金额+GTIN+PO 的哈希，重复行按序号区分）；仓储 = GTIN × 账期；入库 = 货件 × 账期。分摊子行 `parent_line_id` 指向原行，子行 `attribution=allocated`。`missing_since`：仓储 / 入库同账期重传时上次有、这次没有的行。
+- `fact_walmart_wfs_fee_lines`：一行 = 报表一笔；`(source_account_ref, store_id, line_key)` 唯一。`line_key`：结算中的入库运输扣费和退款按 WFS Reference ID、类型、交易日期和同日序号区分，重导按同日内容复用历史键，不批量改历史记录。同日同引用号有多条且无法唯一匹配更正，或其他费用命中历史运输扣费或退款的旧键时拒收（409 WFS_AMBIGUOUS_REFERENCE）。其他结算费用按 WFS Reference ID（没有就 日期+类型+Reason+金额+GTIN+PO 的哈希，重复行按序号区分）；仓储 = GTIN × 账期；入库 = 货件 × 账期。分摊子行 `parent_line_id` 指向原行，子行 `attribution=allocated`。`missing_since`：仓储 / 入库同账期重传时上次有、这次没有的行。
 - `manual_walmart_wfs_fee_adjustments`：人工调整留痕（realloc / company / verified），不改原行的报表字段。
 - `mart_walmart_wfs_fee_checks`：店铺 × 账单期 × 费用类型，领星 vs 本表（ok / diff / lx_only / report_only），可标已核实。
 

@@ -611,6 +611,19 @@ class WfsFeeService:
             if keys
             else {}
         )
+        # A historical transport/refund row can still occupy a bare reference key.
+        # Fail before writing if another fee would reuse that key across types.
+        for index, line in enumerate(report.lines):
+            previous = existing.get(line.line_key)
+            if (
+                index not in repeats
+                and previous is not None
+                and previous.fee_type in DATED_FEES
+                and previous.fee_type != line.fee_type
+            ):
+                raise WfsFeeError(
+                    "WFS_AMBIGUOUS_REFERENCE", "该引用号已用于其他类型的运输扣费或退款，请复核", 409
+                )
         bills = _BillIndex(self.session, store_id)
         shipments = {
             r.po_number.strip().upper() for r in existing.values() if r.fee_type == INBOUND_FEE
