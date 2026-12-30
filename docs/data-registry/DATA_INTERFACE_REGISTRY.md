@@ -16,6 +16,10 @@ GET `/api/operations/plans/products/export` → 运营计划商品列表导出�
 
 [调用契约与回滚](../tasks/WM2-C.md)。仅变更原接口内部 V3 出站，不新增数据源、字段或迁移。
 
+## 打品详情周期
+
+GET `/api/new-products/tracking/listings` → 打品详情及现有报表导出。日销售汇总，page:products:launch-tracking:view，沿用利润字段权限。见[接口说明](../api/tracking-period.md)。
+
 ## WM-SSH-01 · PMC 待创建货件 V3
 
 [决定](../data-sources/decisions/pmc-wfs-creation-v3-decision.md) · [字典](../data-sources/pmc-wfs-creation-v3-fields.md) · [API](../api/pmc-wfs-pending-creation-api.md)。既有 /api/pmc/wfs/pending-packing 十路由，wfsCreationResultPoll 消费确认快照，经公共 V3 wfs_inbound_shipment_create / inbound_shipments / wfs_shipment_label 写回 ops_wfs_creation_tickets，沿用占箱、事件及审计台账。按账号、店铺和动作鉴权，未决只查。待独立验收，无迁移。

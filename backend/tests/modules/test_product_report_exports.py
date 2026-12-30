@@ -155,6 +155,15 @@ def test_tracking_period_unavailable_and_real_inventory():
         "facts": {"gross_margin_pct": "-5", "acos_pct": "17"},
         "tracking_page_decision": "打品成功",
     }
-    assert r.tracking(data, 30)["sales"] == "5"
+    assert r.tracking(data, 30)["sales"] is None
+    assert r.tracking(data, 30)["margin"] is None
+    data["tracking_period"] = {
+        "days": 30,
+        "elapsed": 15,
+        "sales_qty": 0,
+        "gross_margin_pct": "-3.40",
+    }
+    assert r.tracking(data, 30)["sales"] == 0
+    assert r.tracking(data, 30)["margin"] == "-3.40"
     assert r.tracking(data, 60)["sales"] is None and r.tracking(data, 180)["sales"] is None
     assert r.tracking(data, 30)["wfs"] == "0"
