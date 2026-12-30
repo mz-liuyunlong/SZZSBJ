@@ -104,3 +104,7 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 - stats.item_count / sku_count 为筛选范围内非空唯一数。missing 记录各列缺失情况，offsite 非零表示合计不可用。stats.values 为折算合计，行 display.values 为折算展示值，键沿用源字段名，币种由请求指定。原金额和 totals 含义不变。
 - display.components 返回展示分项的 amount 与 percent，缺失或不适用时为 null。display.fields 列出可展开字段。列表省略 fee_parts 内容。点击后用相同查询加 detail=该行 display.version 取单行明细。版本包括店铺、商品、账单月、重算信息及实际分项，仅读取本次授权结果内唯一匹配的商品。detail 不是授权凭证。
 - 非法展示参数返回 422 INVALID_PROFIT_VIEW 或参数校验错误。版本失效、目标消失或不唯一返回 409 PROFIT_ROW_CHANGED。无新写入，不改变审核或月结状态。旧客户端仍可读取原始明细。
+
+### 历史账期证据
+
+重算只读回查旧账期完整且同店同币的官方归档，不覆盖账单应付。历史未分类广告仅在账户唯一、三类回执完整、原件与非零事实逐笔一致且无正式覆盖时按店计入。沿用原权限和审批。

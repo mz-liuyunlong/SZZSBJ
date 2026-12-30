@@ -201,3 +201,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### FIN-PROFIT8-WFS-1230 · 运输归店和迟到账单
 
 后端工程师，fix/profit8-wfs-1230，工作树后缀 profit8-wfs-1230，基线 a0bf35ef。已确认 PRPs/profit8-recovery.md。限 wfs_fees、对应测试、API、SOP 和交接。
+
+### FIN-PROFIT8-INPUTS-1230 · 结算利润历史证据
+
+后端工程师，fix/profit8-inputs-1230，工作树后缀 profit8-inputs-1230，基线 184d896f。已确认 PRPs/profit8-recovery.md。限结算利润、测试、API、帮助及交接。
