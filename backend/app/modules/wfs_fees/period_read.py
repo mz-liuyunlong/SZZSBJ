@@ -7,7 +7,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from app.modules.iam.rbac_repository import RbacRepository
 from app.modules.settlement_profit.order_review.calc import load_settings
 from app.modules.settlement_profit.order_review.rules import bill_month_of
 from app.modules.walmart_bills.payout_service import store_code
+from app.modules.wfs_fees.cross_period import CrossEvidence
 from app.modules.wfs_fees.inbound_period import MATCH
 from app.modules.wfs_fees.models import SUPERSEDED_BY_KEY
 from app.modules.wfs_fees.parsing import INBOUND_FEE, STORAGE_FEE
@@ -85,6 +86,7 @@ class Period(Comparison):
     differences: int
     unresolved: int
     missing_sources: list[str]
+    cross_period: list[CrossEvidence] = Field(default_factory=list)
     categories: list[Category]
     confirmation_status: str = "incomplete"
     review_status: str = "disabled"

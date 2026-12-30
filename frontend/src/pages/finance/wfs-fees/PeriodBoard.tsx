@@ -1,3 +1,4 @@
+import { CrossPeriodEvidence, type CrossEvidence } from "./CrossPeriodEvidence";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { walmartFeeName } from "../walmartFeeNames";
 import { ReviewActions, ReviewLabel } from "./ReviewActions";
@@ -69,6 +70,7 @@ export interface Period extends Amounts {
   unresolved: number;
   categories: Category[];
   missing_sources: string[];
+  cross_period?: CrossEvidence[];
 }
 interface Result {
   months: string[];
@@ -192,15 +194,20 @@ export function PeriodList({
     {
       key: "status",
       title: "对账状态",
-      width: 112,
+      width: rows.some((p) => p.cross_period?.length) ? 172 : 112,
       render: (_, p) => (
-        <Tooltip
-          title={p.missing_sources
-            .map((s) => ({ storage: "仓储费", inbound: "入库运输费", settlement: "结算报表" })[s])
-            .join("、")}
-        >
-          {badge(p)}
-        </Tooltip>
+        <Space size={0}>
+          <Tooltip
+            title={p.missing_sources
+              .map((s) => ({ storage: "仓储费", inbound: "入库运输费", settlement: "结算报表" })[s])
+              .join("、")}
+          >
+            {badge(p)}
+          </Tooltip>
+          {!!p.cross_period?.length && (
+            <Button type="link" size="small" onClick={() => open(p, "categories")}>跨期核对</Button>
+          )}
+        </Space>
       ),
     },
     {
@@ -455,6 +462,7 @@ export function PeriodDetail({
           </>
         )}
       </div>
+      {p && <CrossPeriodEvidence items={p.cross_period} current={p.report_date} />}
       {result.error ? (
         <Alert type="error" message={wfsErrorText(result.error)} />
       ) : !p ? (
