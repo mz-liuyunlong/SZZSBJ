@@ -150,6 +150,9 @@ def run_stage(action, target):
 
         snapshot = "SZZSBJ_WALMART_ACTIVE_SNAPSHOT"
         if path := os.getenv(snapshot):
+            require(
+                not Path(path).with_suffix(".pending").exists(), "ENROLLMENT_PENDING"
+            )
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
                 info = os.fstat(source.fileno())
                 require(
@@ -161,6 +164,11 @@ def run_stage(action, target):
                 scope = json.load(source)
             require(stores.items() <= scope["rules"]["stores"].items(), "STORE_REMOVED")
             stores = scope["rules"]["stores"]
+            require(
+                len(scope["active"]) == len(stores)
+                and set(scope["active"]) == set(stores),
+                "INVALID_ACTIVE_SCOPE",
+            )
             env[snapshot] = path
 
         def invoke(write=False):

@@ -88,8 +88,8 @@ def candidate(state, identity, grant, registry, release, kid):
         and time.time() < grant["expires"] <= time.time() + 86400
     )
     _require(
-        all(re.fullmatch("[a-f0-9]{64}", grant[k]) for k in ("gate", "replay"))
-        and grant["gate"] != grant["replay"]
+        all(re.fullmatch("[a-f0-9]{64}", grant[k]) for k in ("gate", "replay", "files"))
+        and len({grant["gate"], grant["replay"], grant["files"]}) == 3
     )
     ads = dict(state.get("advertisers", {}))
     if adv := grant.get("advertiser"):
@@ -157,7 +157,10 @@ def provision_acl(db, store, grant):
     for other in db.acl_users():
         if other not in expected:
             record = db.acl_getuser(other)
-            _require(record and not set(record["passwords"]) & {grant["gate"], grant["replay"]})
+            _require(
+                record
+                and not set(record["passwords"]) & {grant["gate"], grant["replay"], grant["files"]}
+            )
     for user, permissions in expected.items():
         password_hash = grant[user.rsplit("-", 1)[1]]
         _require(re.fullmatch("[0-9a-f]{64}", password_hash))

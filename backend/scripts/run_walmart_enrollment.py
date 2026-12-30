@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,33 @@ import time
 from pathlib import Path
 
 from app.integrations.walmart.cohort import APPROVED, MAPPING, SNAPSHOT, read_snapshot
+
+
+def deployed_release(configured):
+    # Never accept a revision supplied by the seller. The image, trusted
+    # control marker, full registry and reviewed SSM manifest must agree.
+    if configured == "follow-deployment":
+        result = subprocess.run(
+            [
+                "/usr/bin/docker",
+                "inspect",
+                "--format",
+                "{{.State.Status}} {{.Config.Image}}",
+                "szzsbj-production-api-1",
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=10,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        match = re.fullmatch(r"running szzsbj-backend:([0-9a-f]{40})", result.stdout.strip())
+        if not match:
+            raise ValueError("INVALID_RUNNING_RELEASE")
+        return match[1]
+    if not re.fullmatch("[a-f0-9]{40}", configured):
+        raise ValueError("INVALID_TARGET_RELEASE")
+    return configured
 
 
 def run_probe(number, code, version, pin):
@@ -40,6 +68,7 @@ def run_probe(number, code, version, pin):
         ],
         capture_output=True,
         timeout=100,
+        env={"PATH": "/usr/bin:/bin"},
         check=True,
     )
 
@@ -49,7 +78,7 @@ def publish(path, state):
         try:
             f.write(json.dumps(state, sort_keys=True).encode())
             f.flush()
-            os.fchmod(f.fileno(), 0o644)
+            os.fchmod(f.fileno(), 0o600 if path.suffix == ".pending" else 0o644)
             os.fsync(f.fileno())
             os.replace(f.name, path)
         finally:
@@ -61,7 +90,7 @@ def publish(path, state):
         os.close(fd)
 
 
-def reconcile(db, registry, path):
+def reconcile(db, registry, path, files):
     from app.integrations.walmart.enrollment import rules_for
     from app.integrations.walmart.policy_sync import PolicyMismatch, deployed_rules
 
@@ -73,13 +102,16 @@ def reconcile(db, registry, path):
             deployed_rules(db, registry, rules_for(state))
         except PolicyMismatch:
             deployed_rules(db, registry, rules_for(target))
+            (code,) = set(target["active"]) - set(state["active"])
+            if files.proof(code) != target.pop("file_proof"):
+                raise ValueError("FILE_ACCOUNT_CHANGED") from None
             publish(path, target)
             state = target
         pending.unlink()
     return state
 
 
-def enroll(db, registry, path, state, identity, grant, release, kid):
+def enroll(db, registry, path, state, identity, grant, release, kid, files):
     from app.integrations.walmart import enrollment as e
 
     number, code = identity
@@ -87,19 +119,28 @@ def enroll(db, registry, path, state, identity, grant, release, kid):
     pending = path.with_suffix(".pending")
     e._require(not pending.exists() and db.config_get("aclfile").get("aclfile"))
     e.preflight(db, state, registry, release, code)
+    files.check(db)
+    files.provision(code, grant, preflight=True)
+    print(code, "CONTROL_ACL", flush=True)
     e.provision_acl(db, code, grant)
-    db.acl_save()
+    e._require(db.acl_save())
+    print(code, "FILES_ACL", flush=True)
+    files.provision(code, grant)
     pin = target["seller_clients"][code]
     staged = e.prepare(db, state, registry, release, code, encoded, pin)
     try:
         field = "group:provider_wfs_inventory"
         prior = db.hget(e._RATE_PREFIX + code, field)
+        print(code, "INVENTORY_AND_FILES_PROBE", flush=True)
         run_probe(number, code, grant["version"], pin)
         e._require(
             time.time() < grant["expires"]
             and db.hget(e._RATE_PREFIX + code, field) not in (None, prior)
         )
-        publish(pending, target)
+        proof = files.proof(code, grant["files"])
+        e._require(time.time() < grant["expires"])
+        publish(pending, {**target, "file_proof": proof})
+        print(code, "ACTIVATE", flush=True)
         e.activate(db, state, target, registry, release, code, staged, encoded)
         publish(path, target)
         pending.unlink()
@@ -120,6 +161,7 @@ def main():
 
     from app.integrations.walmart.auto_approval import mailbox_client
     from app.integrations.walmart.enrollment import discover
+    from app.integrations.walmart.enrollment_files import FileAccounts
     from app.integrations.walmart.unified_api import reviewed_registry
 
     env = os.environ
@@ -134,16 +176,24 @@ def main():
     ):
         raise ValueError
     registry = reviewed_registry()
-    with open(env["OWNER_RULES"], "rb") as lock, mailbox_client(env[prefix + "REDIS_URL"]) as db:
+    with (
+        open(env["OWNER_RULES"], "rb") as lock,
+        mailbox_client(env[prefix + "REDIS_URL"]) as db,
+        mailbox_client(env[prefix + "FILES_REDIS_URL"]) as stage,
+    ):
+        files = FileAccounts(
+            stage, env[prefix + "FILES_MAIN_USER"], env[prefix + "FILES_OWNER_USER"]
+        )
+        files.check(db)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        state = reconcile(db, registry, path)
+        state = reconcile(db, registry, path, files)
         with create_engine(env[prefix + "DATABASE_URL"]).begin() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             stores = discover(connection, env[prefix + "SOURCE"])
-        return process(stores, db, registry, path, state, env)
+        return process(stores, db, registry, path, state, env, files)
 
 
-def process(stores, db, registry, path, state, env):
+def process(stores, db, registry, path, state, env, files):
     from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
     from app.integrations.walmart.tencent_api import TencentApiClient
 
@@ -155,12 +205,14 @@ def process(stores, db, registry, path, state, env):
     for number, code in sorted(stores.items()):
         if code in state["active"]:
             continue
+        step = "AUTHORIZATION"
         try:
             client = TencentApiClient(provider.get_identity())
             value = client.request(
                 "ssm", {"SecretName": "walmart-enrollment-" + code, "VersionId": "v1"}
             )
             grant = json.loads(value["SecretString"])
+            step = "ENROLLMENT"
             state = enroll(
                 db,
                 registry,
@@ -168,13 +220,14 @@ def process(stores, db, registry, path, state, env):
                 state,
                 (number, code),
                 grant,
-                env[prefix + "RELEASE"],
+                deployed_release(env[prefix + "RELEASE"]),
                 env[prefix + "KID"],
+                files,
             )
             print(code, "ACTIVE")
         except Exception:
             failed = True
-            print(code, "NOT_READY")
+            print(code, "NOT_READY", step, "RETRY_NEXT_CYCLE", flush=True)
             if path.with_suffix(".pending").exists():
                 break
     return int(failed)

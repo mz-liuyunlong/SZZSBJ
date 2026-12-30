@@ -181,7 +181,8 @@ def main() -> int:
                 if path and args.follow_deployment and time.monotonic() >= refresh:
                     refresh = time.monotonic() + 3
                     try:
-                        stamp = os.stat(path).st_ino
+                        info = os.stat(path)
+                        stamp = (info.st_ino, info.st_ctime_ns, info.st_size)
                         if stamp != loaded:
                             updated = owner_scope(baseline, path)
                             worker = OwnerWorker(

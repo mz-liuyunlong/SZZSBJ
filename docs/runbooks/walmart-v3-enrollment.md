@@ -6,7 +6,7 @@
 
 1. 在隔离环境备份规则、摘要、已登记版本、ACL 和控制表。确认现有已审批集合和映射彼此对应，逐店对比网关、审批端与 SCF 契约，检查审批版本和独立限流。为历史报表保留 submission_ref、request_id、分页游标和审计。先验证 SEM 报表申请、回查和下载。旧请求状态不明时只读核查，禁止补发。
 2. 使用受审 ZIP，核对 Redis CA、共享签名公钥、正式编号版本、protected-shared 别名、固定 VPC 出口、共享控制和防重放。主服务只允许 Invoke 指定别名。现有店铺保留原防重放命名空间，不在切换时改前缀。新店用独立前缀。旧执行器仍支持其他协议时，必须在单独批准的窗口更新才能保证云端也拒绝旧请求。
-3. Redis 须支持哈希字段过期并使用独立 ACL 文件。已有内嵌 user 的实例须先离线准备等价 ACL 文件，在副本验证权限和重启持久性。维护窗口内排空调用，备份配置后切换到 aclfile，核实 TLS、AOF、控制表、原有账号和逐店隔离。切换失败恢复原配置，禁止清库。文件暂存实例独立保留。审批发布器要能只读访问完整名单对应的限流键。站外硬编码名单或数量的发布器必须替换或适配。
+3. Redis 须支持哈希字段过期并使用独立 ACL 文件。已有内嵌 user 的实例须先离线准备等价 ACL 文件，在副本验证权限和重启持久性。维护窗口内排空调用，备份配置后切换到 aclfile，核实 TLS、AOF、控制表、原有账号和逐店隔离。切换失败恢复原配置，禁止清库。文件暂存实例单独使用另一份持久化的 aclfile。两套实例必须有不同 run_id，启用 TLS、独立管理账号和可信 CA。审批发布器必须支持扩店后的完整名单。首次只为受审独立发布器在 EVAL 键范围加入限流前缀，并通过单独选择器允许该前缀的 HGET 和 PTTL，禁止写限流键。在隔离环境用新增店铺确认下一版发布预览、登记和复验均成功。站外硬编码名单或数量的发布器必须替换或适配。
 4. 管理员创建受保护目录，所有上级目录归 root 且业务用户不可写。初始 active.json 含 mapping（领星数字 ID 到店号，允许已映射未审批项）、active（已批准店号数组）、rules（已固定摘要的 schema 2 原始 JSON）、advertisers（新店已复核广告 ID 映射，可为空）。禁止存入密码、令牌、私钥。使用只读目录挂载，不能仅挂载文件，原子更名需要对读取方可见。各业务容器、独立审批程序、发布程序统一设置 <项目前缀>_WALMART_ACTIVE_SNAPSHOT，发布站点配置 active_snapshot 指向宿主机对应文件，保留 stores 原始基线。审批进程启用 --follow-deployment。同步更新独立审批代码和发布工具，校验原始 OWNER_RULES 和 PINNED_DIGEST。发布、接入使用同一个 OWNER_RULES 文件锁，部署期间暂停接入定时器。
 5. 独立接入程序运行受审代码，严禁在业务容器内运行管理端。专用服务配置 OWNER_RULES、上述快照路径、<项目前缀>_WALMART_FILE_STAGE_APPROVED=1，以及以下 <项目前缀>_WALMART_ENROLL_ 前缀的变量。程序拥有 Docker 执行和 ACL 管理能力，按主机管理员保护，禁止传给业务进程或加载业务可写代码。当前设计不能抵御宿主机 root 失陷。
 
@@ -14,10 +14,14 @@
 | --- | --- |
 | DATABASE_URL、SOURCE | 仅允许读取 dim_lingxing_stores 必需列的连接及来源账号 |
 | REDIS_URL | 专用非 default 的 rediss 连接，仅管理进程可用，信任固定 CA。须能核验 ACL、创建用户、保存 ACL、读取 aclfile 和按权限操作控制、审计、限流键 |
+| FILES_REDIS_URL | 独立文件 Redis 管理连接。与控制连接均为非 default 的 rediss，允许 INFO server、CONFIG GET aclfile、ACL USERS / GETUSER / SETUSER / DRYRUN / SAVE。文件管理角色不需要文件数据读写权限。ACL 管理能力等同高权限，必须专用并隔离 |
+| FILES_MAIN_USER、FILES_OWNER_USER | 文件实例内既有的业务端、审批端不同账号名，来自受保护的主机配置，禁止从店铺授权传入 |
 | ROLE、ARN | 独立临时身份，只可 GetSecretValue 读取 walmart-enrollment- 前缀。禁止卖家密钥访问和写入授权 |
-| RELEASE、KID | 当前已登记的完整提交及已批准签名公钥 ID。每次后端发布同步登记版本，版本不符拒绝接入 |
+| RELEASE、KID | 建议 RELEASE=follow-deployment，自动读取运行中 API 后端镜像的完整提交标签，须与 Redis 登记及审核清单一致。也可显式固定完整 SHA。KID 为已批准签名公钥 ID |
 
-6. 在独立受保护的 backend 安装目录使用虚拟环境运行 python -B -m scripts.run_walmart_enrollment。仓库 infra/deploy/walmart 下提供 systemd 服务及定时器模板。模板读取 /etc/walmart-enrollment/owner.env，独立受审安装目录为 /opt/walmart-enrollment/backend，快照保存在 /var/lib/walmart-enrollment/active.json。每轮完成后等待 5 分钟，每次重新加载已审配置。仅在就绪后启用。监控非零退出、NOT_READY 和残留 pending。未启用本服务时不会自动新增店铺。
+6. 文件实例首次初始化时，保留原店执行器账号和密码。业务端及审批端各使用一个专用账号，有密码且启用，根权限仅限可选 PING，不设根键或频道权限。按原店逐店设置精确选择器。业务端为 `(+set ~walmart:file-stage:v1:<店号>:upload:*)` 和 `(+get ~walmart:file-stage:v1:<店号>:download:*)`，审批端仅 `(+get ~walmart:file-stage:v1:<店号>:upload:*)`。首次上线在副本验证，若旧账号权限结构不同，先建立等效专用账号并完成验收。禁止在线重置既有用户。管理连接只交给独立接入程序，业务端和审批端继续各自使用原数据连接。
+
+7. 在独立受保护的 backend 安装目录使用虚拟环境运行 python -B -m scripts.run_walmart_enrollment。仓库 infra/deploy/walmart 下提供 systemd 服务及定时器模板。模板读取 /etc/walmart-enrollment/owner.env，独立受审安装目录为 /opt/walmart-enrollment/backend，快照保存在 /var/lib/walmart-enrollment/active.json。每轮完成后等待 5 分钟，每次重新加载已审配置。仅在就绪后启用。监控非零退出、NOT_READY 和残留 pending。未启用本服务时不会自动新增店铺。
 
 ## 一次性建立卖家身份基线
 
@@ -32,24 +36,47 @@
 
    新店使用包含接入核验的正式 SCF 版本。按同一环境变量前缀设置 `LIVE_MODE=owner-approved-read-write` 和 `MAX_RISK=write`，仅限已独立批准读写的店铺。只读店铺保持原权限，不参与全量激活。存量店铺正常同步无需执行新店探测。
 
-   主服务和新店执行器须启用 `FILE_STAGE_APPROVED=1`，分别配置 `FILE_STAGE_REDIS_URL`，使用独立于控制面的 TLS Redis 和受信 CA。预先核对文件管理员配置的最小权限。仅在 `walmart:file-stage:v1:<店号>:` 下，业务端写 upload、读 download，执行器读 upload、写 download，审批端仅读 upload。禁止将文件凭据传给策略发布器。自动接入任务不创建文件账号。
+   主服务和新店执行器须启用 `FILE_STAGE_APPROVED=1`，分别配置 `FILE_STAGE_REDIS_URL`，使用独立于控制面的 TLS Redis 和受信 CA。新店执行器使用 wmt-小写店号-files 和第三个独立随机密码。仅在 `walmart:file-stage:v1:<店号>:` 下，业务端写 upload、读 download，执行器读 upload、写 download，审批端仅读 upload。禁止将文件凭据传给策略发布器。接入程序自动创建本店文件账号并追加两端缺少的精确选择器，核实双向权限和禁止方向后持久化。无需逐店登录主机。
 
    通过签名库存 GET 验证卖家绑定和版本，并用同一请求 ID 完成暂存上传、执行器校验、下载和主服务回读。标记 900 秒自动过期。配置缺失、权限不足或内容不符时不激活，修正后重新核验。该检查不执行平台写入，不能替代平台写权限及真实大文件的专项验收。
 
 3. 独立审核人使用与登记版本相同的 reviewed_registry，审核全量操作后用 build_policy_manifest 生成本店初始清单，revision 为 1，previous_sha256 为空字符串，operation_keys 为该注册表全部键，release 为已登记 SHA。用 contracts.sha256_hex 计算规范摘要。不能批准全部操作的店铺保持未接入。
-4. 在独立授权命名空间配置 walmart-enrollment-大写店号 的 v1 版本。以下仅说明字段，示例无效。seller_client_sha256 由独立审核人按上述流程取得。gate、replay 是两个不同随机密码的 SHA256 小写十六进制摘要。expires 为未来 24 小时内的 Unix 秒，限制新增授权使用时间。version 为正式函数版本数字字符串。advertiser 仅在另行核对后添加。
+4. 在独立授权命名空间配置 walmart-enrollment-大写店号 的 v1 版本。以下仅说明字段，示例无效。seller_client_sha256 由独立审核人按上述流程取得。gate、replay、files 是三个不同随机密码的 SHA256 小写十六进制摘要。expires 为未来 24 小时内的 Unix 秒，限制新增授权使用时间。version 为正式函数版本数字字符串。advertiser 仅在另行核对后添加。
 
 ```json
 {
   "store_id":"123456","store":"HK2701",
   "seller_client_sha256":"独立核实的卖家专属客户端摘要",
   "function":"<项目小写前缀>-walmart-hk2701-executor","alias":"protected-shared",
-  "version":"2","expires":0,"gate":"替换摘要","replay":"替换摘要",
+  "version":"2","expires":0,"gate":"替换摘要","replay":"替换摘要","files":"替换摘要",
   "rule":{"kid":"替换公钥编号","mode":"all-authorized-v3","manifest_sha256":"替换清单摘要"}
 }
 ```
 
 5. 等待定时器执行。先校验身份和权限，再暂时仅授予库存查询。通过正式网关验证函数版本、真实库存结构和独立限流证据后，对比原策略并原子更新 Redis，随后发布活动名单。失败不替换旧名单，临时授权最多保留 120 秒。已创建的隔离 ACL 和限流标记保留供重试。接入成功后下次构造网关及下一轮符合条件的同步任务使用新名单。不自动开启已关闭任务。
+
+### 仅在云端复核清单
+
+独立审核人在隔离的云端工作区使用已登记提交的 backend 和对应虚拟环境。以下离线命令只生成待审清单和摘要。STORE 为目标店号，RELEASE 为经过核对的完整部署提交号。核对每项权限后再由独立审核人在腾讯云写入授权。禁止向该工作区提供主机 Redis 管理连接。
+
+```bash
+python -B - <<'PYTHON'
+import os
+from app.integrations.walmart.file_stage import APPROVED_ENV
+os.environ[APPROVED_ENV] = "1"
+from app.integrations.walmart.unified_api import reviewed_registry
+from app.integrations.walmart.owner_approval import build_policy_manifest
+from app.integrations.walmart.contracts import canonical_json, sha256_hex
+reg = reviewed_registry()
+manifest = build_policy_manifest(reg, store=os.environ["STORE"], release=os.environ["RELEASE"],
+    revision=1, previous_sha256="", operation_keys=list(reg.keys()))
+print(canonical_json(manifest), sha256_hex(manifest))
+PYTHON
+```
+
+### 失败与自动重试
+
+通过独立服务日志按店号检查 CONTROL_ACL、FILES_ACL、INVENTORY_AND_FILES_PROBE、ACTIVATE 和 ACTIVE。NOT_READY 将在下一轮重新读取云端授权。不得把完整授权、凭据或连接串写入日志。两套 Redis 分步持久化，不提供跨实例原子事务。中断保留已准备的精确权限，未通过探测不加入活跃名单。重试必须复用原密码和身份，冲突不会覆盖。已提交但名单尚未发布时，下轮先验证审批和本店文件账号凭据指纹、权限再恢复。存在 pending 时禁止新的策略发布。授权过期需在云端复核后续签。既有身份冲突、主机故障或管理员权限异常按安全事件处理。
 
 ## 身份校验与轮换
 

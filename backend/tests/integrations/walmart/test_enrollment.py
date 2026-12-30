@@ -37,6 +37,7 @@ def grant(reg, code, number):
         version="2",
         expires=int(time.time()) + 600,
         rule=dict(kid=kid, mode="all-authorized-v3", manifest_sha256=digest),
+        files=hashlib.sha256(("file" + code).encode()).hexdigest(),
         gate=hashlib.sha256(("test-gate" + code).encode()).hexdigest(),
         replay=hashlib.sha256(("replay" + code).encode()).hexdigest(),
     )
@@ -131,16 +132,39 @@ def test_real_store_activation(monkeypatch, tmp_path):
         assert db.hget(_RATE_PREFIX + s, "counter") == b"42"
     assert db.execute_command("HPTTL", _KEYS[0], "FIELDS", 1, "policy:" + code) == [-1]
     from app.integrations.walmart import cohort
+    from app.integrations.walmart.enrollment_files import FileAccounts
     from scripts import run_walmart_enrollment as job
+
+    files = redis.Redis.from_url(os.environ["TEST_REDIS_URL"].replace(":16483/", ":16484/"))
+    assert files.dbsize() == 0 and files.acl_users() == ["default"]
+    for name in ("main", "owner"):
+        files.execute_command("ACL", "SETUSER", name, "on", ">fixture" + name, "+ping")
+    roles = FileAccounts(files, "main", "owner")
+    with pytest.raises(OwnerApprovalError):
+        FileAccounts(db, "main", "owner").check(db)
+    with pytest.raises(OwnerApprovalError):
+        FileAccounts(files, "main", "main").check(db)
+    roles.check(db)
+    for old in target["active"]:
+        roles.provision(old, grant(reg, old, "1"))
+    files.acl_save()
+    files.acl_load()
+    before = {u: files.acl_getuser(u) for u in files.acl_users() if u.endswith("-files")}
+    assert len(before) == 9
 
     # Simulate a crash after Redis CAS but before the active file rename.
     path = tmp_path / "active.json"
     job.publish(path, state)
-    job.publish(path.with_suffix(".pending"), target)
+    job.publish(path.with_suffix(".pending"), {**target, "file_proof": roles.proof(code)})
     monkeypatch.setattr(
         job, "read_snapshot", lambda p: cohort._read_owned_snapshot(p, os.geteuid())
     )
-    assert job.reconcile(db, reg, path) == target
+    files.execute_command("ACL", "SETUSER", "wmt-cn2502-files", "off")
+    with pytest.raises(OwnerApprovalError):
+        job.reconcile(db, reg, path, roles)
+    assert path.with_suffix(".pending").exists() and json.loads(path.read_text()) == state
+    files.acl_load()
+    assert job.reconcile(db, reg, path, roles) == target
     assert not path.with_suffix(".pending").exists()
     assert json.loads(path.read_text()) == target
     monkeypatch.setattr(cohort, "read_snapshot", job.read_snapshot)
@@ -151,24 +175,62 @@ def test_real_store_activation(monkeypatch, tmp_path):
     db.acl_load()
     e.provision_acl(db, code, g)
 
+    # Lose ACL SAVE between the two services. Neither a policy nor a snapshot may activate.
+    files.execute_command(
+        "ACL",
+        "SETUSER",
+        "fixture-manager",
+        "on",
+        ">testing",
+        "+info",
+        "+config|get",
+        "+acl|users",
+        "+acl|getuser",
+        "+acl|setuser",
+        "+acl|dryrun",
+    )
+    files.acl_save()
+    from app.integrations.walmart.auto_approval import mailbox_client
+
+    with mailbox_client("rediss://fixture-manager:testing@127.0.0.1:16484/0") as manager:
+        restricted = FileAccounts(manager, "main", "owner")
+        with pytest.raises(redis.exceptions.NoPermissionError):
+            job.enroll(db, reg, path, target, ("103", other), fresh, release, kid, restricted)
+        assert (
+            not db.hexists(_KEYS[0], "policy:" + other) and json.loads(path.read_text()) == target
+        )
+        files.acl_load()
+        db.acl_load()
+        assert "wmt-hk2701-files" not in files.acl_users() and "wmt-hk2701-gate" in db.acl_users()
+    # Existing conflicting hashes and overbroad ACLs must never be repaired by resetting a user.
+    files.execute_command("ACL", "SETUSER", "wmt-hk2701-files", "on", ">unrelated", "+ping")
+    conflict = files.acl_getuser("wmt-hk2701-files")
+    with pytest.raises(OwnerApprovalError):
+        roles.provision(other, fresh)
+    assert files.acl_getuser("wmt-hk2701-files") == conflict
+    files.acl_load()
+    with pytest.raises(OwnerApprovalError):
+        roles.provision(other, {**fresh, "files": g["files"]})
+
     def fail(*args):
         raise TimeoutError
 
     monkeypatch.setattr(job, "run_probe", fail)
     with pytest.raises(TimeoutError):
-        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid)
+        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid, roles)
     assert not db.hexists(_KEYS[0], "policy:" + other)
     assert len(deployed_rules(db, reg, e.rules_for(target))) == 9
     assert json.loads(path.read_text()) == target
 
     monkeypatch.setattr(job, "run_probe", lambda *args: None)
     with pytest.raises(OwnerApprovalError):
-        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid)
+        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid, roles)
     assert not db.hexists(_KEYS[0], "policy:" + other)
 
+    assert all(files.acl_getuser(u) == v for u, v in before.items())
     monkeypatch.undo()
     monkeypatch.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", "1")
-    exercise_probe(monkeypatch, tmp_path, db, reg, job, path, target, fresh, candidates)
+    exercise_probe(monkeypatch, tmp_path, db, reg, job, path, target, fresh, candidates, roles)
 
 
 @pytest.mark.parametrize("count", [8, 9, 11, 50, 100, 200])
@@ -189,6 +251,8 @@ def test_snapshot_scale(monkeypatch, count):
         dict(seller_client_sha256=None),
         dict(alias="stable"),
         dict(version="0"),
+        dict(files=""),
+        dict(files=hashlib.sha256(b"replayHK2701").hexdigest()),
         dict(expires=0),
         dict(store_id="999"),
         dict(store="HK2614"),
@@ -267,7 +331,7 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
                 validate_inventory({"payload": {"inventory": [{"storeId": "999"}]}}, "CN2502")
 
 
-def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, candidates):
+def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, candidates, roles):
     import subprocess
     from unittest.mock import patch
 
@@ -296,21 +360,11 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         "walmart:global:request_budget:v1",
         mapping={"limit": 100, "window_ms": 60000, "start_ms": 0, "last_ms": 0, "used": 0},
     )
-    files = redis.Redis.from_url(url.replace(":16483/", ":16484/"))
-    assert files.dbsize() == 0 and files.acl_users() == ["default"]
+    files = roles.client
     scope = "walmart:file-stage:v1:" + code + ":"
-
-    def stage_acl(name, write, read, *, allow=True):
-        rules = ["reset", "on", ">fixture", f"(+get ~{scope}{read}:*)"]
-        if allow:
-            rules.append(f"(+set ~{scope}{write}:*)")
-        files.execute_command("ACL", "SETUSER", name, *rules)
-
-    stage_acl("main", "upload", "download")
-    stage_acl("executor", "download", "upload")
     app_env = dict(
         FILE_STAGE_APPROVED="1",
-        FILE_STAGE_REDIS_URL="rediss://main:fixture@127.0.0.1:16484/0",
+        FILE_STAGE_REDIS_URL="rediss://main:fixturemain@127.0.0.1:16484/0",
         SCF_CVM_ROLE="test",
         SCF_TARGET_ROLE_ARN="qcs::cam::uin/1:roleName/test",
         GATEWAY_AUTHORIZATION="all-authorized-v3",
@@ -332,7 +386,7 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         "SZZSBJ_WALMART_FUNCTION_NAME": "szzsbj-walmart-hk2701-executor",
         "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-write",
         runtime.MAX_RISK_ENV: "write",
-        "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://executor:fixture@127.0.0.1:16484/0",
+        "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://wmt-hk2701-files:fileHK2701@127.0.0.1:16484/0",
         "SZZSBJ_WALMART_STORE_REPLAY": "1",
         "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
         runtime.EGRESS_MODE_ENV: "direct-vpc-protected",
@@ -389,6 +443,9 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     monkeypatch.setattr(httpx, "Client", transport)
 
     def docker(args, **opts):
+        assert opts["env"] == {"PATH": "/usr/bin:/bin"}
+        if args[1] == "inspect":
+            return subprocess.CompletedProcess(args, 0, "running szzsbj-backend:" + image_sha)
         assert args[:2] == ["/usr/bin/docker", "exec"] and args[-2:] == [
             "app.integrations.walmart.enrollment_probe",
             code,
@@ -400,7 +457,7 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     monkeypatch.setattr(subprocess, "run", docker)
 
     def enroll():
-        return job.enroll(db, reg, path, state, ("103", code), fresh, release, kid)
+        return job.enroll(db, reg, path, state, ("103", code), fresh, release, kid, roles)
 
     with pytest.raises(GatewayError):
         enroll()
@@ -426,35 +483,103 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
             else:
                 cloud[key] = value
             blocked()
-    for role, write, read in [("executor", "download", "upload"), ("main", "upload", "download")]:
-        stage_acl(role, write, read, allow=False)
+    # Wrong file identities have no permissions on the new store.
+    with patch.dict(
+        cloud,
+        {
+            "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://wmt-cn2601-files:fileCN2601@127.0.0.1:16484/0"
+        },
+    ):
         blocked()
-        stage_acl(role, write, "unrelated")
+    with patch.dict(
+        os.environ,
+        {"SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://owner:fixtureowner@127.0.0.1:16484/0"},
+    ):
         blocked()
-        stage_acl(role, write, read)
-    assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")] * 4, replies
+    assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")] * 2, replies
     calls.clear()
     from app.integrations.walmart.cohort import _read_owned_snapshot
 
     env = {
         "SZZSBJ_WALMART_ENROLL_" + k: v
         for k, v in dict(
-            ROLE="owner", ARN="qcs::cam::uin/1:roleName/owner", RELEASE=release, KID=kid
+            ROLE="owner", ARN="qcs::cam::uin/1:roleName/owner", RELEASE="follow-deployment", KID=kid
         ).items()
     }
+    image_sha = "e" * 40
+    assert job.process(candidates, db, reg, path, state, env, roles) == 1
+    assert not calls and json.loads(path.read_text()) == state
+    image_sha = release
+    # Prior enrollment attempts used a fixture store. Start this timer pass
+    # with no file executor at all and the original shared rights.
+    files.acl_deluser("wmt-hk2701-files")
+    for name in ("main", "owner"):
+        files.execute_command("ACL", "SETUSER", name, "clearselectors")
+    for old in state["active"]:
+        roles.provision(old, grant(reg, old, "1"))
+    original_roles = {
+        user: files.acl_getuser(user) for user in files.acl_users() if user.endswith("-files")
+    }
+    with patch.dict(cloud, {runtime.MAX_RISK_ENV: "read"}):
+        assert job.process(candidates, db, reg, path, state, env, roles) == 1
+        assert not db.hexists(_KEYS[0], "policy:" + code) and json.loads(path.read_text()) == state
+    files.acl_load()
+    db.acl_load()
+    assert files.acl_getuser("wmt-hk2701-files")["enabled"]
+    selectors = {name: files.acl_getuser(name)["selectors"] for name in ("main", "owner")}
     assert (
-        job.process(candidates, db, reg, path, _read_owned_snapshot(path, os.geteuid()), env) == 0
+        job.process(candidates, db, reg, path, _read_owned_snapshot(path, os.geteuid()), env, roles)
+        == 0
     )
     updated = _read_owned_snapshot(path, os.geteuid())
+    assert all(files.acl_getuser(user) == value for user, value in original_roles.items())
+    assert all(files.acl_getuser(user)["selectors"] == value for user, value in selectors.items())
     rid = replies[-1]["probe_id"]
     for direction in ("upload", "download"):
         assert 0 < files.ttl(f"{scope}{direction}:{rid}:0") <= 900
-    assert job.process(candidates, db, reg, path, updated, env) == 0
+    assert job.process(candidates, db, reg, path, updated, env, roles) == 0
     assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")]
     assert len(deployed_rules(db, reg, e.rules_for(updated))) == 10
     assert json.loads(path.read_text()) == updated
     db.acl_load()
     e.provision_acl(db, code, fresh)
+    files.acl_load()
+    roles.provision(code, fresh, verify_only=True)
+    with redis.Redis.from_url(cloud["SZZSBJ_WALMART_FILE_STAGE_REDIS_URL"]) as scoped:
+        with pytest.raises(redis.exceptions.NoPermissionError):
+            scoped.get(scope.replace(code, "CN2601") + "upload:" + rid + ":0")
+        with pytest.raises(redis.exceptions.NoPermissionError):
+            scoped.set(scope.replace(code, "HK2614") + "download:" + rid + ":0", b"blocked")
+        with pytest.raises(redis.exceptions.NoPermissionError):
+            scoped.set(scope + "upload:" + rid + ":0", b"blocked")
+        assert scoped.get(scope + "upload:" + rid + ":0")
+    with redis.Redis.from_url("rediss://owner:fixtureowner@127.0.0.1:16484/0") as owner:
+        assert owner.get(scope + "upload:" + rid + ":0")
+        with pytest.raises(redis.exceptions.NoPermissionError):
+            owner.get(scope + "download:" + rid + ":0")
+    from app.integrations.walmart import cohort
+    from app.integrations.walmart.policy_sync import sync_deployment
+
+    with patch.object(
+        cohort, "read_snapshot", lambda path: _read_owned_snapshot(path, os.geteuid())
+    ):
+        dynamic = cohort.owner_scope(e.rules_for(state), path)
+        assert set(dynamic) == set(updated["active"])
+        next_sha = "a" * 40
+
+        def check_version(old, new):
+            assert old == release and new == next_sha
+
+        for preview, expected in [(True, "PREVIEW"), (False, "CHECKPOINTED"), (True, "UNCHANGED")]:
+            receipt = sync_deployment(
+                db, reg, dynamic, release=next_sha, check_ancestry=check_version, preview=preview
+            )
+            assert (
+                receipt["stores"] == 10 and receipt["status"] == expected and not receipt["changed"]
+            )
+        assert len(deployed_rules(db, reg, dynamic)) == 10
+        image_sha = next_sha
+        e.preflight(db, updated, reg, job.deployed_release("follow-deployment"), "HK2703")
     seller = "direct-CN2601"
     with pytest.raises(GatewayError):
         job.run_probe("103", code, "2", fresh["seller_client_sha256"])
