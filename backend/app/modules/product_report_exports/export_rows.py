@@ -315,6 +315,14 @@ def application_progress(row):
     )
 
 
+def management_owner(row):
+    return (
+        str(row.get("display_owner_name") or "").strip()
+        or str(row.get("owner_ref") or "").strip()
+        or "未分配"
+    )
+
+
 def management(row):
     live = num(row.get("v44_current_target_cost_usd"))
     saved = num(row.get("target_inventory_cost_usd"))
@@ -344,7 +352,7 @@ def management(row):
         sku=row.get("local_sku"),
         msku=row.get("msku"),
         store=first(row.get("store_name"), row.get("store_id")),
-        owner=first(row.get("display_owner_name"), row.get("owner_ref")),
+        owner=management_owner(row),
         task_id=row.get("id"),
         source="运营主动申请",
         applicant=first(row.get("applicant_name"), row.get("applicant_ref")),
@@ -376,7 +384,7 @@ def matches_management(row, filters):
         and f"{row.get('source_account_ref')}::{row.get('store_id')}" not in filters.store_refs
     ):
         return False
-    if filters.owner_names and first(row.get("owner_ref"), "未分配") not in filters.owner_names:
+    if filters.owner_names and management_owner(row) not in filters.owner_names:
         return False
     if filters.status != "all" and row.get("status") != filters.status:
         return False
@@ -388,6 +396,7 @@ def matches_management(row, filters):
     }
     values = (
         list(fields.values())
+        + [management_owner(row)]
         + [row.get(k) for k in ("id", "reason", "note", "applicant_ref", "store_name", "owner_ref")]
         if filters.search_type == "all"
         else [fields.get(filters.search_type)]

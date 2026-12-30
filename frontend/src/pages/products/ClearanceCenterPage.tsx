@@ -27,7 +27,7 @@ import { ClearanceDialogs, ClearanceRulesPanel } from "./clearance/clearanceDial
 import "./ClearanceCenterPage.css";
 import { getClearanceFilterOptions, listClearanceListings, type ClearanceList, type ClearanceFilterOptions } from "./clearance/clearanceApi";
 import { fromLiveListing } from "./clearance/clearanceLiveAdapter";
-import { isSystemClearance, splitClearanceApplications, systemClearanceReason } from "./clearance/clearanceApplicationSource";
+import { applicationOwner, isSystemClearance, splitClearanceApplications, systemClearanceReason } from "./clearance/clearanceApplicationSource";
 import { listClearanceApplications, getClearanceRules, getClearanceRuleHistory, saveClearanceRules, type RuleResponse, type ClearanceApplication } from "./clearance/clearanceApi";
 import { rulesFromServer, fullRulesForSave, ruleChangeReason } from "./clearance/clearanceRulesAdapter";
 
@@ -190,7 +190,7 @@ export default function ClearanceCenterPage({page,permissions}:{page:NavigationP
     qty:app.approved_qty??app.requested_qty,sold:Number(app.sold_qty)||0,removed:0,disposed:0}],
   status:app.status==="pending"?"pending":app.status==="running"?"running":
     app.status==="rejected"?"rejected":app.status==="cancelled"?"cancelled":"done",
-  reason:systemClearanceReason(app)??app.reason,methods:app.methods_json,owner:app.owner_ref??"未分配",
+  reason:systemClearanceReason(app)??app.reason,methods:app.methods_json,owner:applicationOwner(app),
   requester:app.applicant_ref,approver:"",date:app.submitted_at?.slice(0,10)??"",
   due:app.planned_completion_date??"",submitted:app.submitted_at??"",remark:app.note,source:isSystemClearance(app)?"auto" as const:"manual" as const,
   history:[],version:app.version,ruleVersion:app.rule_version,
@@ -303,10 +303,15 @@ export default function ClearanceCenterPage({page,permissions}:{page:NavigationP
  // Its registry includes only a page of Listings and cannot resolve every
  // historic Item ID, which is why one product happened to work and another did not.
  const scopedApplications=tab==="system"?applicationGroups.system:applicationGroups.manual;
+ // Historical applications can outlive the WFS inventory used by analysis facets.
+ const ownerOptions=useMemo(()=>tab==="analysis"?filterOptions.owners:
+   [...new Set(scopedApplications.map(applicationOwner))]
+     .sort((a,b)=>a.localeCompare(b,"zh-CN")).map(value=>({value,label:value})),
+ [tab,filterOptions.owners,scopedApplications]);
  const scopedTasks=useMemo(()=>realTasks.filter(t=>t.source===(tab==="system"?"auto":"manual")),[realTasks,tab]);
  const managementDisplayRows=useMemo(()=>scopedApplications.filter(app=>{
    if(filters.store.length && !filters.store.includes(`${app.source_account_ref}::${app.store_id}`))return false;
-   if(filters.owner.length && !filters.owner.includes(app.owner_ref||"未分配"))return false;
+   if(filters.owner.length && !filters.owner.includes(applicationOwner(app)))return false;
    if(filters.status!=="all" && app.status!==filters.status)return false;
    const q=filters.query.trim().toLowerCase();
    if(!q)return true;
@@ -314,7 +319,7 @@ export default function ClearanceCenterPage({page,permissions}:{page:NavigationP
      sku:app.local_sku||"",msku:app.msku||"",item:app.item_id,name:app.display_product_name||"",
    };
    if(searchType!=="all")return (fields[searchType]||"").toLowerCase().includes(q);
-   return [app.id,app.reason,systemClearanceReason(app),app.note,app.applicant_ref,app.store_name,app.owner_ref,
+   return [app.id,app.reason,systemClearanceReason(app),app.note,app.applicant_ref,app.store_name,applicationOwner(app),app.owner_ref,
      ...Object.values(fields)].some(value=>(value||"").toLowerCase().includes(q));
  }).sort((a,b)=>(b.submitted_at||"").localeCompare(a.submitted_at||"")),
  [scopedApplications,filters,searchType]);
@@ -369,7 +374,7 @@ const metrics=useMemo(():ManagementStatCardItem<string>[]=>{
      {showStats&&<ManagementStatCards ariaLabel={tab==="analysis"?"清货分析统计":tab==="system"?"系统清货统计":"清货管理统计"} cards={metrics} activeKey={activeStat} onCardClick={onStat}/>}
      <div className="clearance-toolbar">
       <ReportFacetSelect ariaLabel="选择店铺" mode="multiple" placeholder="全部店铺" unit="家店铺" value={filters.store} onChange={v=>changeFilter({store:Array.isArray(v)?v:[]})} options={filterOptions.stores}/>
-      <ReportFacetSelect ariaLabel="选择负责人" mode="multiple" placeholder="全部负责人" unit="位负责人" value={filters.owner} onChange={v=>changeFilter({owner:Array.isArray(v)?v:[]})} options={filterOptions.owners}/>
+      <ReportFacetSelect ariaLabel="选择负责人" mode="multiple" placeholder="全部负责人" unit="位负责人" value={filters.owner} onChange={v=>changeFilter({owner:Array.isArray(v)?v:[]})} options={ownerOptions}/>
       {tab==="analysis"?<><ReportFacetSelect ariaLabel="风险等级" mode="multiple" placeholder="全部风险" unit="个等级" value={filters.risk} onChange={v=>changeFilter({risk:Array.isArray(v)?v:[]})} options={filterOptions.risks}/><Select aria-label="排序方式" value={filters.sort} onChange={v=>changeFilter({sort:v})} options={[{value:"risk",label:"风险优先"},{value:"age",label:"库龄最高"},{value:"value",label:"库存成本最高"},{value:"sales",label:"销量最低"}]}/></>:<Select aria-label="清货状态" value={filters.status} onChange={v=>changeFilter({status:v})} options={[{value:"all",label:"全部状态"},...Object.entries({pending:"待审批",supplement:"待补资料",ready:"待执行",running:"执行中",paused:"已暂停",done:"已完成",rejected:"已驳回",cancelled:"已撤回"}).map(([value,label])=>({value,label}))]}/>}
       <div className={`clearance-search-row${tab==="analysis"?" clearance-search-row--period":""}`}>
       <ConnectedSearch typeAriaLabel="清货搜索范围" typeOptions={[{value:"all",label:"全部"},{value:"sku",label:"SKU"},{value:"msku",label:"MSKU"},{value:"item",label:"商品 ID"},{value:"name",label:"品名"}]} typeValue={searchType} onTypeChange={value=>{setSearchType(value);changeFilter({query:searchDraft});}} inputAriaLabel="搜索清货记录" inputPlaceholder={tab==="analysis"?"搜索 SKU / MSKU / 商品ID / 品名":"搜索清货单号 / SKU / 申请说明"} inputValue={searchDraft} onInputChange={setSearchDraft} onSearch={()=>{changeFilter({query:searchDraft});if(tab==="analysis")void loadLive(1,remoteSize,searchDraft);}}/>

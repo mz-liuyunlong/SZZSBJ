@@ -144,7 +144,8 @@ async function prepare(page: Page, initialVersion = 1) {
         local_sku: item.sku,
         msku: item.msku,
         store_name: item.store_name,
-        owner_ref: item.owner_name,
+        owner_ref: "uid-42",
+        display_owner_name: "历史运营",
         requested_qty: payload.qty,
         approved_qty: null,
         sold_qty: 0,
@@ -164,7 +165,11 @@ async function prepare(page: Page, initialVersion = 1) {
       });
       data = { id, approval_id: "mock-approval-001", status: "pending" };
     } else if (pathname === "/api/clearance/applications") {
-      data = { items: [...applications], total: applications.length, page: 1, page_size: 100 };
+      const items = applications.length ? [...applications, {
+        ...applications[0], id: "other-application", item_id: "888888", local_sku: "OTHER-SKU",
+        owner_ref: "uid-43", display_owner_name: "其他运营",
+      }] : [];
+      data = { items, total: items.length, page: 1, page_size: 100 };
     } else if (pathname.startsWith("/api/clearance/applications/")) {
       const id = pathname.slice("/api/clearance/applications/".length);
       data = { application: applications.find(app => app.id === id), current: item, events: [] };
@@ -242,7 +247,15 @@ test("manual single-Item WFS application submits only through the scoped real AP
 
   await page.getByRole("tab", { name: /清货管理/ }).click();
   await expect(page.getByRole("region", { name: "清货管理表格" })).toContainText(item.sku);
-  await expect(page.getByRole("region", { name: "清货管理表格" })).toContainText("待审批");
+  const table = page.getByRole("region", { name: "清货管理表格" });
+  await expect(table).toContainText("待审批");
+  await expect(table).toContainText("历史运营");
+  await expect(table).toContainText("其他运营");
+  await page.getByRole("combobox", { name: "选择负责人" }).click();
+  await page.getByLabel("选择负责人选项：历史运营").click();
+  await page.getByRole("button", { name: "确定" }).click();
+  await expect(table).not.toContainText("其他运营");
+  await expect(table).toContainText(item.sku);
 });
 
 test("rules first-save through PUT, preserve hidden fields, and survive page reload", async ({ page }) => {
