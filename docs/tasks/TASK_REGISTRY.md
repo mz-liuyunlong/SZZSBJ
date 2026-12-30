@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ADS-GROUP-1230 | SP 广告组商品 ID | 后端工程师 | review | SZZSBJ-ads-group-item-ids-1230 | feat/ads-group-item-ids-1230 | a869862c | PRPs/ads-group-items.md | 广告组查询、投放管理、测试、文档 | — | — | 本地 PostgreSQL、Vitest、Playwright | active | 未部署 | 评审 | .planning/current/ads-group-items/CODEX_HANDOFF.md |
 | FIN-OR-FIXED-AVG | 订单审核固定值三个月均值预填 | 后端工程师 | review | review-fixed-avg | docs/order-review-fixed-avg | 4b57dc36 | PRPs/order-review-fixed-average.md | 订单行查询、订单审核页、相关测试及文档 | — | — | 隔离库、Vitest、Playwright | active | 无历史回写、未上线 | 评审 | docs/delivery/order-review-fixed-average/CODEX_HANDOFF.md |
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |

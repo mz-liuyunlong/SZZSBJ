@@ -120,6 +120,7 @@ export const apiDocModules: ApiDocModule[] = [
         ["GET", "/api/sales/review-accelerator/summary", "评价加速器（全店）", "page:sales:review-accelerator:view，同角色全店、全部来源"],
         ["GET", "/api/sales/review-accelerator/options", "评价加速器（全店）", "page:sales:review-accelerator:view，同角色全店、全部来源"],
         ["GET", "/api/sales/review-accelerator/items/export", "导出评价加速器", "评价查看 + action:sales:review-accelerator:export，同角色全店、全部来源"],
+        ["GET", "/api/ads/ad-groups/items", "SP 广告组对应商品 ID", "page:ads:campaigns:view，同角色来源账号及店铺范围"],
         ["GET", "/api/ads/sem/billing", "SEM账单（全店）", "page:ads:sem-billing:view，同角色全店、全部来源"],
         ["GET", "/api/ads/sem/campaigns", "SEM广告活动（全店）", "page:ads:sem-campaigns:view，同角色全店、全部来源"],
         ["GET", "/api/ads/sem/freshness", "SEM 元数据", "SEM 活动或账单，同角色全店、全部来源"],
