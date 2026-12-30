@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select, text, tuple_
@@ -250,11 +250,13 @@ def _plan_sales_dates(row, today):
     start = submitted + timedelta(days=1)
     if row.get("status") == "running":
         end = today
-    elif row.get("status") == "done":
+    elif row.get("status") in {"done", "expired"}:
         finished = as_la_day(row.get("finished_at"))
         end = min(today, finished) if finished is not None else None
     else:
         end = None
+    if end and row.get("status") == "expired" and row.get("planned_completion_date"):
+        end = min(end, date.fromisoformat(row["planned_completion_date"]))
     return start, end if end is not None and end >= start else None
 
 

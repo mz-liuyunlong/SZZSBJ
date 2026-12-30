@@ -18,4 +18,4 @@ def can_resume_lifecycle(session: Session, listing) -> bool:
     """),
         {"account": listing.source_account_ref, "store": listing.store_id, "item": listing.item_id},
     ).scalar_one_or_none()
-    return status == "done"
+    return status in {"done", "expired"}

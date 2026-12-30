@@ -1075,7 +1075,47 @@ def review_application(
     return {"id": str(app_id), "status": status, "approved_qty": qty, "latest_available": available}
 
 
-def _sales_since_approval(session: Session, row: dict) -> float | None:
+def _reconcile_window(storage: Session, row: dict) -> tuple[date, bool]:
+    today = la_today()
+    if row["status"] != "running":
+        return today, False
+    saved = application_saved_metadata(storage, [row])[str(row["id"])]
+    due = saved["planned_completion_date"]
+    if due and date.fromisoformat(due) <= today:
+        return date.fromisoformat(due), True
+    return today, False
+
+
+def _finish_reconciliation(storage, row, actor, available, sold, due):
+    if row["status"] != "running":
+        return row["status"]
+    status = "done"
+    if available == 0:
+        reason = "库存已售罄，无须继续清货"
+    elif sold is not None and sold >= int(row["approved_qty"]):
+        reason = "实际销量达到审批目标"
+    elif due:
+        status = "expired"
+        reason = "已到计划截止日，未确认达标"
+    else:
+        return "running"
+    storage.execute(
+        text("""
+        UPDATE biz_clearance_applications
+          SET status=:status,finished_at=now(),finished_by=:actor,finish_reason=:reason,
+              version=version+1,updated_at=now() WHERE id=:id AND status='running'
+        """),
+        {"id": row["id"], "actor": actor, "reason": reason, "status": status},
+    )
+    _event(
+        storage, row["id"], status, actor, {"available": available, "sold": sold, "reason": reason}
+    )
+    return status
+
+
+def _sales_since_approval(
+    session: Session, row: dict, *, through: date | None = None
+) -> float | None:
     if row["approved_date_la"] is None:
         return None
     sales_rows = (
@@ -1091,7 +1131,7 @@ def _sales_since_approval(session: Session, row: dict) -> float | None:
                 "store": row["store_id"],
                 "item": row["item_id"],
                 "start": row["approved_date_la"],
-                "end": la_today(),
+                "end": through or la_today(),
             },
         )
         .mappings()
@@ -1137,7 +1177,8 @@ def reconcile_application(
         session, row["source_account_ref"], row["store_id"], row["item_id"], accounts
     )
     available = current_available(session, listing)
-    sold = _sales_since_approval(session, row)
+    through, due = _reconcile_window(session, row)
+    sold = _sales_since_approval(session, row, through=through)
     changed = sold is not None and abs(float(row["sold_qty"]) - sold) > 0.0001
     if changed:
         session.execute(
@@ -1154,27 +1195,11 @@ def reconcile_application(
             actor,
             {"previous": float(row["sold_qty"]), "sold": sold},
         )
-    done = row["status"] == "running" and (
-        available == 0 or (sold is not None and sold >= int(row["approved_qty"]))
-    )
-    if done:
-        session.execute(
-            text("""
-            UPDATE biz_clearance_applications
-              SET status='done',finished_at=now(),finished_by=:actor,finish_reason=:reason,
-                  version=version+1,updated_at=now() WHERE id=:id AND status='running'
-        """),
-            {
-                "id": app_id,
-                "actor": actor,
-                "reason": "库存已售罄，无须继续清货" if available == 0 else "实际销量达到审批目标",
-            },
-        )
-        _event(session, app_id, "done", actor, {"available": available, "sold": sold})
+    status = _finish_reconciliation(session, row, actor, available, sold, due)
     session.commit()
     return {
         "id": str(app_id),
-        "status": "done" if done else row["status"],
+        "status": status,
         "sold_qty": sold if sold is not None else float(row["sold_qty"]),
         "approved_qty": row["approved_qty"],
     }
@@ -1253,7 +1278,7 @@ def list_applications(
     where = "a.source_account_ref=ANY(:accounts)"
     if status is not None:
         if status == "approved":
-            where += " AND a.status IN ('running','done')"
+            where += " AND a.status IN ('running','done','expired')"
         elif status == "pending":
             where += " AND a.status='pending'"
         elif status == "rejected":
@@ -1328,19 +1353,22 @@ def application_detail(
 def batch_reconcile_running(session: Session, accounts: frozenset[str] | None = None) -> dict:
     params = {}
     q = (
-        "SELECT id,source_account_ref FROM biz_clearance_applications "
+        "SELECT id,source_account_ref,applicant_ref,note FROM biz_clearance_applications "
         "WHERE status='running' ORDER BY id"
     )
     if accounts is not None:
         q = (
-            "SELECT id,source_account_ref FROM biz_clearance_applications "
+            "SELECT id,source_account_ref,applicant_ref,note FROM biz_clearance_applications "
             "WHERE status='running' AND source_account_ref=ANY(:accounts) ORDER BY id"
         )
         params["accounts"] = list(accounts)
     rows = session.execute(text(q), params).mappings().all()
+    from app.modules.listing_rule_config.decision_reversal import is_forced_application
+
+    rows = [row for row in rows if not is_forced_application(row)]
     finished = 0
     for row in rows:
         result = reconcile_application(session, row["id"], frozenset({row["source_account_ref"]}))
-        if result["status"] == "done":
+        if result["status"] in {"done", "expired"}:
             finished += 1
     return {"checked": len(rows), "finished": finished}
