@@ -179,7 +179,7 @@ export function ClearanceLiveManagementTable({rows,state,onPage,total,onTask,loa
         return <span title="当前和申请快照均缺少可核实的采购+头程成本，未生成估算金额">—</span>;
       }
       case "plannedStart":return <span title="按申请提交时的美国洛杉矶日期，默认次日开始；非独立保存的计划日期">{v50DisplayDate(row.plan_start_date_la??v50PlannedStart(row.submitted_at))}</span>;
-      case "due":return <span title={row.planned_completion_date?"申请时保存的计划完成日期":"申请列表及详情未返回已保存的计划完成日期；需检查后端持久化"}>{v50DisplayDate(row.planned_completion_date)}</span>;
+      case "due":return <span title={row.planned_completion_date?"当前计划完成日期":"申请列表及详情未返回已保存的计划完成日期；需检查后端持久化"}>{v50DisplayDate(row.planned_completion_date)}</span>;
       case "status":return <Tag color={statusColor[row.status]||"default"}>{statusLabel[row.status]||row.status}</Tag>;
       case "submitted":return row.submitted_at
         ? new Date(row.submitted_at).toLocaleString("zh-CN",{timeZone:"America/Los_Angeles",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})

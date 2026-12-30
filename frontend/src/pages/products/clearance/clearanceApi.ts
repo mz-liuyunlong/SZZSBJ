@@ -151,8 +151,10 @@ export async function submitClearanceApplication(payload: {
 export async function cancelClearanceApplication(id: string, note = "") {
   return (await backendRequest<{id:string;status:string}, null>(`/api/clearance/applications/${encodeURIComponent(id)}/cancel`, json({ note }))).data;
 }
-export async function reviewClearanceApplication(id: string, expectedVersion: number, decision: "approved"|"rejected", note: string) {
-  return (await backendRequest<{id:string;status:string;approved_qty:number|null;latest_available:number}, null>(`/api/clearance/applications/${encodeURIComponent(id)}/review`, json({ expected_version: expectedVersion, decision, note }))).data;
+export async function reviewClearanceApplication(id: string, expectedVersion: number, decision: "approved"|"rejected", note: string,
+  plan?: { approved_qty: number; planned_completion_date?: string },
+) {
+  return (await backendRequest<{id:string;status:string;approved_qty:number|null;latest_available:number}, null>(`/api/clearance/applications/${encodeURIComponent(id)}/review`, json({ expected_version: expectedVersion, decision, note, ...plan }))).data;
 }
 export async function completeClearanceApplication(id: string, note: string) {
   return (await backendRequest<{id:string;status:string}, null>(`/api/clearance/applications/${encodeURIComponent(id)}/complete`, json({ note }))).data;

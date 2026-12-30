@@ -7,7 +7,7 @@ never updates any 15432 entity and commits ONLY to the verified 55433 session.
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, text
@@ -394,6 +394,8 @@ def application_detail(
     )
     if isinstance(snapshot, dict):
         app["planned_completion_date"] = snapshot.get("planned_completion_date")
+    for event in result["events"]:
+        original.apply_event_date(app, event)
     # CLEARANCE_APPROVAL_DISPLAY_V55: page display names are business product names,
     # never the (possibly English) Walmart Listing title. Read-only enrichment.
     if read is write:
@@ -515,10 +517,21 @@ def review_application(
     decision: str,
     note: str,
     expected_version: int,
+    *,
+    approved_qty: int | None = None,
+    due: date | None = None,
 ) -> dict:
     if read is write:
         return original.review_application(
-            read, app_id, accounts, actor, decision, note, expected_version
+            read,
+            app_id,
+            accounts,
+            actor,
+            decision,
+            note,
+            expected_version,
+            approved_qty=approved_qty,
+            due=due,
         )
     if decision not in {"approved", "rejected"} or (decision == "rejected" and not note.strip()):
         original.invalid(422)
@@ -551,7 +564,9 @@ def review_application(
     available = original.current_available(read, listing)
     if available is None:
         original.invalid()
-    qty = None
+    qty, changes = original.review_terms(
+        decision, int(row["requested_qty"]), available, approved_qty, due
+    )
     if available == 0:
         status, approval_status = "stock_closed", "withdrawn"
         write.execute(
@@ -573,7 +588,6 @@ def review_application(
             {"id": app_id},
         )
     else:
-        qty = min(int(row["requested_qty"]), available)
         status, approval_status = "running", "approved"
         now = datetime.now(UTC)
         write.execute(
@@ -629,7 +643,7 @@ def review_application(
         app_id,
         status,
         actor,
-        {"approved_qty": qty, "latest_available": available, "decision": decision},
+        {**changes, "approved_qty": qty, "latest_available": available, "decision": decision},
     )
     original._approval_event(
         write,
@@ -637,7 +651,7 @@ def review_application(
         approval_status,
         actor,
         note,
-        {"approved_qty": qty, "latest_available": available},
+        {**changes, "approved_qty": qty, "latest_available": available},
     )
     write.commit()
     return {

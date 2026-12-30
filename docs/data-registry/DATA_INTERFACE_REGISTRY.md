@@ -986,3 +986,7 @@ PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_
 ## 每日销售个人列模板 #646
 
 GET / PUT / DELETE `/api/sales/daily-sales/table-views`，使用 `page:sales:daily-sales:view` 和登录主体本人范围。应用状态 NEW_SYSTEM_OWNED，复用 user_table_views，页面 sales_daily_sales。仅保存列键顺序、模板名称及必要元数据。无业务数据、外部同步、浏览器双写或迁移。参见[接口与接入说明](../api/account-table-views.md)和[来源决策](../data-sources/decisions/sales-daily-table-views-decision.md)。
+
+### 清货单条审批调整（2026-12-30）
+
+[POST /api/clearance/applications/{application_id}/review](../api/clearance-review-plan.md) 沿用清货审批权限和店铺范围。批准数量取 biz_clearance_applications.approved_qty，计划日期优先取 biz_clearance_events 的 running 事件，缺失时沿用申请快照或 submitted 事件。
