@@ -30,8 +30,10 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, true
 from sqlalchemy.orm import Session
@@ -871,7 +873,11 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
         _finish(job, "pii_blocked", now, "WFS_REPORT_PII_BLOCKED")
         return "pii_blocked"
     if job.report_type == STORAGE:
+        from app.modules.wfs_fees.report_sync.storage_periods import check_boundary
+
         mismatch: list[str] = []
+        total = Decimal(0)
+        parsed_files = 0
         for _, content in files:
             try:
                 report = parse(
@@ -883,6 +889,19 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
             except ParseError:
                 continue  # 交给导入拒收，原因原样给财务
             mismatch.extend(storage_days_check(report))
+            total += sum((line.amount_usd for line in report.lines), Decimal(0))
+            parsed_files += 1
+        if not mismatch and parsed_files == len(files) and files:
+            mismatch.extend(
+                check_boundary(
+                    session,
+                    job.store_id,
+                    job.period_start,
+                    job.period_end,
+                    now.astimezone(ZoneInfo("America/Los_Angeles")).date(),
+                    total,
+                )
+            )
         if mismatch:
             job.warnings = receipt.timed_out(job) + warning_entries(mismatch)
             _finish(job, "failed", now, "WFS_STORAGE_DAYS_MISMATCH")
