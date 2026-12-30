@@ -11,7 +11,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.data_pages.models import WalmartListingDimension
-from app.modules.warehouse_wfs.anomaly_detection import WfsSalesEvidence, detect_wfs_anomalies
+from app.modules.warehouse_wfs.anomaly_detection import (
+    REVIEW_FLOOR,
+    WfsSalesEvidence,
+    detect_wfs_anomalies,
+)
 from app.modules.warehouse_wfs.auto_case_writer import (
     CaseDisplayCache,
     create_wfs_case,
@@ -221,6 +225,35 @@ def detect_store_from_persisted_evidence(
             skipped += 1
             continue
         candidate = detection.candidates[0]
+        review_only = candidate.rule_version.startswith(REVIEW_FLOOR)
+        if persist_evidence and not backtest:
+            from sqlalchemy.dialects.postgresql import insert
+
+            from app.modules.warehouse_wfs.models import WfsFeeReviewFloor
+
+            for review in (candidate,) if review_only else detection.additional_reviews:
+                session.execute(
+                    insert(WfsFeeReviewFloor)
+                    .values(
+                        collection_id=collection.id,
+                        item_id=item_id,
+                        msku=actual.msku,
+                        minimum_usd=review.theoretical_overcharge,
+                        sample_orders=review.sample_orders,
+                        sample_units=review.sample_units,
+                        ceiling_usd=review.standard_unit_fee,
+                        latest_settlement_date=review.latest_settlement_date,
+                        evidence_status=review.evidence_status,
+                        rule_version=review.rule_version,
+                        detected_at=executed_at,
+                    )
+                    .on_conflict_do_nothing()
+                )
+        if review_only:
+            candidates += 1
+            if not detection.unresolved_price:
+                review_required += 1
+            continue
         case_candidate = candidate
         if candidate.case_eligible and not backtest:
             from dataclasses import replace

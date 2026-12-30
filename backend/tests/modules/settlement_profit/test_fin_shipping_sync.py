@@ -170,6 +170,7 @@ class FakeLingxing:
     def __init__(self) -> None:
         self.list_pages: dict[tuple[str, int], JsonValue] = {}
         self.details: dict[str, JsonValue] = {}
+        self.statement_pages: dict[int, JsonValue] = {}
         self.wms_pages: dict[tuple[str, int], JsonValue] = {}
         self.calls: list[tuple[str, ...]] = []
 
@@ -214,6 +215,15 @@ class FakeLingxing:
         self.calls.append(("detail", kw["store_id"], kw["shipping_list_code"]))
         body = self.details.get(kw["shipping_list_code"], detail_body([]))
         return self._envelope(FIN_SHIPPING_DETAIL_SYNC_SPEC.endpoint_path, body, kw, 1)
+
+    def fetch_inbound_page(self, **kw: Any) -> LingxingRawEnvelope:
+        body = kw["body"]
+        assert body["wids"] == "101" and body["sub_types"] == "3801"
+        assert body["start_date"] <= "2026-11-12" < body["end_date"]
+        self.calls.append(("statement", body["wids"], str(body["offset"])))
+        return self._envelope(
+            kw["api_path"], self.statement_pages[body["offset"]], dict(kw, store_id=STORE_A), 1
+        )
 
     def fetch_fin_wms_order_page(self, **kw: Any) -> LingxingRawEnvelope:
         self.calls.append(("wms", kw["store_id"], str(kw["page_no"])))
@@ -1134,3 +1144,65 @@ def test_fin_sync_kicks_only_after_pages_enqueued_their_periods(
         assert (kicks, kick_failed) == ([], [])
         assert len(manual) == 1
         assert manual[0].safe_details == {"msku_keys": 0, "order_keys": 0, "unresolved_rows": 1}
+
+
+def test_overseas_statement_refresh_and_incomplete_pages(session: Session) -> None:
+    from app.modules.settlement_profit.order_review.calc import _outbound_of
+
+    add_stores(session)
+    interface = governed(session, FIN_WMS_OUTBOUND_SYNC_SPEC)
+    client = FakeLingxing()
+    order = dict(wms_row("WO1"), wid=101, warehouse_type=3)
+    client.wms_pages[STORE_A, 1] = wms_body(
+        [order, dict(wms_row("WO2", status=4), wid=101, warehouse_type=3)]
+    )
+    entry = dict(
+        statement_id="s1",
+        wid=101,
+        sub_type=3801,
+        order_sn="WO1",
+        sku="SYN",
+        product_total="-2",
+        single_cg_price="56.0000",
+        head_stock_price="27.28",
+        single_fee_cost="9",
+        opt_real_name="private",
+    )
+    lock = dict(entry, statement_id="lock", sub_type=99, product_total="0")
+    other = dict(entry, statement_id="other", sku="OTHER")
+    client.statement_pages = {0: wms_body([lock, other], total=3), 2: wms_body([entry], total=3)}
+
+    def current():
+        session.expire_all()
+        obj = session.scalars(
+            select(FinWmsOutboundOrder).where(FinWmsOutboundOrder.outbound_order_no == "WO1")
+        ).one()
+        return _outbound_of(obj).items[0]
+
+    assert wms_result(session, interface, client).status == "succeeded"
+    assert [c for c in client.calls if c[0] == "statement"] == [
+        ("statement", "101", "0"),
+        ("statement", "101", "2"),
+    ]
+    item = current()
+    assert (item.purchase_cny, item.head_cny, item.statement_ids) == (
+        Decimal("56"),
+        Decimal("27.28"),
+        ("s1",),
+    )
+    assert wms_result(session, interface, client).affected.is_empty()
+    client.statement_pages = {0: wms_body([dict(entry, head_stock_price="25")])}
+    assert wms_result(session, interface, client).affected.orders == {(STORE_A, "PWO1")}
+    assert current().head_cny == Decimal("25")
+    client.statement_pages = {0: wms_body([entry], total=2), 1: wms_body([entry], total=2)}
+    order["product_info"][0]["apportion_freight"] = "5.00"
+    assert wms_result(session, interface, client).status == "failed"
+    assert current().head_cny == Decimal("25")
+    assert current().apportion_freight == Decimal("5")
+    client.statement_pages = {0: wms_body([dict(entry, wid=102)])}
+    assert wms_result(session, interface, client).status == "failed"
+    assert current().head_cny == Decimal("25")
+    client.statement_pages = {0: wms_body([dict(entry, product_total="-1")])}
+    assert wms_result(session, interface, client).status == "succeeded"
+    assert current().purchase_cny is None
+    assert current().apportion_freight == Decimal("5")

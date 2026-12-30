@@ -247,6 +247,51 @@ def test_line_filters_fulfillment_source_and_search(session: Session) -> None:
             count(**bad)
 
 
+def test_seller_statement_is_a_document_and_refreshes_cost_only(session: Session) -> None:
+    base.seed_period(session)
+    base.seed_bill(session, base.SALE[:2], fulfillment="Seller Fulfilled")
+    base.seed_listing(session)
+    base.seed_fx(session)
+    base.seed_outbound_and_entry(session)
+    session.flush()
+    calculator = OrderReviewCalculator(session, source_account_ref=base.ACCOUNT)
+    before = calculator.recalc_period(STORE, base.PERIOD)
+    original = base.current_lines(session)[0]
+    assert original.purchase_cny is original.head_cny is None
+    assert original.last_leg_cny == Decimal("14.4")
+    order = session.scalars(select(base.FinWmsOutboundOrder)).one()
+    order.items = [
+        dict(
+            order.items[0],
+            seller_statement=dict(
+                wid="warehouse",
+                sku=base.LOCAL_SKU,
+                currency_code="CNY",
+                statement_ids=["s1"],
+                single_cg_price="56",
+                head_stock_price="27.28",
+            ),
+        )
+    ]
+    session.flush()
+    result = calculator.recalc_period(STORE, base.PERIOD, skip_if_fingerprint=before.fingerprint)
+    assert result.lines_new_version == 1 and result.pending == 1
+    line = base.current_lines(session)[0]
+    assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
+        Decimal("56"),
+        Decimal("27.28"),
+        Decimal("14.4"),
+    )
+    assert line.cost_total_cny == Decimal("97.68")
+    assert line.reasons == ["self_fulfilled"]
+    assert (
+        service.list_lines(
+            session, filters=service.LineFilters(has_source="yes"), page=1, page_size=10
+        )[1]
+        == 1
+    )
+
+
 def test_has_source_no_and_mixed_segments(session: Session) -> None:
     """有一段是固定值的行算无源单；混合行（发货单 + 固定值）也算无源单。"""
     review = prepare_pending(session)

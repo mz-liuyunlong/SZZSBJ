@@ -5,7 +5,7 @@ from decimal import ROUND_DOWN, Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -73,7 +73,15 @@ def refresh_for_retry(access, job):
         job.snapshot = fresh
 
 
-Price = Annotated[Decimal, Field(gt=0, max_digits=10, decimal_places=2)]
+def price_ending(value: Decimal) -> Decimal:
+    if int(value * 100) % 10 != 9:
+        raise ValueError("售价小数第二位须为 9")
+    return value
+
+
+Price = Annotated[
+    Decimal, Field(gt=0, max_digits=10, decimal_places=2), AfterValidator(price_ending)
+]
 
 
 class Line(Strict):

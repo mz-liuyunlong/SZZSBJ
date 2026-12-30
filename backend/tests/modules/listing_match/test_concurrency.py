@@ -71,7 +71,7 @@ def test_parallel_max_batch_and_worker_isolation(factory, monkeypatch):
                     source_id="1",
                     item_id=row.item_id,
                     msku=row.local_sku + "-1U",
-                    price=30,
+                    price=30.09,
                     quantity=15,
                     destinations=targets,
                 )

@@ -139,8 +139,13 @@ def _wfs_in(row: Any, approved: set[str]) -> WfsLineIn:
 
 def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMonthInputs:
     settings = load_settings(session, bill_month=bill_month)
+    archived = {}
     periods = sources.month_periods(
-        session, store_id=store_id, bill_month=bill_month, cutoff_day=settings.bill_month_cutoff_day
+        session,
+        archived=archived,
+        store_id=store_id,
+        bill_month=bill_month,
+        cutoff_day=settings.bill_month_cutoff_day,
     )
     from app.modules.settlement_profit.store_month.wfs_gate import approved_periods
 
@@ -205,7 +210,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     windows = [(p.start, p.end) for p in periods if p.start and p.end]
     first = min((w[0] for w in windows), default=None)
     last = max((w[1] for w in windows), default=None)
-    plan, sem = fee_periods.load(session, store_id, bill_rows)
+    plan, sem = fee_periods.load(session, store_id, bill_rows, archived=archived)
     requested = set(plan.offsite)
     if plan.billing:
         requested.update(plan.billing.requested())

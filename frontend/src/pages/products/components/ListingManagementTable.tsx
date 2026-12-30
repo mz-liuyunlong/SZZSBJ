@@ -1027,6 +1027,12 @@ function ListingManagementTable({
                 label: "设置标签",
                 onClick: onBatchSetTags,
               },
+              ...(onCrossSell ? [{
+                key: "batch-match",
+                label: "批量跟卖",
+                disabled: !selectedRowKeys.length,
+                onClick: () => onCrossSell(),
+              }] : []),
               {
                 key: "batch-archive",
                 label: "批量归档",
@@ -1047,9 +1053,6 @@ function ListingManagementTable({
               },
             ]}
           />
-          {onCrossSell && selectedRowKeys.length > 0 && (
-            <Button type="primary" size="small" onClick={() => onCrossSell()}>批量跟卖</Button>
-          )}
           </Space>
         )}
       />

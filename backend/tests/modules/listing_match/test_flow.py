@@ -277,7 +277,7 @@ def test_pg_dedup_and_scope(monkeypatch):
                         source_id="1",
                         item_id="12345",
                         msku="X-1U",
-                        price=Decimal("41.38"),
+                        price=Decimal("41.39"),
                         quantity=15,
                         overrides={"3": Decimal("39.99")},
                         destinations={"2": "HK2615", "3": "HK2614"},
@@ -303,7 +303,7 @@ def test_pg_dedup_and_scope(monkeypatch):
                 db.execute(
                     select(Match.target_id, Match.price).where(Match.status == "running")
                 ).all()
-            ) == {"2": Decimal("41.38"), "3": Decimal("39.99")}
+            ) == {"2": Decimal("41.39"), "3": Decimal("39.99")}
             # Closing the browser between steps must not prevent a fresh worker resuming.
             from sqlalchemy.orm import sessionmaker
 
@@ -502,3 +502,15 @@ def test_refresh_rechecks_identity_and_preserves_history(monkeypatch):
     item = body["SupplierItem"][0]
     assert next(iter(item["Visible"].values()))["brand"] == "Fixed"
     assert item["TradeItem"]["each"]["eachDepth"] == 22.0
+
+
+def test_new_price_ends_in_nine():
+    from pydantic import TypeAdapter, ValidationError
+
+    from app.modules.listing_match.service import Price
+
+    adapter = TypeAdapter(Price)
+    assert adapter.validate_python("41.39") == Decimal("41.39")
+    for price in ("41.38", "41.90", "41.399"):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(price)

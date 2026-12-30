@@ -79,6 +79,9 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
           },
         ],
         total: 1,
+        counts: { all: 1, failed: 1 },
+        stores: ["HK2614"],
+        actors: ["验收"],
       });
     if (path.endsWith("/retry")) {
       expect(route.request().postDataJSON().confirmed).toBe(true);
@@ -91,15 +94,26 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
   await page.getByRole("button", { name: "跟卖", exact: true }).first().click();
   const dialog = page.getByRole("dialog").last();
   await expect(dialog.getByLabel("sku1 跟卖MSKU")).toHaveValue("sku1-1U");
-  await expect(dialog.getByLabel("sku1 跟卖售价")).toHaveValue("41.38");
+  await expect(dialog.getByLabel("sku1 跟卖售价")).toHaveValue("41.39");
   await expect(dialog.getByRole("checkbox", { name: /HK2615/ })).toBeDisabled();
   await dialog.getByText("HK2614", { exact: true }).click();
+  await dialog.getByText("展开", { exact: true }).click();
+  await dialog.getByLabel("sku1 HK2614 分店价").fill("44.99");
+  await dialog.getByLabel("sku1 跟卖售价").fill("43.98");
+  await expect(dialog.getByRole("button", { name: "确认跟卖" })).toBeDisabled();
   await dialog.getByLabel("sku1 跟卖售价").fill("43.99");
   await dialog.getByLabel("sku1 跟卖MSKU").fill("sku1-2U");
-  await dialog.getByText(/已核实件数/).click();
   await dialog.getByText("确认跟卖").click();
+  await page.getByText(/已核实件数/).click();
+  await page.getByText("确认提交", { exact: true }).click();
   await expect(page.getByText("重试 WFS", { exact: true })).toBeVisible();
+  const drawer = page.locator(".ant-drawer-content").last();
+  await expect(drawer.getByRole("tab")).toHaveCount(5);
+  await drawer.getByRole("tab", { name: "失败 1" }).click();
+  await drawer.getByText("详情", { exact: true }).click();
+  await expect(drawer.getByText("收起", { exact: true })).toBeVisible();
   expect(submitted[0].lines[0]).toMatchObject({
+    overrides: { "3": 44.99 },
     price: 43.99,
     msku: "sku1-2U",
   });
@@ -111,11 +125,16 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
     .locator("th.ant-table-selection-column .ant-checkbox-wrapper")
     .first()
     .click();
+  await page.getByText("批量操作", { exact: true }).first().click();
   await page.getByText("批量跟卖", { exact: true }).first().click();
-  await dialog.getByText("全选可用店铺").click();
-  await expect(dialog.getByText(/跳过 1 条/)).toBeVisible();
-  await dialog.getByText(/已核实件数/).click();
+  await expect(dialog.getByText("HK2615", { exact: true })).toBeVisible();
+  await dialog.getByText("全选").click();
+  await expect(dialog.getByText(/预计提交/)).toContainText("跳过 1 条");
+  await dialog.getByText("分店价", { exact: true }).first().click();
+  await expect(dialog.getByLabel("sku1 HK2614 分店价")).toHaveCount(1);
   await dialog.getByText("确认跟卖").click();
+  await page.getByText(/已核实件数/).click();
+  await page.getByText("确认提交", { exact: true }).click();
   await expect.poll(() => submitted.length).toBe(2);
   expect(submitted[1].targets).toEqual(["2", "3"]);
 });

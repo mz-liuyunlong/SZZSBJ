@@ -379,7 +379,7 @@ def period_adjustment(charged, standard):
         and D(standard).is_finite()
         and charged > 0
         and standard > 0
-        and abs(charged - standard) > D(".0001")
+        and charged - standard > D(".0001")
     )
 
 

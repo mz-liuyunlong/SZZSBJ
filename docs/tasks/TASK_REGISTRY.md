@@ -7,6 +7,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | ADS-GROUP-1230 | SP 广告组商品 ID | 后端工程师 | review | ads-group-item-ids-1230 | feat/ads-group-item-ids-1230 | a869862c | PRPs/ads-group-items.md | 广告组查询、投放管理、测试、文档 | #640 | — | 本地 PostgreSQL、Vitest、Playwright | active | 未部署 | 评审 | .planning/current/ads-group-items/CODEX_HANDOFF.md |
+| FIN-SELLER-COST | 自发货海外仓采购价和头程 | 后端工程师 | review | seller-cost-1230 | fix/seller-overseas-cost-1230 | 205b4d4f | PRPs/seller-overseas-cost.md | 销售出库同步、订单审核计算及验证 | — | — | 隔离 PostgreSQL、pytest | active | 无上线、无生产回填 | 评审 | .planning/current/seller-cost/CODEX_HANDOFF.md |
 | FIN-OR-FIXED-AVG | 订单审核固定值三个月均值预填 | 后端工程师 | review | review-fixed-avg | docs/order-review-fixed-avg | 4b57dc36 | PRPs/order-review-fixed-average.md | 订单行查询、订单审核页、相关测试及文档 | — | — | 隔离库、Vitest、Playwright | active | 无历史回写、未上线 | 评审 | docs/delivery/order-review-fixed-average/CODEX_HANDOFF.md |
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
@@ -193,3 +194,15 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### FIN-SP-PAGE-1230 · 结算利润服务端分页与展示
 
 后端工程师，perf/settlement-profit-server-page，工作树后缀 profit-page-1230，基线 9edc822f。[已确认方案](../../PRPs/finance-settlement-profit-paging.md)。范围限 store_month 查询、结算利润页面、表格可选虚拟滚动、对应测试及文档。本地验证通过，PR #623，未发布。
+
+### FIN-PROFIT8-PLAN-1230 · 八店补数及结算利润重算方案
+
+架构师，docs/profit8-recovery-1230，工作树后缀 profit8-prp-1230，基线 c9e5a12f。范围仅 PRPs/profit8-recovery*.md、docs/data-sources/decisions/profit8-recovery.md 和本登记。状态 approved，[方案已确认](../../PRPs/profit8-recovery.md)。
+
+### FIN-PROFIT8-WFS-1230 · 运输归店和迟到账单
+
+后端工程师，fix/profit8-wfs-1230，工作树后缀 profit8-wfs-1230，基线 a0bf35ef。已确认 PRPs/profit8-recovery.md。限 wfs_fees、对应测试、API、SOP 和交接。
+
+### FIN-PROFIT8-INPUTS-1230 · 结算利润历史证据
+
+后端工程师，fix/profit8-inputs-1230，工作树后缀 profit8-inputs-1230，基线 184d896f。已确认 PRPs/profit8-recovery.md。限结算利润、测试、API、帮助及交接。

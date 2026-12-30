@@ -1077,9 +1077,9 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
               <h1>Listing管理</h1>
               <p>覆盖店铺、负责人、状态、价格、库存、购物车、跟卖与检查信息。</p>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <Button onClick={() => setEvaluationMonitorOpen(true)}>计算记录 / C·D跟进</Button>
+            <div style={{ display: "flex", gap: 8, flex: "0 0 auto", marginLeft: "auto" }}>
               {canMatch && <Button onClick={() => setMatchRecords(true)}>跟卖记录</Button>}
+              <Button onClick={() => setEvaluationMonitorOpen(true)}>等级记录</Button>
             </div>
           </div>
 

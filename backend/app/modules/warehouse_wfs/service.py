@@ -1291,6 +1291,7 @@ class WfsFeeAlertService:
             and e.item_id = ops_wfs_fee_anomaly_cases.item_id
             and e.msku = ops_wfs_fee_anomaly_cases.msku
             and e.evidence_status <> 'NO_OVERCHARGE'
+            and not starts_with(coalesce(e.rule_version,''), 'wfs_excess_floor_v1:')
             and not e.is_backtest
           order by e.detected_at desc, e.created_at desc
           limit 1

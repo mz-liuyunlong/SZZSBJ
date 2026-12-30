@@ -2033,7 +2033,7 @@ def test_wfs_two_way_proof(isolated_session):
         )
         assert len(entries) == 1 and audit_candidate(entries)[1].evidence_status == "NO_OVERCHARGE"
         key = ("s", "i", "sku")
-        assert period_rates(s, "a", day)[key] == D("3.005")
+        assert period_rates(s, "a", day)[key] is None
         from sqlalchemy import event
 
         carry_queries = []
@@ -2043,7 +2043,7 @@ def test_wfs_two_way_proof(isolated_session):
 
         event.listen(con, "before_cursor_execute", capture_carry)
         try:
-            assert period_rates(s, "a", date(2026, 12, 4))[key] == D("3.01")
+            assert period_rates(s, "a", date(2026, 12, 4))[key] is None
         finally:
             event.remove(con, "before_cursor_execute", capture_carry)
         assert len(carry_queries) == 1
@@ -2056,7 +2056,7 @@ def test_wfs_two_way_proof(isolated_session):
                 "FROM pg_temp.ops_wfs_operating_rates WHERE sale_day=DATE '2026-12-03'"
             )
         )
-        assert period_rates(s, "a", date(2026, 12, 4))[key] == D("3.01")
+        assert period_rates(s, "a", date(2026, 12, 4))[key] is None
         s.execute(
             text(
                 "UPDATE pg_temp.gov_wfs_settlement_collections SET "

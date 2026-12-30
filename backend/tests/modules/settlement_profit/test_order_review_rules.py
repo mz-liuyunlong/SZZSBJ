@@ -27,6 +27,7 @@ from app.modules.settlement_profit.order_review.rules import (
     content_hash,
     fulfillment_of,
     group_order_rows,
+    prepare_seller_quantities,
     review_hash,
     review_hash_of,
 )
@@ -486,18 +487,74 @@ def test_missing_owner_is_left_blank_and_does_not_block_auto_pass() -> None:
     assert line.owner_id is None
 
 
+def priced(order: OutboundOrder, price: str = "56", head: str = "27.28") -> OutboundOrder:
+    item = replace(
+        order.items[0],
+        purchase_cny=Decimal(price),
+        head_cny=Decimal(head),
+        statement_ids=(order.outbound_order_no,),
+    )
+    return replace(order, items=(item,))
+
+
+def test_seller_split_same_item_and_partial_override() -> None:
+    lookups = DictLookups()
+    lookups.outbound[ORDER] = [
+        priced(outbound("WO1", (MSKU, 1, "3"))),
+        priced(outbound("WO2", (MSKU, 1, "5")), "60", "26"),
+    ]
+    rows = [
+        row("Sale", "Purchase", "Product Price", "30", fulfillment=SELLER, line=str(i))
+        for i in (1, 2)
+    ]
+    groups = group_order_rows(rows)
+    prepare_seller_quantities(groups, lookups)
+    for g in groups:
+        line = compute_line(g, store_id=STORE, lookups=lookups, settings=settings())
+        assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
+            Decimal("58"),
+            Decimal("26.64"),
+            Decimal("4"),
+        )
+    lookups.entries[(MSKU, f"order:{ORDER}")] = CostEntry(
+        "manual", MSKU, f"order:{ORDER}", Decimal("61"), None, None, "override", "pending_first"
+    )
+    line = compute(sale_rows(SELLER, qty=2), lookups)
+    assert (line.purchase_cny, line.head_cny, line.last_leg_cny) == (
+        Decimal("122"),
+        Decimal("53.28"),
+        Decimal("8"),
+    )
+    assert line.reasons == ["manual_entry", "self_fulfilled"]
+
+
+def test_seller_no_wfs_cost_fallback_on_incomplete_statement() -> None:
+    lookups = DictLookups()
+    lookups.flows = [flow(qty=2)]
+    lookups.outbound[ORDER] = [
+        priced(outbound("WO1", (MSKU, 1, "3"))),
+        outbound("WO2", (MSKU, 1, "5")),
+    ]
+    line = compute(sale_rows(SELLER, qty=2), lookups)
+    assert line.purchase_cny is line.head_cny is None
+    assert line.last_leg_cny == Decimal("8")
+    assert "cost_missing" in line.reasons
+
+
 def test_seller_fulfilled_prefills_last_leg_from_outbound_in_usd() -> None:
     lookups = DictLookups()
     lookups.flows = [flow(qty=2)]
     lookups.details[(CODE, MSKU)] = detail()
     lookups.headers[CODE] = ShipmentHeader(CODE, "6899", "WFS")
-    lookups.outbound[ORDER] = [outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD")]
+    lookups.outbound[ORDER] = [
+        priced(outbound("WO1", (MSKU, 2, "4.20"), fee="4.20", currency="USD"))
+    ]
     line = compute(sale_rows(SELLER, qty=2), lookups)
     assert line.fulfillment_type == "seller"
     assert line.reasons == ["self_fulfilled"]  # 自发货不叠加 wfs_carrier_shipment
     assert line.last_leg_cny == Decimal("30.2400")  # 本 MSKU 分摊 4.20 × 7.2
-    # 采购价 / 头程取流水（2 件：6 / 2），尾程照旧取出库单
-    assert line.cost_total_cny == Decimal("6.0000") + Decimal("2.0000") + Decimal("30.2400")
+    assert line.purchase_cny == Decimal("112") and line.head_cny == Decimal("54.56")
+    assert line.cost_total_cny == Decimal("166.56") + Decimal("30.2400")
     assert line.cost_sources[0]["scope_ref"] == f"order:{ORDER}"
     assert line.cost_sources[0]["last_leg_prefill_cny"] == "15.1200"  # 单价
     assert line.cost_sources[0]["outbound_order_nos"] == [shipped("WO1")]
@@ -597,7 +654,7 @@ def test_seller_without_own_msku_freight_leaves_last_leg_empty(
     # 不退回整单运费：尾程留空、待审
     assert line.last_leg_cny is None
     assert line.cost_total_cny is None
-    assert line.reasons == ["self_fulfilled"]
+    assert line.reasons == ["cost_missing", "self_fulfilled"]
     assert line.cost_sources[0]["last_leg_note"] == note
     assert line.cost_sources[0]["scope_ref"] == f"order:{ORDER}"
 
@@ -631,7 +688,7 @@ def test_seller_outbound_with_unverified_status_leaves_last_leg_pending(
     # 状态确认不了：不自动算，单独的留空原因，页面显示"出库单状态待核实"
     assert line.last_leg_cny is None
     assert line.cost_total_cny is None
-    assert line.reasons == ["self_fulfilled"]
+    assert line.reasons == ["cost_missing", "self_fulfilled"]
     assert line.cost_sources[0]["last_leg_note"] == "outbound_status_unverified"
     assert line.cost_sources[0]["last_leg_msku_total_cny"] is None
 

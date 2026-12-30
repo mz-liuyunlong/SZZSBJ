@@ -76,19 +76,35 @@ def records(
             )
         )
     if store:
-        stmt = stmt.where(Match.target_code.icontains(store, autoescape=True))
+        stmt = stmt.where(Match.target_code == store)
     if actor:
-        stmt = stmt.where(Match.actor_name.icontains(actor, autoescape=True))
+        stmt = stmt.where(Match.actor_name == actor)
     if day:
         start = datetime.combine(day, time.min, ZoneInfo("Asia/Taipei"))
         stmt = stmt.where(Match.created_at >= start, Match.created_at < start + timedelta(days=1))
+    counts = {}
+    for key, n in access.db.execute(
+        stmt.with_only_columns(Match.status, func.count()).group_by(Match.status)
+    ):
+        group = {"released": "failed", "review": "running"}.get(key, key)
+        counts[group] = counts.get(group, 0) + n
+
+    total = sum(counts.values())
+    counts["all"] = total
+
     if status:
-        stmt = stmt.where(
-            Match.status.in_(["failed", "released"])
-            if status == "failed"
-            else Match.status == status
-        )
-    total = access.db.scalar(select(func.count()).select_from(stmt.subquery()))
+        groups = {
+            "running": ["running", "review"],
+            "failed": ["failed", "released"],
+        }
+        stmt = stmt.where(Match.status.in_(groups.get(status, [status])))
+        total = counts.get(status, 0)
+        if status in ("review", "released"):
+            total = access.db.scalar(select(func.count()).select_from(stmt.subquery()))
+
+    def options(col):
+        return list(access.db.scalars(access.scope(select(col)).distinct().order_by(col)))
+
     rows = access.db.scalars(
         stmt.order_by(Match.created_at.desc(), Match.id).offset((page - 1) * 30).limit(30)
     )
@@ -99,6 +115,9 @@ def records(
         request,
         dict(
             total=total,
+            counts=counts,
+            stores=options(Match.target_code),
+            actors=options(Match.actor_name),
             items=[
                 {
                     **{k: getattr(j, k) for k in fields if k != "history"},

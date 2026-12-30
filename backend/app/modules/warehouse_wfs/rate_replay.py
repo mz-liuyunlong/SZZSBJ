@@ -20,7 +20,7 @@ from app.modules.warehouse_wfs.settled_basis import exact_base, read
 # Re-evaluate observed days even if their rounded base happens to be unchanged.
 DAY_FILTER = """
  AND k.cost_quantity>0 AND lower(trim(coalesce(k.platform_code,'10008'))) IN ('walmart','10008')
- AND (SELECT abs(r.charged_base-r.standard_base)>:eps
+ AND (SELECT r.charged_base-r.standard_base>:eps
              OR k.wfs_fee_source='wfs_anomaly_period'
              OR (k.wfs_fee_source='product_management'
                  AND (k.missing_cost_codes_json ? 'wfs_order_price_pending'
