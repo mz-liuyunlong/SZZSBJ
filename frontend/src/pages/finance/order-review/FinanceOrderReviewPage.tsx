@@ -295,7 +295,7 @@ function Workbench({ periods }: { periods: ApiPeriod[] }) {
     sales: { key: "sales", title: "销售", width: 90, align: "right", render: (_, r) => usd(r.sales) },
     refund: { key: "refund", title: "退款", width: 90, align: "right", render: (_, r) => usd(r.refund) },
     promotion: { key: "promotion", title: "促销折扣", width: 90, align: "right", render: (_, r) => usd(r.promotion) },
-    commission: { key: "commission", title: "佣金", width: 90, align: "right", render: (_, r) => <>{usd(r.commission)}<AverageHint line={r} field="commission" /></> },
+    commission: { key: "commission", title: "佣金", width: 90, align: "right", render: (_, r) => usd(r.commission) },
     returnFee: { key: "returnFee", title: "退货处理费", width: 90, align: "right", render: (_, r) => usd(r.return_fee) },
     tax: { key: "tax", title: "税费代收代缴", width: 100, align: "right", render: (_, r) => usd(r.tax_withheld) },
     wfsFee: { key: "wfsFee", title: "WFS 配送费", width: 100, align: "right", render: (_, r) => <Tooltip title="WFS 订单尾程：只展示，不计入货本"><span>{usd(r.wfs_fulfillment_fee)}</span></Tooltip> },

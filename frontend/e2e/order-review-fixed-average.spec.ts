@@ -57,9 +57,10 @@ test("固定值显示整行参考额，财务核实每件单价后才能保存",
   });
   await page.goto("/#/finance/order-review");
   const hints = page.locator(".fin-or__average");
-  await expect(hints).toHaveCount(4, { timeout: 15000 });
+  await expect(hints).toHaveCount(3, { timeout: 15000 });
   await expect(hints.filter({ hasText: "¥35.00" })).toBeVisible();
-  await expect(hints.filter({ hasText: "$-2.50" })).toBeVisible();
+  await expect(hints.filter({ hasText: "¥1.50" })).toBeVisible();
+  await expect(page.getByText("$-2.50", { exact: true })).toHaveCount(0);
   await expect(page.getByText("$-1.00", { exact: true })).toBeVisible();
   await expect(hints.filter({ hasText: "¥6.00" })).toBeVisible();
   await expect(page.getByText("$-4.75", { exact: true })).toBeVisible();
