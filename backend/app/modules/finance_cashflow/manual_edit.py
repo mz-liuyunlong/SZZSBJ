@@ -32,7 +32,9 @@ from .month_guard import guard_months
 from .service import CashflowService
 
 
-def _manual_origin(session: Session, line: FinanceCashLine) -> FinanceCashLineOccurrence:
+def _manual_origin(
+    session: Session, line: FinanceCashLine
+) -> tuple[FinanceCashLineOccurrence, FinanceCashRawFile]:
     occurrences = session.scalars(
         select(FinanceCashLineOccurrence).filter_by(line_uid=line.line_uid)
     ).all()
@@ -47,6 +49,7 @@ def _manual_origin(session: Session, line: FinanceCashLine) -> FinanceCashLineOc
         or batch.voided_at
         or batch.status != STATUS_PARSED
         or raw.provider != PROVIDER_MANUAL
+        or raw.account_keys != [line.account_key]
         or raw.status != STATUS_PARSED
         or raw.parser_version != MANUAL_PARSER_VERSION
         or line.parser_version != MANUAL_PARSER_VERSION
@@ -60,11 +63,13 @@ def _manual_origin(session: Session, line: FinanceCashLine) -> FinanceCashLineOc
         or line.last_raw_file_id != raw.file_id
     ):
         raise ManualLineRejectedError("只能编辑有效的手工流水", status_code=409)
-    return occurrences[0]
+    return occurrences[0], raw
 
 
 def _snapshot(line: FinanceCashLine, state: FinanceCashLineState) -> dict:
     return dict(
+        account_key=line.account_key,
+        currency_code=line.currency_code,
         business_date=line.business_date.isoformat(),
         amount=format(line.amount, ".2f"),
         description=line.description,
@@ -82,17 +87,33 @@ def edit_manual_line(
     session: Session, access: JournalAccess, uid: str, body: ManualLineEdit, request_id: str | None
 ) -> ManualLineEdited:
     access.check_accounts(body.account_key)
-    # 与审核共用账户锁。锁后重新读日期，避免并发跨月更正绕过原月锁。
-    account = session.get(
-        FinanceCashAccount, body.account_key, with_for_update=True, populate_existing=True
-    )
-    line = session.get(FinanceCashLine, uid, with_for_update=True, populate_existing=True)
-    if not account or not line or line.voided_at or line.account_key != body.account_key:
+    source = session.scalar(select(FinanceCashLine.account_key).filter_by(line_uid=uid))
+    if not source:
         raise ManualLineRejectedError("流水不存在", status_code=404)
+    access.check_accounts(source)
+    # 两笔相反方向的更正也按相同顺序拿账户锁，随后才锁流水并复核归属。
+    accounts = {
+        row.account_key: row
+        for row in session.scalars(
+            select(FinanceCashAccount)
+            .where(FinanceCashAccount.account_key.in_({source, body.account_key}))
+            .order_by(FinanceCashAccount.account_key)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    account = accounts.get(body.account_key)
+    line = session.get(FinanceCashLine, uid, with_for_update=True, populate_existing=True)
+    if not account or source not in accounts or not line or line.voided_at:
+        raise ManualLineRejectedError("流水不存在", status_code=404)
+    if line.account_key != source:
+        raise ManualLineRejectedError("流水账户已变化，请刷新后重试", status_code=409)
     seen = session.scalar(
         select(FinanceCashLineEvent).filter_by(idempotency_key=body.idempotency_key)
     )
     submitted = body.model_dump(mode="json", exclude={"idempotency_key"})
+    if body.currency_code is None:
+        submitted.pop("currency_code")  # 保持旧版同账户请求重试兼容。
     if seen:
         if (
             seen.kind != "manual_edit"
@@ -101,16 +122,22 @@ def edit_manual_line(
             or seen.payload.get("submitted") != submitted
         ):
             raise ManualLineRejectedError("重复请求不一致", status_code=409)
+        access.check_accounts(seen.payload["before"].get("account_key", source))
         return ManualLineEdited(
             line_uid=uid, version=seen.payload["after"]["version"], replayed=True
         )
-    guard_months(
-        session, [(line.account_key, day) for day in (line.business_date, body.business_date)]
-    )
-    occurrence = _manual_origin(session, line)
+    guard_months(session, [(source, line.business_date), (body.account_key, body.business_date)])
+    occurrence, raw = _manual_origin(session, line)
+    moving = source != body.account_key
     if (
-        not account.is_active
-        or account.currency_code != line.currency_code
+        not accounts[source].is_active
+        or not account.is_active
+        or accounts[source].currency_code != line.currency_code
+        or (account.provider == PROVIDER_MANUAL and account.currency_code != "CNY")
+        or (
+            (moving or body.currency_code is not None)
+            and body.currency_code != account.currency_code
+        )
         or body.business_date > _today()
     ):
         raise ManualLineRejectedError("请检查账户、币种和日期")
@@ -154,15 +181,20 @@ def edit_manual_line(
             access.check_event("set_text")
             setattr(line, field, value)
             setattr(state, override, None)
-    if line.business_date != body.business_date:
+    if moving or line.business_date != body.business_date:
         last = session.scalar(
             select(func.max(FinanceCashLine.file_row_order)).filter_by(
-                account_key=line.account_key, business_date=body.business_date
+                account_key=body.account_key, business_date=body.business_date
             )
         )
         occurrence.file_row_order = line.file_row_order = (last or 0) + 1
         line.business_date = body.business_date
         line.source_time_raw = body.business_date.isoformat()
+    if moving:
+        # 手工虚拟原件只对应本笔流水，归属和流水必须在同一事务更新。
+        raw.account_keys = [account.account_key]
+        line.account_key = account.account_key
+        line.currency_code = account.currency_code
     line.amount = body.amount if body.direction == "in" else -body.amount
     line.counterparty_name = body.counterparty_name.strip()
     state.manual_category = body.category_code

@@ -45,14 +45,30 @@ export function ManualEntryModal({ data, onClose, line, can }: {
   const create = useCreateManualLine();
   const type = Form.useWatch("type", form) ?? "normal";
   const currency = Form.useWatch("currency", form) ?? DEFAULT_MANUAL_CURRENCY;
+  const accountKey = Form.useWatch("account_key", form);
   const active = useMemo(() => manualAccounts((accounts.data?.accounts ?? []).filter((row) => row.is_active), currency), [accounts.data, currency]);
   /* 账户读到后默认选现金；财务已经选过就不动。 */
   useEffect(() => {
-    if (!form.getFieldValue("account_key")) form.setFieldsValue({ account_key: defaultAccountKey(active) });
-  }, [active, form]);
-  /* 换币种要重选账户：人民币回到现金，美元让财务自己选。 */
+    if (!line && !form.getFieldValue("account_key")) form.setFieldsValue({ account_key: defaultAccountKey(active) });
+  }, [active, form, line]);
+  const clearField = (name: "account_key" | "amount") => ({
+    name, value: undefined, touched: false,
+    ...(form.getFieldError(name).length ? { errors: [] } : {}),
+  });
+  /* 编辑时换币种必须重选账户、重填金额；新增仍沿用原默认账户。 */
   const pickCurrency = (next: ManualCurrency) => {
+    if (line) {
+      form.setFields([clearField("account_key"), clearField("amount")]);
+      return;
+    }
     form.setFieldsValue({ account_key: defaultAccountKey(manualAccounts(accounts.data?.accounts.filter((row) => row.is_active) ?? [], next)) });
+  };
+  const pickAccount = (next: string) => {
+    // 人民币列表包含 CNY 和 CNH，切换账户也可能跨币种。
+    const previous = active.find((row) => row.account_key === accountKey);
+    if (line && previous?.currency_code !== active.find((row) => row.account_key === next)?.currency_code) {
+      form.setFields([clearField("amount")]);
+    }
   };
   const catOptions = useMemo(() => manualCategoryOptions(data.cats), [data.cats]);
 
@@ -61,7 +77,9 @@ export function ManualEntryModal({ data, onClose, line, can }: {
   };
 
   const submit = async (keepOpen: boolean) => {
-    const values = await form.validateFields();
+    // 校验未通过时由表单显示字段提示，不发请求。
+    const values = await form.validateFields().catch(() => undefined);
+    if (!values) return;
     try {
       const body = {
         account_key: values.account_key as string,
@@ -75,25 +93,38 @@ export function ManualEntryModal({ data, onClose, line, can }: {
         idempotency_key: requestKey,
       };
       if (line) {
+        const target = active.find((row) => row.account_key === body.account_key);
+        if (!target) {
+          form.setFields([{ name: "account_key", errors: ["请重新选择当前币种下的可用账户"] }]);
+          return;
+        }
+        const describeAccount = (key: string) => {
+          const row = accounts.data?.accounts.find((item) => item.account_key === key);
+          return row ? accountLabel(currencyText(row.display_name), row.currency_code, row.account_no_last4) + " (" + key + ")" : key;
+        };
         const amount = line.originalAmount.replace(/^-/, "");
         const money = (text: string) => {
           const [integer, cents = ""] = text.split(".");
           return integer + "." + cents.padEnd(2, "0").slice(0, 2);
         };
         const changes = [
+          ["账户", describeAccount(line.acct), describeAccount(body.account_key)],
+          ["币种", line.cur, target.currency_code],
           ["日期", line.date, body.business_date],
           ["方向", line.amt > 0 ? "收入" : "支出", body.direction === "in" ? "收入" : "支出"],
-          ["金额", money(amount), money(body.amount)],
+          line.cur === target.currency_code ? ["金额", money(amount), money(body.amount)]
+            : ["金额", line.cur + " " + money(amount), target.currency_code + " " + money(body.amount)],
           ["摘要", line.sum, body.description], ["对方", line.party, body.counterparty_name],
           ["备注", line.memo, body.memo], ["类别", category, body.category_code],
-        ].filter(([, before, after]) => (before || "") !== (after || ""));
+        ].filter(([name, before, after]) =>
+          (name === "金额" && line.acct !== body.account_key) || (before || "") !== (after || ""));
         if (!changes.length) { void messageApi.info("没有修改内容"); return; }
         const confirmed = await modal.confirm({
           title: "确认修改手工流水", okText: "确认修改", cancelText: "返回核对",
           content: changes.map(([name, before, after]) => <div key={name}>{name}：{before || "—"} → {after || "—"}</div>),
         });
         if (!confirmed) return;
-        await update.mutateAsync({ ...body, uid: line.uid, expected_version: line.version, reason: values.reason?.trim() ?? "" });
+        await update.mutateAsync({ ...body, currency_code: target.currency_code, uid: line.uid, expected_version: line.version, reason: values.reason?.trim() ?? "" });
         onClose();
         return;
       }
@@ -120,7 +151,7 @@ export function ManualEntryModal({ data, onClose, line, can }: {
       ]}>
       {holder}{confirmHolder}
       <Typography.Paragraph type="secondary">
-        {line ? "账户和币种不可更改。修改后保留原流水号，系统记录修改前后内容及原因。" : "用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错后请保留流水号和凭据，由有剔除权限的人员在流水详情中剔除。"}
+        {line ? "更换币种后，请重新选择账户并填写金额。系统不会自动换算。修改后保留原流水号和修改记录。" : "用于现金账户，或者银行 / 平台流水里没有的那笔（比如另外扣的手续费）。现金只记人民币。录完和导入的流水一样走初审、终审；录错后请保留流水号和凭据，由有剔除权限的人员在流水详情中剔除。"}
       </Typography.Paragraph>
       <Form<FormValues> form={form} layout="vertical" requiredMark="optional"
         initialValues={line ? {
@@ -133,10 +164,10 @@ export function ManualEntryModal({ data, onClose, line, can }: {
             options={[{ value: "normal", label: "普通收支" }, { value: "fee", label: "手续费（流水里没有）" }]} />
         </Form.Item>
         <Form.Item name="currency" label="币种">
-          <Radio.Group disabled={Boolean(line)} options={MANUAL_CURRENCIES} onChange={(event) => pickCurrency(event.target.value as ManualCurrency)} />
+          <Radio.Group options={MANUAL_CURRENCIES} onChange={(event) => pickCurrency(event.target.value as ManualCurrency)} />
         </Form.Item>
         <Form.Item name="account_key" label="账户" rules={[{ required: true, message: "选一个账户" }]}>
-          <Select disabled={Boolean(line)} showSearch optionFilterProp="label" placeholder={accounts.isPending ? "读取中" : "选账户"} loading={accounts.isPending}
+          <Select onChange={pickAccount} showSearch optionFilterProp="label" placeholder={accounts.isPending ? "读取中" : "选账户"} loading={accounts.isPending}
             options={active.map((row) => ({ value: row.account_key, label: accountLabel(currencyText(row.display_name), currencyName(row.currency_code), row.account_no_last4) }))} />
         </Form.Item>
         <Form.Item name="business_date" label="日期" rules={[{ required: true, message: "选日期" }]}>
@@ -146,7 +177,7 @@ export function ManualEntryModal({ data, onClose, line, can }: {
           <Radio.Group options={[{ value: "in", label: "收入" }, { value: "out", label: "支出" }]} />
         </Form.Item>
         <Form.Item name="amount" label={`金额（${currencyName(currency)}）`} rules={[{ required: true, message: "填金额" }]}>
-          <InputNumber<string> stringMode min="0.01" precision={2} style={{ width: "100%" }} placeholder="正数，方向看上面" />
+          <InputNumber<string> disabled={Boolean(line && !accountKey)} stringMode min="0.01" precision={2} style={{ width: "100%" }} placeholder="正数，方向看上面" />
         </Form.Item>
         <Form.Item name="description" label="摘要" rules={[{ required: true, whitespace: true, message: "写摘要" }]}>
           <Input disabled={textLocked} maxLength={500} placeholder="例如：期初余额、买办公用品、中行年费" />
