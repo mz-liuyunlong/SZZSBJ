@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from app.integrations.walmart.gateway import Actor
 
-from .service import pack_count
+from .service import dimension_inches, pack_count
 
 
 class Stop(Exception):
@@ -81,9 +81,9 @@ def pack_fields(job, item):
             ensure(str(attr.get("value")) == str(job.quantity), "净含量与变体件数冲突")
     g, length, w, h = s["measures"]
     each = dict(
-        eachDepth=convert(length, "2.54", "0.0001"),
-        eachWidth=convert(w, "2.54", "0.0001"),
-        eachHeight=convert(h, "2.54", "0.0001"),
+        eachDepth=dimension_inches(length),
+        eachWidth=dimension_inches(w),
+        eachHeight=dimension_inches(h),
         eachWeight=convert(g, "453.59237", "0.0001"),
     )
     weight = convert(g, "453.59237", "0.001")

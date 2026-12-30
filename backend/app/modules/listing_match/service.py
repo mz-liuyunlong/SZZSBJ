@@ -1,7 +1,7 @@
 """Cross-store listing operations. Business scope is enforced at enqueue AND execution."""
 
 import re
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -147,6 +147,31 @@ def pack_count(title):
     return int(match[1]) if match else None
 
 
+class DimensionError(ValueError):
+    """Only operator-facing dimension messages may be stored in the task history."""
+
+
+def dimension_inches(cm: Decimal | str) -> float:
+    # Truncate once, directly from centimeters. Never round at an intermediate precision.
+    inches = Decimal(cm) / Decimal("2.54")
+    truncated = inches.quantize(Decimal("0.1"), rounding=ROUND_DOWN)
+    if truncated <= 0:
+        raise DimensionError("尺寸换算后为 0 英寸，请在产品管理核实长、宽、高")
+    return float(truncated)
+
+
+def dimensions_cm(product):
+    # Never mix axes from different units of sale or substitute shipping cartons.
+    for dims in (
+        (product.package_length_cm, product.package_width_cm, product.package_height_cm),
+        (product.product_length_cm, product.product_width_cm, product.product_height_cm),
+    ):
+        if all(x is not None and Decimal(x).is_finite() and x > 0 for x in dims):
+            dimension_inches(min(dims))  # Fail before queuing if any axis truncates to zero.
+            return dims
+    raise DimensionError("请在产品管理补充完整的包装尺寸或产品尺寸（长、宽、高，cm）")
+
+
 def snapshot(db, row):
     def where(t):
         return (
@@ -165,6 +190,8 @@ def snapshot(db, row):
         )
         .limit(2)
     ).all()
+    if not pack:
+        raise DimensionError("请在产品管理补充 SKU 资料、毛重和完整包装尺寸或产品尺寸")
     valid(
         dim
         and dim.local_sku == row.local_sku
@@ -174,13 +201,8 @@ def snapshot(db, row):
     )
     valid(dim.gtin and re.fullmatch(r"\d{14}", dim.gtin) and (not row.gtin or dim.gtin == row.gtin))
     p = pack[0]
-    measures = [
-        p.product_gross_weight_g,
-        p.package_length_cm,
-        p.package_width_cm,
-        p.package_height_cm,
-    ]
-    valid(all(x and x > 0 for x in measures))
+    measures = [p.product_gross_weight_g, *dimensions_cm(p)]
+    valid(p.product_gross_weight_g and p.product_gross_weight_g > 0)
     return dict(
         source_msku=dim.msku,
         title=dim.title,
@@ -251,8 +273,12 @@ def submit(access, payload):
             and line.overrides.keys() <= line.destinations.keys() <= set(targets)
             and all(cat[sid][0] == code for sid, code in line.destinations.items())
         )
+        problem = "请在产品管理核实 SKU、GTIN 和毛重后重新提交"
         try:
             snap = snapshot(db, row)
+        except DimensionError as exc:
+            snap = None
+            problem = str(exc)
         except ApiError:
             snap = None
         for sid in sorted(targets):
@@ -263,7 +289,7 @@ def submit(access, payload):
                 used.add((sid, line.msku))
             reason = "已有商品、任务或同店，已跳过" if skip else ""
             if not snap and not skip:
-                reason = "源 SKU、GTIN 或包装资料不完整，请修复后重新提交"
+                reason = problem
             status = "skipped" if skip else ("running" if snap else "released")
             data = dict(
                 batch_id=payload.batch_id,

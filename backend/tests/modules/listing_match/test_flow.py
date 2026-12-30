@@ -150,6 +150,9 @@ def test_success(monkeypatch):
         dict(fulfillmentCenterID="123", quantity=0)
     ]
     item = wfs["SupplierItem"][0]
+    each = item["TradeItem"]["each"]
+    assert each == dict(eachDepth=21.6, eachWidth=5.5, eachHeight=5.1, eachWeight=2.0834)
+    assert all(type(each[k]) is float for k in ("eachDepth", "eachWidth", "eachHeight"))
     assert item["Orderable"]["price"] == 41.38
     assert next(iter(item["Visible"].values()))["netContent"]["productNetContentMeasure"] == 15
 
@@ -268,6 +271,17 @@ def test_pg_dedup_and_scope(monkeypatch):
                     )
                 ],
             )
+            with monkeypatch.context() as missing:
+
+                def incomplete(db, row):
+                    return svc.dimensions_cm(svc.Pack())
+
+                missing.setattr(svc, "snapshot", incomplete)
+                assert svc.submit(a, payload)["queued"] == 0
+                failures = db.scalars(select(Match).where(Match.status == "released")).all()
+                assert len(failures) == 2
+                assert all("产品管理补充" in j.reason and not j.feed_id for j in failures)
+            payload.batch_id = uuid4()
             assert svc.submit(a, payload)["queued"] == 2
             assert svc.submit(a, payload)["queued"] == 0
             payload.batch_id = uuid4()
@@ -309,3 +323,48 @@ def test_pg_dedup_and_scope(monkeypatch):
     finally:
         engine.dispose()
         drop_database(url, name)
+
+
+@pytest.mark.parametrize(
+    "package,product,expected",
+    [
+        (("55", "1.27", "2.54"), ("12", "13", "14"), (21.6, 0.5, 1.0)),
+        ((None, "14", "13"), ("0.254", "1.397", "2.5399"), (0.1, 0.5, 0.9)),
+        (("55", "14", "13"), ("30", "20", "10"), (21.6, 5.5, 5.1)),
+        ((None, "14", "13"), ("30", "20", "10"), (11.8, 7.8, 3.9)),
+        (("55", "0", "13"), ("5.0799", "5.08", "5.0801"), (1.9, 2.0, 2.0)),
+        ((None, None, None), ("2.54", "7.62", "25.4"), (1, 3, 10)),
+    ],
+)
+def test_dimension_priority_and_truncation(package, product, expected):
+    info = svc.Pack()
+    for prefix, values in (("package", package), ("product", product)):
+        for axis, value in zip(("length", "width", "height"), values, strict=True):
+            setattr(info, f"{prefix}_{axis}_cm", Decimal(value) if value else None)
+    assert tuple(map(svc.dimension_inches, svc.dimensions_cm(info))) == expected
+
+
+def test_never_mix_axes_or_substitute_carton_or_send_zero():
+    p = svc.Pack(
+        package_length_cm=Decimal("10"),
+        package_height_cm=Decimal("15"),
+        product_width_cm=Decimal("12"),
+        box_length_cm=Decimal("30"),
+        box_width_cm=Decimal("30"),
+        box_height_cm=Decimal("30"),
+    )
+    with pytest.raises(svc.DimensionError, match="产品管理补充"):
+        svc.dimensions_cm(p)
+    p.package_width_cm = Decimal("0.2539")
+    with pytest.raises(svc.DimensionError, match="换算后为 0 英寸"):
+        svc.dimensions_cm(p)
+
+
+def test_mixed_dimension_feed(monkeypatch):
+    j = make()
+    j.snapshot["measures"] = ["945", "5.0799", "2.54", "1.397"]
+    gw = Gateway(j, monkeypatch)
+    for _ in range(3):
+        step(gw, j, Remote(gw, j))
+    each = gw.writes[1][1]["SupplierItem"][0]["TradeItem"]["each"]
+    assert each == dict(eachDepth=1.9, eachWidth=1.0, eachHeight=0.5, eachWeight=2.0834)

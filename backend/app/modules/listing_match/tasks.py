@@ -15,7 +15,7 @@ from app.modules.walmart_scf.persistence import build_production_gateway
 
 from .models import Match, now
 from .provider import Exists, Later, Rejected, Remote, Stop, Unknown, ensure
-from .service import check_scope, snapshot, source_rows
+from .service import DimensionError, check_scope, snapshot, source_rows
 
 
 def settle(gw, j, outcome):
@@ -90,9 +90,13 @@ def process(db, j, factory):
     except Unknown as exc:
         j.status = "review"
         j.reason = str(exc)
-    except (Stop, ApiError) as exc:
+    except (Stop, DimensionError, ApiError) as exc:
         j.status = "failed"
-        j.reason = str(exc) if isinstance(exc, Stop) else "请检查账号、店铺授权或源商品资料"
+        j.reason = (
+            str(exc)
+            if isinstance(exc, (Stop, DimensionError))
+            else "请检查账号、店铺授权或源商品资料"
+        )
     except Exception as exc:
         # Never log raw gateway/SQL errors or approval material.
         codes = re.findall(r"WALMART_[A-Z0-9_]+", str(exc))
