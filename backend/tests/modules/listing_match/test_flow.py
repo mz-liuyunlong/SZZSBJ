@@ -78,6 +78,7 @@ class Gateway:
                         mart="WALMART_US",
                         sku=j.snapshot["source_msku"] if src else j.msku,
                         lifecycleStatus="ACTIVE",
+                        publishedStatus="PUBLISHED",
                         itemId=j.item_id if src else self.itemid,
                         gtin=j.gtin,
                         wpid="ABC",
@@ -103,7 +104,12 @@ class Gateway:
                             itemID=j.item_id, sku=j.msku, gtin=j.gtin, brand="Example"
                         ),
                         inventoryData=dict(
-                            availableUnits=0, reservedUnits=0, onhandUnits=0, inboundUnits=0
+                            publishingStatus="Published",
+                            itemLifecycle="Active",
+                            availableUnits=0,
+                            reservedUnits=0,
+                            onhandUnits=0,
+                            inboundUnits=0,
                         ),
                     )
                 ]
@@ -114,7 +120,14 @@ class Gateway:
         elif op == "inventory_by_sku_nodes":
             result = dict(
                 sku=j.msku,
-                nodes=[dict(shipNode="123", inputQty=dict(amount=self.stock), availToSellQty=0)],
+                nodes=[
+                    dict(
+                        shipNode="123",
+                        inputQty=dict(amount=self.stock),
+                        availToSellQty=0,
+                        reservedQty=dict(amount=0),
+                    )
+                ],
             )
         elif op == "feed_item_status":
             result = dict(
@@ -368,3 +381,124 @@ def test_mixed_dimension_feed(monkeypatch):
         step(gw, j, Remote(gw, j))
     each = gw.writes[1][1]["SupplierItem"][0]["TradeItem"]["each"]
     assert each == dict(eachDepth=1.9, eachWidth=1.0, eachHeight=0.5, eachWeight=2.0834)
+
+
+@pytest.mark.parametrize(
+    "field,value,error",
+    [
+        ("publishedStatus", "UNPUBLISHED", Later),
+        ("lifecycleStatus", "RETIRED", Later),
+        ("publishingStatus", "Unpublished", Later),
+        ("itemLifecycle", "Retired", Later),
+        ("inputQty", 9, Stop),
+        ("reservedQty", 1, Stop),
+        ("availToSellQty", 1, Stop),
+        ("reservedQty", None, Stop),
+        ("reservedUnits", 1, Stop),
+    ],
+)
+def test_final_requires_live_offer_and_zero_nodes(monkeypatch, field, value, error):
+    job = make()
+    g = Gateway(job, monkeypatch)
+    for _ in range(3):
+        step(g, job, Remote(g, job))
+    original = g.call
+
+    def changed(store, op, **kwargs):
+        r = original(store, op, **kwargs)
+        if op == "item_get" and store == job.target_code:
+            r.data["ItemResponse"][0][field] = value
+        elif op == "wfs_inventory":
+            r.data["payload"]["inventory"][0]["inventoryData"][field] = value
+        elif op == "inventory_by_sku_nodes":
+            r.data["nodes"][0][field] = value
+        return r
+
+    g.call = changed
+    with pytest.raises(error):
+        step(g, job, Remote(g, job))
+    assert job.feed_id and job.status != "success"
+    g.call = original
+    step(g, job, Remote(g, job))
+    assert job.status == "success" and len(g.writes) == 2
+
+
+@pytest.mark.parametrize("phase", ["match", "convert"])
+@pytest.mark.parametrize("status", ["ERROR", "FAILED"])
+def test_file_rejected_before_item_processing(monkeypatch, phase, status):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    if phase == "convert":
+        for _ in range(2):
+            step(g, j, Remote(g, j))
+    j.feed_id = "rejected"
+    original = g.call
+    payload = dict(feedStatus=status, feedId=j.feed_id, itemsSucceeded=1)
+
+    def read(store, op, **kwargs):
+        if op == "feed_item_status":
+            return N(ok=True, status_code=200, data=payload)
+        return original(store, op, **kwargs)
+
+    g.call = read
+    with pytest.raises(Unknown):
+        step(g, j, Remote(g, j))
+    if status == "ERROR":
+        del payload["itemsSucceeded"]
+    else:
+        payload["itemsSucceeded"] = 0
+    if phase == "match":
+        g.exists = True
+        with pytest.raises(Unknown):
+            step(g, j, Remote(g, j))
+        g.exists = False
+    old_key = j.key
+    step(g, j, Remote(g, j))
+    assert j.status == ("released" if phase == "match" else "failed")
+    assert not j.feed_id and j.key != old_key and j.phase == phase
+    j.status = "running"
+    step(g, j, Remote(g, j))
+    assert [r[0] for r in g.writes] == ["feed_submit_mp_item_match"] + (
+        ["feed_submit_omni_wfs"] if phase == "convert" else []
+    )
+
+
+def test_refresh_rechecks_identity_and_preserves_history(monkeypatch):
+    j = make()
+    j.phase = "convert"
+    j.source_id = "1"
+    j.target_id = "2"
+    before = j.snapshot.copy()
+    row = N(store_id="1", item_id=j.item_id, local_sku=j.sku)
+    monkeypatch.setattr(
+        svc,
+        "source_rows",
+        lambda *_: (
+            j.source_account_ref,
+            {j.listing_id: row},
+            {"1": (j.source_code,), "2": (j.target_code,)},
+        ),
+    )
+    updated = dict(before, brand="Fixed", measures=["945", "56", "14", "13"])
+    monkeypatch.setattr(svc, "snapshot", lambda *_: updated)
+    j.feed_id = "keep"
+    svc.refresh_for_retry(None, j)
+    assert j.snapshot == before
+    j.feed_id = None
+    svc.refresh_for_retry(N(db=None), j)
+    assert j.history[-1]["previous_snapshot"] == before and j.snapshot == updated
+    assert j.phase == "convert" and j.price == Decimal("41.38")
+    g = Gateway(j, monkeypatch)
+    g.exists = True
+    step(g, j, Remote(g, j))
+    [(operation, body, _)] = g.writes
+    assert operation == "feed_submit_omni_wfs"
+    item = body["SupplierItem"][0]
+    assert next(iter(item["Visible"].values()))["brand"] == "Fixed"
+    assert item["TradeItem"]["each"]["eachDepth"] == 22.0
+    for key in ["source_msku", "gtin"]:
+        monkeypatch.setattr(
+            svc, "snapshot", lambda *_, field=key: dict(updated, **{field: "other"})
+        )
+        with pytest.raises(ApiError):
+            svc.refresh_for_retry(N(db=None), j)

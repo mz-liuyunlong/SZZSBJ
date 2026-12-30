@@ -14,7 +14,17 @@ from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 
 from .models import Match, now
-from .service import ACTION, Access, Selection, Submit, preview, submit, valid
+from .service import (
+    ACTION,
+    Access,
+    Retry,
+    Selection,
+    Submit,
+    preview,
+    refresh_for_retry,
+    submit,
+    valid,
+)
 
 router = APIRouter(prefix="/api/listings/cross-sell", tags=["Listing 跨店跟卖"])
 
@@ -91,7 +101,10 @@ def records(
             total=total,
             items=[
                 {
-                    **{k: getattr(j, k) for k in fields},
+                    **{k: getattr(j, k) for k in fields if k != "history"},
+                    "history": [
+                        {k: v for k, v in e.items() if k != "previous_snapshot"} for e in j.history
+                    ],
                     "retryable": bool(
                         j.status in ("failed", "released")
                         and j.snapshot
@@ -107,7 +120,7 @@ def records(
 
 
 @router.post("/retry")
-def retry(request: Request, access: Scope, payload: Selection):
+def retry(request: Request, access: Scope, payload: Retry):
     db = access.db
     rows = list(
         db.scalars(
@@ -124,6 +137,7 @@ def retry(request: Request, access: Scope, payload: Selection):
             j.snapshot
             and (access.user.is_business_super_admin or j.actor_id == access.user.user_id)
         )
+        refresh_for_retry(access, j)
         j.event("申请继续 " + access.user.user_id)
         j.status = "running"
         j.next_at = now()

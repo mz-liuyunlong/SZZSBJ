@@ -613,12 +613,12 @@ export function CrossSellRecords({ close }: { close: () => void }) {
         (list.length - reads - wfs) +
         " 条，仅重试 WFS " +
         wfs +
-        " 条。请先确认失败原因已处理。",
+        " 条。请确认已核实最新标题、品牌、主图、尺寸和毛重。重新提交将使用这些资料，可能更新共享详情页。已有回执只续查。",
       okText: "确认重试",
       cancelText: "取消",
       onOk: async () => {
         try {
-          await post("retry", { ids: list.map((x) => x.id) });
+          await post("retry", { ids: list.map((x) => x.id), confirmed: true });
           void api.success("已排队");
         } catch {
           void api.error("记录已变化或存在冲突，请重新核实");

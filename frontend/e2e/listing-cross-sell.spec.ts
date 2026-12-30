@@ -81,6 +81,7 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
         total: 1,
       });
     if (path.endsWith("/retry")) {
+      expect(route.request().postDataJSON().confirmed).toBe(true);
       retried.push(route.request().postDataJSON().ids);
       return json({ queued: 1 });
     }

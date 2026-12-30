@@ -232,13 +232,15 @@ class Remote:
         )
         return {str(n["shipNode"]) for n in active}
 
-    def wfs(self):
+    def wfs(self, *, require_active=True):
         j = self.job
         d = self.read("wfs_inventory", gtin=j.gtin, limit=10, offset=0)
         rows = d["payload"]["inventory"]
         ensure(len(rows) == int(d["headers"]["totalCount"]) <= 1, "WFS 返回不唯一")
         if not rows:
             return False
+        if not require_active:
+            return True
         a = rows[0]["itemInformation"]
         ensure(
             a["sku"] == j.msku
@@ -248,6 +250,11 @@ class Remote:
             "WFS 商品标识或品牌不符",
         )
         stock = rows[0]["inventoryData"]
+        if (
+            str(stock.get("publishingStatus")).upper(),
+            str(stock.get("itemLifecycle")).upper(),
+        ) != ("PUBLISHED", "ACTIVE"):
+            raise Later("等待 WFS 商品发布并启用")
         ensure(
             all(
                 Decimal(str(stock[x])) == 0
@@ -257,7 +264,7 @@ class Remote:
         )
         return True
 
-    def verify(self, src, fbm):
+    def verify(self, src, *, final=False):
         j = self.job
         a = self.item(j.msku)
         if not a or not a.get("price"):
@@ -278,8 +285,11 @@ class Remote:
             "目标售价不一致",
         )
         ensure(a.get("availability") == "Out_of_stock", "目标未确认缺货")
-        if not fbm:
-            return
+        if final and (a.get("publishedStatus"), a.get("lifecycleStatus")) != (
+            "PUBLISHED",
+            "ACTIVE",
+        ):
+            raise Later("等待目标商品发布并启用")
         d = self.read("inventory_by_sku_nodes", sku=j.msku)
         nodes = d.get("nodes") or d.get("shipNodes") or []
         if not nodes:
@@ -290,7 +300,7 @@ class Remote:
         )
         for n in nodes:
             ensure(not n.get("errors"), "库存节点异常")
-            for key in ("inputQty", "availToSellQty"):
+            for key in ("inputQty", "availToSellQty", "reservedQty"):
                 val = n.get(key)
                 if isinstance(val, dict):
                     val = val.get("amount")
@@ -317,8 +327,8 @@ class Remote:
             req = feed("match", {"Item": fb})
             validate(req)
         else:
-            self.verify(src, True)
-        ensure(not self.wfs(), "已有 WFS 记录，禁止重复写入")
+            self.verify(src)
+        ensure(not self.wfs(require_active=False), "已有 WFS 记录，禁止重复写入")
         return req
 
     def send(self, req):
@@ -347,6 +357,24 @@ class Remote:
             raise Later("等待沃尔玛处理")
         ensure(d.get("feedId") == j.feed_id, "Feed ID 不符")
         rows = (d.get("itemDetails") or {}).get("itemIngestionStatus") or []
+        # File-level rejection can have no item row. Never trust an empty
+        # detail list alone, or release a key if the offer may have landed.
+        if d["feedStatus"] in ("ERROR", "FAILED") and not rows:
+            if (
+                d.get("itemsSucceeded", 0) != 0
+                or d.get("itemsReceived") not in (None, 0, 1)
+                or d.get("itemsFailed") not in (None, 0, 1)
+            ):
+                raise Unknown("整批失败但成功数不明确或数量冲突，请核实回执")
+            if j.phase == "match":
+                for value, kind in [(j.msku, "SKU"), (j.gtin, "GTIN"), (j.item_id, "ITEM_ID")]:
+                    if self.item(value, kind) is not None:
+                        raise Unknown("批次失败但目标已有商品，请人工核实")
+            else:
+                self.verify(self.source())
+            if self.wfs(require_active=False):
+                raise Unknown("批次失败但已有 WFS 记录，请人工核实")
+            raise Rejected("沃尔玛整批拒绝，未写入目标商品或转换，请核对 Feed ID")
         ensure(len(rows) == 1 and rows[0].get("sku") == j.msku, "回执明细不唯一或 SKU 不符")
         row = rows[0]
         if (
@@ -364,6 +392,6 @@ class Remote:
         )
         iid = row.get("itemid") or row.get("itemId")
         ensure(not iid or str(iid) == j.item_id, "回执匹配了其他 Item ID")
-        self.verify(self.source(), j.phase == "match")
+        self.verify(self.source(), final=j.phase == "convert")
         if j.phase == "convert" and not self.wfs():
             raise Later("等待 WFS 库存记录")

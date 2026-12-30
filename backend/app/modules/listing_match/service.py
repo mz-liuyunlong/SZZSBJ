@@ -45,6 +45,34 @@ class Selection(Strict):
     ids: list[UUID] = Field(min_length=1, max_length=200)
 
 
+class Retry(Selection):
+    confirmed: Literal[True]
+
+
+def refresh_for_retry(access, job):
+    if job.feed_id:
+        return
+    account, rows, catalog = source_rows(access, [job.listing_id])
+    row = rows[job.listing_id]
+    valid(
+        (account, row.store_id, row.item_id, row.local_sku)
+        == (job.source_account_ref, job.source_id, job.item_id, job.sku)
+    )
+    valid(
+        catalog[row.store_id][0] == job.source_code
+        and catalog.get(job.target_id, (None,))[0] == job.target_code
+    )
+    try:
+        fresh = snapshot(access.db, row)
+    except DimensionError as exc:
+        raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=409) from exc
+    valid(fresh["gtin"] == job.gtin and fresh["source_msku"] == job.snapshot["source_msku"])
+    if fresh != job.snapshot:
+        job.event("重新确认源商品资料")
+        job.history[-1]["previous_snapshot"] = job.snapshot
+        job.snapshot = fresh
+
+
 Price = Annotated[Decimal, Field(gt=0, max_digits=10, decimal_places=2)]
 
 
