@@ -289,6 +289,9 @@ def read_ads(
     session: Session, *, store_id: str, start: date, end: date, advertiser_id: str | None = None
 ) -> AdReports:
     """核验 #477 发布的每一批。只把本店金额、完整渠道日期和异常数传给计算。"""
+    from app.modules.integration_sync.ad_spend_guard import paid_conflicts
+
+    conflicts = paid_conflicts(session, SOURCE_REF, start, end, advertiser_id)
     result = AdReports()
     advertisers: dict[date, set[str]] = defaultdict(set)
     verified: dict[tuple[date, str], set[str]] = defaultdict(set)
@@ -306,6 +309,9 @@ def read_ads(
         items = list(group)
         row = items[0]
         advertisers[day].add(advertiser)
+        if (day, advertiser, kind) in conflicts:
+            result.issues[day] += 1
+            continue
         if kind not in ("sp", "sb", "sv"):
             # 旧混拉行无法证明属于哪一类。保留已确认金额，但不能据此宣称当天完整。
             unclassified.add(day)

@@ -50,8 +50,10 @@ def test_sem_only_multi_msku_and_account_scoping_postgresql() -> None:
     )
     ctes = target.split("insert into mart_daily_sales_item_day", 1)[0]
     query = ctes + (
-        "select k.store_id,k.item_id,k.msku,coalesce(sem.sem_ad_spend,0) sem_spend "
-        "from k left join sem_resolved sem on sem.sem_date=k.business_date_la "
+        "select k.store_id,k.item_id,k.msku,coalesce(sem.sem_ad_spend,0) sem_spend, "
+        "coalesce(a.ad_spend,0) standard_spend "
+        "from k left join a using(business_date_la,source_account_ref,store_id,item_id,msku) "
+        "left join sem_resolved sem on sem.sem_date=k.business_date_la "
         "and sem.store_id=k.store_id and sem.item_id=k.item_id and sem.msku=k.msku "
         "order by k.store_id,k.item_id,k.msku"
     )
@@ -72,7 +74,7 @@ def test_sem_only_multi_msku_and_account_scoping_postgresql() -> None:
                 conn.exec_driver_sql(
                     "create temporary table fact_walmart_ad_item_sp_daily ("
                     "business_date_la date,source_account_ref text,store_id text,item_id text,"
-                    "msku text,ad_spend_amount numeric)"
+                    "msku text,ad_spend_amount numeric,advertiser_id text,ad_type text)"
                 )
                 conn.exec_driver_sql(
                     "create temporary table after_sales_refund_items ("
@@ -113,6 +115,16 @@ def test_sem_only_multi_msku_and_account_scoping_postgresql() -> None:
                             "msku": "M3",
                         },
                     ],
+                )
+                # Disputed SP must neither create a sales key nor mask independent SEM.
+                conn.execute(
+                    text(
+                        "INSERT INTO fact_walmart_ad_item_sp_daily VALUES "
+                        "(:day,'account-a','store-a','12345678901','M1',11,'888','sp'),"
+                        "(:day,'account-a','store-a','98765432101','wrong',7,'888','sp'),"
+                        "(:day,'account-a','store-a','12345678902','M2',19,'888','sv')"
+                    ),
+                    {"day": date(2026, 10, 19)},
                 )
                 # A historical MSKU is retained in Sales, but SEM must hit M2 only.
                 conn.execute(
@@ -169,6 +181,7 @@ def test_sem_only_multi_msku_and_account_scoping_postgresql() -> None:
                         {
                             "account": "account-a",
                             "day": date(2026, 10, 19),
+                            "blocked": json.dumps([{"aid": "888", "kind": "sp"}]),
                             "historical_sample_rule_version": (
                                 "zero-total-provider-status-strict-triple-v3"
                             ),
@@ -178,6 +191,9 @@ def test_sem_only_multi_msku_and_account_scoping_postgresql() -> None:
                     .mappings()
                     .all()
                 )
+                assert [
+                    (r["msku"], r["standard_spend"]) for r in result if r["standard_spend"]
+                ] == [("M2", Decimal("19"))]
                 amounts = {
                     (r["store_id"], r["item_id"], r["msku"]): Decimal(r["sem_spend"])
                     for r in result

@@ -236,7 +236,7 @@ def execute_campaign(service, run):
                             run_id,
                             "running",
                             "running",
-                            "ADS_CAMPAIGN_STORED",
+                            "ADS_CAMPAIGN_STORED" if rows else "ADS_CAMPAIGN_EMPTY",
                             {"advertiser_id": aid, "rows": len(rows), "pages": len(pages)},
                         )
                         db.commit()

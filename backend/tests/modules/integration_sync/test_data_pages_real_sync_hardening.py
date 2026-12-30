@@ -105,7 +105,7 @@ def test_ad_identity_uses_seller_store_item_msku_triple() -> None:
     assert result == ("store-a", "msku-a", "seller_store_item")
 
 
-def test_ad_identity_only_uses_global_item_fallback_when_unique() -> None:
+def test_ad_identity_never_derives_owner_from_global_item() -> None:
     unique = _resolve_ad_identity(
         {},
         item_id="item-1",
@@ -126,7 +126,7 @@ def test_ad_identity_only_uses_global_item_fallback_when_unique() -> None:
         },
     )
 
-    assert unique == ("store-a", "msku-a", "unique_item_store_msku")
+    assert unique == (None, None, None)
     assert ambiguous == (None, None, None)
 
 
