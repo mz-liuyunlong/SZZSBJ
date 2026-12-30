@@ -52,34 +52,8 @@ class Results(BaseModel):
 
 
 def grants(db: Session, user: Principal) -> list[dict[str, str]]:
-    if user.is_business_super_admin:
-        return [{"account": "*", "store": "*"}]
-    if not user.user_id.isdecimal():
-        return []
-    repo = RbacRepository(db)
-    accounts = repo.resolve_business_scope(user, scope_type="source_account")
-    stores = repo.resolve_business_scope(user, scope_type="store")
-    if not accounts or not stores:
-        return []
-    # Keep both dimensions tied to the same role that grants the page.
-    pairs = db.execute(
-        text("""
-        SELECT DISTINCT a.scope_value, s.scope_value
-        FROM app_user_roles u
-        JOIN app_role_permissions p ON p.role_id=u.role_id AND p.permission_key=:page
-        JOIN app_role_data_scopes a ON a.role_id=u.role_id AND a.scope_type='source_account'
-        JOIN app_role_data_scopes s ON s.role_id=u.role_id AND s.scope_type='store'
-        WHERE u.user_id=:uid
-    """),
-        {"uid": int(user.user_id), "page": PAGE},
-    )
-    return [
-        {"account": a, "store": s}
-        for account, store in pairs
-        for a in (accounts if account == "*" else {account})
-        for s in (stores if store == "*" else {store})
-        if ("*" in accounts or a in accounts) and ("*" in stores or s in stores)
-    ]
+    pairs = RbacRepository(db).resolve_account_store_pairs(user, permission_key=PAGE)
+    return [{"account": account, "store": store} for account, store in pairs]
 
 
 # A group may have multiple items and an item may have multiple ad records.
