@@ -35,8 +35,7 @@ import {
 import { fetchSalesFilterOptions, emptySalesFilterOptions, type SalesFilterOptions } from "@/pages/sales/salesFilterOptionsApi";
 import { mergeSelectedFilterOptions } from "@/shared/report-filters";
 import { previousComparableDateRange } from "@/pages/sales/summaryComparison";
-import { loadColumns, saveColumns } from "./dailySalesColumnPreferences";
-import { DailySalesTemplates } from "./DailySalesTemplates";
+import { useAccountTableViews } from "@/components/report-table/useAccountTableViews";
 import "@/pages/sales/DailySalesPage.css";
 
 const EXPORT_PENDING = "导出";
@@ -73,10 +72,9 @@ const columnGroups = [{ title: "每日销售字段", fields: dailySalesColumnFie
 
 interface DailySalesPageProps {
   page: NavigationPage;
-  preferenceScope?: string;
 }
 
-function DailySalesPage({ page, preferenceScope = "anonymous" }: DailySalesPageProps) {
+function DailySalesPage({ page }: DailySalesPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
   const dailySalesPageRootRef = useRef<HTMLDivElement | null>(null);
   const [filters, setFilters] = useState(createInitialFilters);
@@ -91,8 +89,12 @@ function DailySalesPage({ page, preferenceScope = "anonymous" }: DailySalesPageP
   const [chartsVisible, setChartsVisible] = useState(false);
   const [columnConfigOpen, setColumnConfigOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [columns, setColumns] = useState(() => loadColumns(preferenceScope, defaultColumnKeys));
-  const appliedColumnKeys = columns.applied;
+  const views = useAccountTableViews("/api/sales/daily-sales/table-views", defaultColumnKeys,
+    (text) => void messageApi.error(text));
+  useEffect(() => {
+    if (views.failed) void messageApi.error("未能读取个人列配置，请点击列配置重试");
+  }, [messageApi, views.failed]);
+  const appliedColumnKeys = views.applied;
   const [columnWidths, setColumnWidths] = useState(defaultColumnWidths);
   const [currentPage, setCurrentPage] = useState(1);
   const [sort, setSort] = useState<SalesReportSort | null>(null);
@@ -385,12 +387,17 @@ function DailySalesPage({ page, preferenceScope = "anonymous" }: DailySalesPageP
 
   const toolbarIconActions = (
     <>
-      <Tooltip title="列配置">
+      <Tooltip title={views.failed ? "列配置加载失败，点击重试" : "列配置"}>
         <Button
           className="daily-sales__toolbar-icon-button"
           aria-label="列配置"
           icon={<SettingOutlined aria-hidden="true" />}
-          onClick={() => setColumnConfigOpen(true)}
+          loading={views.loading}
+          danger={views.failed}
+          onClick={() => {
+            if (views.failed) views.retry();
+            setColumnConfigOpen(true);
+          }}
         />
       </Tooltip>
       <Tooltip title={EXPORT_PENDING}>
@@ -478,32 +485,17 @@ function DailySalesPage({ page, preferenceScope = "anonymous" }: DailySalesPageP
 
       </div>
 
-      <RuntimeColumnConfigDrawer
-        open={columnConfigOpen}
-        groups={columnGroups}
-        fixedKeys={fixedDailySalesColumnKeys}
-        defaultKeys={defaultColumnKeys}
-        appliedKeys={appliedColumnKeys}
-        onApply={(applied) => {
-          const next = { ...columns, applied };
-          setColumns(next);
-          if (!saveColumns(preferenceScope, next)) void messageApi.error("已应用，但浏览器无法保存，刷新后可能丢失");
-        }}
-        onClose={() => setColumnConfigOpen(false)}
-        renderTemplateTools={(keys, select) => (
-          <DailySalesTemplates keys={keys} select={select} templates={columns.templates}
-            onChange={(templates) => {
-              const next = { ...columns, templates };
-              if (!saveColumns(preferenceScope, next)) {
-                void messageApi.error("浏览器无法保存模板，请检查存储设置或可用空间");
-                return false;
-              }
-              setColumns(next);
-              return true;
-            }}
-          />
-        )}
-      />
+      {columnConfigOpen && !views.loading && !views.failed && (
+        <RuntimeColumnConfigDrawer
+          open
+          groups={columnGroups}
+          fixedKeys={fixedDailySalesColumnKeys}
+          defaultKeys={defaultColumnKeys}
+          appliedKeys={appliedColumnKeys}
+          views={views}
+          onClose={() => setColumnConfigOpen(false)}
+        />
+      )}
       <DailySalesExportModal
         sort={sort}
         open={exportModalOpen}
