@@ -44,13 +44,11 @@ def correction(row, rates):
     old = lp.booked_extra(row, row)
     if lp.checked_extra(row) != old:
         raise ValueError("WFS_REPAIR_REVIEW_PROOF")
-    eligible = rates.eligibility.get(k)
-    exempt = eligible is False or (was and lineage.get("wfs_period_nonstandard") is True)
-    extra, proof = lp.operating(row, not exempt, row)
-    if proof["state"] == lp.DAILY:
-        proof["orders"] = lp.order_proof(row)
-    elif proof["state"] != "exempt":
+    extra, proof = lp.operating(row, rates.eligibility.get(k), row)
+    if proof["state"] != lp.DAILY:
         raise ValueError("WFS_REPAIR_REVIEW_QUANTITY")
+    # Changing operating fees must never fabricate order evidence.
+    proof["orders"] = lp.order_proof(row)
     lineage[lp.PROOF] = proof
     total = row["wfs_fee_total_amount"] + extra - old
     unit = (total / qty).quantize(D(".0001"), ROUND_HALF_UP)
@@ -62,7 +60,7 @@ def correction(row, rates):
         unit,
         extra,
         src,
-        row["wfs_fee_expected_unit_amount"],
+        row["basis"],
         row["wfs_fee_expected_total_amount"],
     )
 
@@ -94,9 +92,10 @@ def run_day(db, account, day, *, apply=False, digest=None, approval="", reason="
         r
         for r in daily
         if (r["cost_quantity"] or 0) > 0
+        and (r["sales_qty"] or 0) > 0
         and str(r["platform_code"] or "10008").strip().lower() in ("walmart", "10008")
         and ((r["source_lineage_json"] or {}).get(lp.PROOF) or {}).get("state")
-        in ("partial", "retained", "complete")
+        in ("partial", "retained", "complete", "exempt")
     ]
     rates = period_rates(db, account, day) if rows else None
     changes = {r["id"]: correction(r, rates) for r in rows}
@@ -135,6 +134,18 @@ def run_day(db, account, day, *, apply=False, digest=None, approval="", reason="
             raise ValueError("WFS_REPAIR_STALE_PREVIEW")
         if rows:
             publish(db, account, day, rows, rates, changes, refresh_ratios=True)
+            # A legacy expected unit could include the old add-on. Verify that
+            # the next period replay will still recover the same pure base.
+            booked = db.execute(
+                text(
+                    f"SELECT d.id, ({BASE_UNIT_SQL}) FROM mart_daily_sales_item_day d"
+                    + scope
+                    + " AND d.id=ANY(:ids)"
+                ),
+                dict(args, ids=list(changes)),
+            )
+            if dict(booked.all()) != {r["id"]: r["basis"] for r in rows}:
+                raise ValueError("WFS_REPAIR_BASIS_CHANGED")
     return dict(
         account=account,
         day=day,

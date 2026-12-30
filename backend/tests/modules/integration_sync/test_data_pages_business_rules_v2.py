@@ -539,7 +539,7 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
         assert captured[-1]["gross_profit"] == Decimal("-0.9")
     prices[:] = [Decimal(9), Decimal(9)]
 
-    # A confirmed nonstandard WFS rate on the same two USD 9 sales has no add-on.
+    # The operating price stays the same even when statement eligibility changes.
     from types import SimpleNamespace
 
     from app.modules.warehouse_wfs.operating_rates import PeriodRates
@@ -558,9 +558,9 @@ def test_operating_profit_refresh_uses_standard_wfs_with_low_price_surcharge(
     )
     monkeypatch.setattr(v2_module, "active_rates", lambda *_: periods)
     runner._refresh_daily_sales_mart()
-    assert captured[-1]["wfs_total"] == Decimal("10")
-    assert captured[-1]["wfs_low_price_surcharge"] == Decimal("0")
-    assert captured[-1]["gross_profit"] == Decimal("1.1")
+    assert captured[-1]["wfs_total"] == Decimal("12")
+    assert captured[-1]["wfs_low_price_surcharge"] == Decimal("2")
+    assert captured[-1]["gross_profit"] == Decimal("-0.9")
 
     # Daily average stays at the threshold regardless of order coverage.
     monkeypatch.setattr(v2_module, "active_rates", lambda *_: {})

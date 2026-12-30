@@ -167,7 +167,7 @@ for _name in (
 DISPLAY_UNIT_SQL = f"""
 CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->>'state'='daily_average_v1'
      THEN CASE WHEN to_jsonb(d)->'source_lineage_json'->'wfs_order_surcharge_v1'->'orders'->>'state'
-                 = 'complete'
+                 IN ('complete','exempt')
           THEN CASE WHEN ({ORDER_EXTRA_SQL})=0 THEN ({_DISPLAY_BASE})
                     WHEN d.cost_quantity>0 AND ({ORDER_EXTRA_SQL})=d.cost_quantity
                     THEN ({_DISPLAY_BASE}) + 1 END END

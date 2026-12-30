@@ -1183,7 +1183,7 @@ def test_repair_keeps_anomaly_and_other_gaps(request):
     assert db.scalar(text("select charged_base from ops_wfs_operating_rates")) == 5
 
 
-def test_average_samples_and_exemption():
+def test_operating_average_ignores_size_and_excludes_samples():
     row = dict(
         sales_qty=3,
         sales_amount=D("29.99"),
@@ -1192,7 +1192,8 @@ def test_average_samples_and_exemption():
         sales_currency_code="USD",
     )
     assert lp.operating(row, True)[0] == 3
-    assert lp.operating(row, False)[0] == 0
+    fee, proof = lp.operating(row, False)
+    assert fee == 3 and lp.audit_extra(proof, fee) == 0
     assert lp.operating(dict(row, sales_qty=0, cost_quantity=1), True)[0] == 0
     assert lp.operating(dict(row, cost_quantity=5), True)[1]["state"] == "partial"
 
@@ -1204,6 +1205,7 @@ def test_average_samples_and_exemption():
         ("retained", 10, None),
         ("complete", 10, D("4.45")),
         ("complete", 0, D("3.45")),
+        ("exempt", 0, D("3.45")),
         ("complete", 2, None),
     ],
 )
@@ -1223,3 +1225,111 @@ def test_order_review_never_infers_an_order_price_from_daily_average(
     assert (
         db.scalar(text(f"SELECT {DISPLAY_UNIT_SQL} FROM mart_daily_sales_item_day d")) == expected
     )
+
+
+@pytest.mark.parametrize("sales,new_extra", [(100, 0), (99, 10)])
+def test_legacy_inclusive_unit_repair_then_period_and_recovery(
+    request, monkeypatch, sales, new_extra
+):
+    from app.modules.warehouse_wfs.repair_daily_average import run_day
+
+    from .test_wfs_v12 import rebuild
+
+    db = request.getfixturevalue("pg_db")
+    monkeypatch.setattr(lp, "load_day", lambda *a: {})
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        db.execute(
+            text(f"""UPDATE {table} SET sales_amount=:sales,
+        wfs_fee_expected_unit_amount=3.65,wfs_fee_expected_total_amount=34.50,
+        wfs_fee_total_amount=36.50,wfs_low_price_surcharge_amount=2,
+        source_lineage_json=jsonb_build_object('wfs_order_surcharge_v1',
+        jsonb_build_object('state','complete','units','2','covered','10'))"""),
+            dict(sales=sales),
+        )
+    plan = run_day(db, "a", DAY)
+    assert plan["fee_delta"] == new_extra - 2
+    run_day(db, "a", DAY, apply=True, digest=plan["digest"], approval="fixture", reason="legacy")
+    assert run_day(db, "a", DAY)["rows"] == 0
+
+    def verify(base, source):
+        total = base * 10 + new_extra
+        assert db.execute(
+            text("""select wfs_fee_expected_unit_amount,
+        wfs_fee_expected_total_amount,wfs_fee_source,wfs_low_price_surcharge_amount,
+        wfs_fee_total_amount from mart_daily_sales_item_day""")
+        ).one() == (D("3.45"), D("34.5"), source, new_extra, total)
+        assert db.execute(
+            text("""select wfs_fee_total_amount,gross_profit_amount
+        from mart_order_profit_sku_day""")
+        ).one() == (total, D("56.50") - total)
+
+    verify(D("3.45"), "product_management")
+    observe(db, "2026-12-02", "5", "3.45", False)
+    for _ in range(2):
+        change(db)
+        verify(D(5), "wfs_anomaly_period")
+        previous, rates = rebuild.snapshot(db, "a", DAY)
+        rebuild.verify(db, "a", DAY, previous, rates)
+    observe(db, DAY, "3.45", "3.45", False)
+    change(db)
+    verify(D("3.45"), "product_management")
+
+
+@pytest.mark.parametrize("eligibility", [False, None, True])
+def test_old_exempt_paid_rows_repair_once(request, eligibility):
+    from app.modules.warehouse_wfs.repair_daily_average import run_day
+
+    db = request.getfixturevalue("pg_db")
+    observe(db, DAY, "3.45", "3.45", eligibility)
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        db.execute(
+            text(f"""UPDATE {table} SET wfs_fee_expected_unit_amount=3.45,
+        wfs_fee_total_amount=34.50,wfs_low_price_surcharge_amount=0,
+        source_lineage_json=jsonb_build_object('wfs_order_surcharge_v1',
+        jsonb_build_object('state','exempt','units','0','covered','0'))""")
+        )
+    plan = run_day(db, "a", DAY)
+    assert plan["fee_delta"] == 10
+    run_day(db, "a", DAY, apply=True, digest=plan["digest"], approval="fixture", reason="exempt")
+    assert run_day(db, "a", DAY)["rows"] == 0
+    r = db.execute(text("select * from mart_daily_sales_item_day")).mappings().one()
+    assert lp.checked_extra(r) == 10 and lp.order_proof(r)["state"] == "exempt"
+    assert r["gross_profit_amount"] == 10
+
+
+def test_sku_nonstandard_daily_price_independent_of_period_flag(sku_db, monkeypatch):
+    from datetime import date
+
+    from app.modules.base_data_linkage import scoped
+
+    db = sku_db
+    seed_cost_work(db, monkeypatch, 2)
+    monkeypatch.setattr(policy, "WFS_PERIOD_RELEASED", True)
+    monkeypatch.setattr(lp, "load_day", lambda *a: {})
+    db.connection().exec_driver_sql("""
+    CREATE TEMP TABLE ops_wfs_operating_rates(source_account_ref text,store_id text,
+        item_id text,msku text,sale_day date,charged_base numeric,standard_base numeric,
+        low_price_applicable boolean);
+    INSERT INTO ops_wfs_operating_rates VALUES ('a','s','i1','m1','2019-12-31',5,3,false),
+        ('a','s','i2','m2','2019-12-31',5,3,NULL);
+    UPDATE dwd_lingxing_sku_product_info_current SET package_length_cm=300;
+    UPDATE mart_daily_sales_item_day SET gross_sales_amount=18,sales_amount=18,
+        commission_fee_amount=1.8,wfs_fee_currency_code='USD',sales_currency_code='USD',
+        wfs_fee_expected_total_amount=6 WHERE source_account_ref='a';
+    """)
+    costs = scoped.v.load_daily_sales_costs(
+        db, source_account_ref="a", business_date=date(2020, 1, 1), sku_keys={"sku1", "sku2"}
+    )
+    assert len(costs) == 2 and all(c.standard_item is False for c in costs.values())
+    db.commit()
+    for _ in range(2):
+        assert drain_sku(db, []).succeeded == 2
+        rows = db.execute(
+            text("""SELECT d.wfs_low_price_surcharge_amount,d.wfs_fee_total_amount,
+        d.gross_profit_amount,p.gross_profit_amount FROM mart_daily_sales_item_day d
+        JOIN mart_order_profit_sku_day p USING(source_account_ref,business_date_la,local_sku)
+        WHERE d.source_account_ref='a'""")
+        ).all()
+        assert len(rows) == 2 and rows[0] == rows[1]
+        assert rows[0][:2] == (2, 12) and rows[0][2] == rows[0][3] is not None
+        requeue_sku_work(db)

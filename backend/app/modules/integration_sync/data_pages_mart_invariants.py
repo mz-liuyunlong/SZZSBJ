@@ -161,7 +161,7 @@ def validate_automatic_mart_replay(
             "DATA_PAGES_MART_CALC_VERSION_INVALID",
             business_date=day,
         )
-    from app.modules.warehouse_wfs.order_surcharge import checked_extra
+    from app.modules.warehouse_wfs.order_surcharge import checked_extra, uses_daily_average
 
     for row in replay.daily.rows:
         expected = checked_extra(row)
@@ -178,6 +178,7 @@ def validate_automatic_mart_replay(
         if (
             row.get("wfs_fee_source") == "wfs_anomaly_period"
             and (row.get("source_lineage_json") or {}).get("wfs_period_nonstandard") is True
+            and not uses_daily_average(row)
         ):
             expected = Decimal(0)
         if _decimal(row.get("wfs_low_price_surcharge_amount")) != expected:

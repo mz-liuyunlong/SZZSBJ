@@ -203,9 +203,10 @@ def audit_extra(proof, booked):
 
 
 def operating(row, standard, old=None, disputed=False, evidence=None):
+    """Classify orders for statement review only. All paid items use the daily average."""
     qty = D(row["sales_qty"] or 0)
     amount = row.get("sales_amount")
-    if not qty or standard is False:
+    if not qty:
         return D(0), {"state": "exempt", "units": "0", "covered": "0"}
     if (
         disputed
@@ -223,6 +224,10 @@ def operating(row, standard, old=None, disputed=False, evidence=None):
     _, orders = decide(row, evidence, standard, old)
     fee = average_fee(amount, qty)
     return fee, {"state": DAILY, "orders": orders, "units": str(int(fee / ADDON)), "covered": "0"}
+
+
+def uses_daily_average(row):
+    return ((row.get("source_lineage_json") or {}).get(PROOF) or {}).get("state") == DAILY
 
 
 def checked_extra(row):
