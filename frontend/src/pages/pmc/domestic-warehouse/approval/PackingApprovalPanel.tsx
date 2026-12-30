@@ -148,6 +148,6 @@ export default function PackingApprovalPanel({ preferenceScope, onListFetching }
         {batchResult.failed.length > 0 && <Typography.Paragraph type="danger">失败 {batchResult.failed.length} 张：{batchResult.failed.map((item) => `${rowLabel(item.row)}（${item.reason}）`).join("；")}</Typography.Paragraph>}
       </>}
     </Modal>
-    <PackingApprovalHistory canApprove={permission("approve")} canReject={permission("reject")} saved={() => void api.refresh()} open={historyOpen} onClose={() => setHistoryOpen(false)} scope={preferenceScope} rows={api.history.data?.data.items ?? []} total={api.history.data?.data.total ?? 0} page={historyPage} onPage={setHistoryPage} loading={api.history.isFetching} error={api.history.error} retry={() => void api.history.refetch()} />
+    <PackingApprovalHistory canApprove={permission("approve")} canReject={permission("reject")} saved={notice => { void messages.success(notice); void api.refresh(); }} open={historyOpen} onClose={() => setHistoryOpen(false)} scope={preferenceScope} rows={api.history.data?.data.items ?? []} total={api.history.data?.data.total ?? 0} page={historyPage} onPage={setHistoryPage} loading={api.history.isFetching} error={api.history.error} retry={() => void api.history.refetch()} />
   </section>;
 }

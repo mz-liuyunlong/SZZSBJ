@@ -1,13 +1,12 @@
-import { Alert, App, Form, Input, InputNumber, Modal, Select } from "antd";
+import { Alert, Form, Input, InputNumber, Modal, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { approvalErrorText, reviewTargets, submitReview } from "./packingApprovalApi";
 
 export type ReviewRow = { id: string; version: number; pk: string | null; qty: number | null; gtin?: string | null };
-type Props = { row: ReviewRow; action: "return" | "reapprove" | "switch"; close: () => void; saved: () => void };
+type Props = { row: ReviewRow; action: "return" | "reapprove" | "switch"; close: () => void; saved: (notice: string) => void };
 
 export function ReviewOrderModal({ row, action, close, saved }: Props) {
-  const { message } = App.useApp();
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -22,9 +21,12 @@ export function ReviewOrderModal({ row, action, close, saved }: Props) {
     try {
       await submitReview(row.id, action, { version: row.version, idempotency_key: crypto.randomUUID(), reason: fields.reason.trim(),
         ...(target && { store_id: target.store_id, item_id: target.item_id, listing_version: target.listing_version, qty: fields.qty ?? row.qty }) });
-      void message.success(action === "return" ? "已退回，请在审批记录中重新审批" : row.gtin !== target?.gtin ? "修改成功，请重新打印商品标签" : "修改成功");
-      saved();
-    } catch (e) { setError(approvalErrorText(e)); } finally { setBusy(false); }
+    } catch (e) {
+      setError(approvalErrorText(e));
+      setBusy(false);
+      return;
+    }
+    saved(action === "return" ? "已退回，请在审批记录中重新审批" : row.gtin !== target?.gtin ? "修改成功，请重新打印商品标签" : "修改成功");
   }
   return <Modal open title={title + " · " + row.pk} okText={title} confirmLoading={busy} onOk={save} onCancel={() => !busy && close()}>
     <Form form={form} layout="vertical" initialValues={{ qty: row.qty }}>
