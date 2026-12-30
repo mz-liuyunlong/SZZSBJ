@@ -69,7 +69,6 @@ def test_two_plans_and_partial():
 
 
 def test_preview_one_ticket_no_mutations(factory, monkeypatch):  # noqa: F811
-    monkeypatch.setitem(w.walmart_gateway_routes.STORE_ROUTES, w.STORE, (w.STORE, "192.0.2.1"))
     key = uuid4()
     transport = w.ScriptedTransport(
         w.WalmartResult(200, response("PMC-PV-" + key.hex, "TEST-MSKU", "00000000000001"))

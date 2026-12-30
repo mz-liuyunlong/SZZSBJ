@@ -160,7 +160,7 @@ return 1
 def security_mode(env: Mapping[str, str]) -> str:
     """Legacy compatibility is not a protected release or an approval."""
     mode = env.get(MODE_ENV, "protected-contracts")
-    if mode not in ("legacy", "halted", "protected-read", "protected-contracts"):
+    if mode not in ("halted", "protected-contracts"):
         return "halted"
     return mode
 

@@ -6,51 +6,37 @@ credential. Its default configuration allows no outbound operations.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Mapping
-from functools import lru_cache
 from typing import Any, Protocol
 
 from app.core.api import ApiError, ErrorCode
 from app.integrations.walmart.client import WalmartResult
 from app.integrations.walmart.contract_signing import READ_SEMANTIC_NON_GET_KEYS
 from app.integrations.walmart.gateway import Actor, public_execution_mode
-from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.scf_bridge import _contains_secret_key
-from app.integrations.walmart.scf_read_factory import make_walmart_read_api
 from app.integrations.walmart.unified_api import load_unified_registry, reviewed_registry
 
 _ENABLED = "SZZSBJ_WALMART_SCF_READ_ENABLED"
-_MAPPING = "SZZSBJ_WALMART_SCF_STORE_ID_MAP"
 _KEYS = "SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS"
-_ROLE = "SZZSBJ_WALMART_SCF_CVM_ROLE"
-_ARN = "SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN"
 
 
 class ScfGateway(Protocol):
     def call(
-        self, store_code: str, operation: str, *, params: Mapping[str, Any] | None = None
+        self,
+        store_code: str,
+        operation: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        **kwargs: Any,
     ) -> WalmartResult: ...
 
 
 def _configuration() -> tuple[dict[str, str], frozenset[str]]:
-    try:
-        raw = json.loads(os.getenv(_MAPPING, "{}"))
-    except ValueError:
-        raw = None
-    if (
-        not isinstance(raw, dict)
-        or not raw
-        or any(
-            not isinstance(account, str)
-            or not account
-            or not isinstance(store, str)
-            or store not in STORE_ROUTES
-            for account, store in raw.items()
-        )
-        or len(set(raw.values())) != len(raw)
-    ):
+    from app.integrations.walmart.gateway import active_store_id_map
+
+    mapping = active_store_id_map()
+    if not mapping:
         raise ApiError(code="WALMART_SCF_MAPPING_INVALID", status_code=503)
     keys = os.getenv(_KEYS, "").split(",")
     approved = frozenset(key.strip() for key in keys if key.strip())
@@ -66,7 +52,7 @@ def _configuration() -> tuple[dict[str, str], frozenset[str]]:
             raise ValueError
     except Exception:
         raise ApiError(code="WALMART_SCF_APPROVAL_INVALID", status_code=503) from None
-    return raw, approved
+    return mapping, approved
 
 
 def store_code_for(store_id: str) -> str:
@@ -75,28 +61,6 @@ def store_code_for(store_id: str) -> str:
     if store_id not in mapping:
         raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     return mapping[store_id]
-
-
-@lru_cache(maxsize=1)
-def _gateway() -> ScfGateway:
-    mapping, approved = _configuration()
-    role = os.getenv(_ROLE, "").strip()
-    arn = os.getenv(_ARN, "").strip()
-    if not role or not arn:
-        raise ApiError(code="WALMART_SCF_CONFIG_INVALID", status_code=503)
-    try:
-        return make_walmart_read_api(
-            allowed_stores=frozenset(mapping.values()),
-            approved_read_keys=approved,
-            function_by_store={
-                store: f"szzsbj-walmart-{store.lower()}-executor" for store in mapping.values()
-            },
-            cvm_role=role,
-            target_role_arn=arn,
-            function_qualifier="stable",
-        )
-    except Exception:
-        raise ApiError(code="WALMART_SCF_CONFIG_INVALID", status_code=503) from None
 
 
 def approved_read(
@@ -131,8 +95,8 @@ def approved_read(
         raise ApiError(code="WALMART_OPERATION_NOT_APPROVED", status_code=403)
     try:
         # Contract validation always occurs before any remote dispatch.
-        protected = public_execution_mode(os.environ) == "protected-shared"
-        registry = reviewed_registry() if protected else load_unified_registry(approved)
+        public_execution_mode(os.environ)
+        registry = reviewed_registry()
         request = registry.prepare(operation, params=params, body=body, allow_writes=False)
         if request.is_write or (
             request.method != "GET"
@@ -140,36 +104,30 @@ def approved_read(
         ):
             raise ValueError("WALMART_READ_METHOD_DENIED")
         if request.method != "GET" and (
-            not protected
-            or operation == "report_request_create"
-            or not approval_ref
-            or not idempotency_key
+            operation == "report_request_create" or not approval_ref or not idempotency_key
         ):
             raise ValueError("WALMART_READ_APPROVAL_REQUIRED")
     except Exception:
         raise ApiError(code=ErrorCode.VALIDATION_ERROR, status_code=422) from None
     try:
-        if protected:
-            if actor is None:
-                raise ValueError("WALMART_ACTOR_REQUIRED")
-            from app.db.session import get_session_factory
-            from app.modules.walmart_scf.persistence import build_production_gateway
+        if actor is None:
+            raise ValueError("WALMART_ACTOR_REQUIRED")
+        from app.db.session import get_session_factory
+        from app.modules.walmart_scf.persistence import build_production_gateway
 
-            production = build_production_gateway(get_session_factory())
-            if request.method == "POST":
-                result = production.call(
-                    mapping[store_id],
-                    operation,
-                    params=params,
-                    body=body,
-                    actor=actor,
-                    approval_ref=approval_ref,
-                    idempotency_key=idempotency_key,
-                )
-            else:
-                result = production.call(mapping[store_id], operation, params=params, actor=actor)
+        production = gateway or build_production_gateway(get_session_factory())
+        if request.method == "POST":
+            result = production.call(
+                mapping[store_id],
+                operation,
+                params=params,
+                body=body,
+                actor=actor,
+                approval_ref=approval_ref,
+                idempotency_key=idempotency_key,
+            )
         else:
-            result = (gateway or _gateway()).call(mapping[store_id], operation, params=params)
+            result = production.call(mapping[store_id], operation, params=params, actor=actor)
         if (
             type(result.status_code) is not int
             or not 200 <= result.status_code < 300

@@ -123,8 +123,8 @@ def route_approval(
         and "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION" not in env
     ):
         return manual
-    mode = env.get("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION", "legacy")
-    if mode not in {"legacy", "all-authorized-v3"}:
+    mode = env.get("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION", "reviewed-read-v3")
+    if mode not in {"reviewed-read-v3", "all-authorized-v3"}:
         raise OwnerApprovalError(INVALID)
     delegated = mode == "all-authorized-v3"
     selected = env.get(STORES_ENV, "").split(",")

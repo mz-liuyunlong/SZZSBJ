@@ -47,7 +47,14 @@ def test_tencent_transport_action_allowlist() -> None:
 
     client = TencentApiClient(fake_identity(), transport=httpx.MockTransport(respond))
     assert client.request("ssm", {"SecretName": "fixture", "VersionId": "v1"})
-    assert client.request("scf", {"FunctionName": "fixture"})
+    assert client.request(
+        "scf",
+        {
+            "FunctionName": "szzsbj-walmart-hk2614-executor",
+            "Qualifier": "protected-shared",
+            "ClientContext": json.dumps({"operation": "health"}),
+        },
+    )
     assert len(calls) == 2
     assert calls[0].url.host == "ssm.tencentcloudapi.com"
     assert calls[1].url.host == "scf.tencentcloudapi.com"
@@ -124,7 +131,14 @@ def test_protected_invoke_waits_longer_but_ssm_keeps_short_timeout() -> None:
         scf_read_timeout=PROTECTED_SCF_READ_TIMEOUT_SECONDS,
     )
     client.request("ssm", {})
-    client.request("scf", {})
+    client.request(
+        "scf",
+        {
+            "FunctionName": "szzsbj-walmart-hk2614-executor",
+            "Qualifier": "protected-shared",
+            "ClientContext": json.dumps({"operation": "health"}),
+        },
+    )
     assert timeouts["GetSecretValue"]["read"] == 12.0
     assert timeouts["Invoke"] == {"connect": 5.0, "read": 270.0, "write": 12.0, "pool": 5.0}
     with pytest.raises(TencentApiRejected, match="TC_TIMEOUT_INVALID"):
@@ -167,7 +181,7 @@ def test_retired_token_broker_denied_even_in_coexistence(monkeypatch) -> None:
     }
     for mode in ("legacy", "protected-shared-coexist"):
         monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", mode)
-        with pytest.raises(TencentApiRejected, match="WALMART_USE_PUBLIC_GATEWAY"):
+        with pytest.raises(TencentApiRejected, match="EXECUTION_MODE_INVALID"):
             client.request("scf", payload)
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
     for changed in (

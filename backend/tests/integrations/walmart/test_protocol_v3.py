@@ -57,13 +57,6 @@ class FakeTransport:
         return self.status, self.data
 
 
-class DenyAllPolicy:
-    """v1/v2 keyed policy; v3 must never consult it."""
-
-    def authorize(self, **_: Any) -> bool:  # pragma: no cover - asserts via behaviour
-        raise AssertionError("v3 must not use the keyed policy")
-
-
 @pytest.fixture
 def signer() -> ContractSigner:
     return ContractSigner.generate(kid="test-key", registry=reviewed_registry())
@@ -112,9 +105,7 @@ def live_verifier(signer: ContractSigner) -> ContractVerifier:
 
 def _executor(verifier: ContractVerifier, transport: FakeTransport, *, max_risk: str = "read"):
     return WalmartCloudExecutor(
-        registry=ContractRegistry(()),
         store_allowlist=frozenset({STORE}),
-        policy=DenyAllPolicy(),
         transport=transport,
         verifier=verifier,
         max_risk=max_risk,
@@ -717,63 +708,11 @@ def test_v3_event_shape_rejections(signer):
     headers["headers"] = {"Authorization": "x"}
     assert executor.handle(headers)["status"] == "WALMART_EVENT_INVALID"
     other_store = WalmartCloudExecutor(
-        registry=ContractRegistry(()),
         store_allowlist=frozenset({"HK0002"}),
-        policy=DenyAllPolicy(),
         transport=FakeTransport(),
         verifier=_verifier(signer),
     )
     assert other_store.handle(event)["status"] == "WALMART_STORE_NOT_AUTHORIZED"
-
-
-def test_legacy_v1_keeps_its_own_allowlist_and_v3_is_off_without_keys(signer):
-    """Reviewer requirement 5: v1/v2 gain nothing from the reviewed registry."""
-    from app.integrations.walmart.wfs_catalog import wfs_registry
-
-    class AllowReads:
-        def authorize(self, *, store_code, operation_key, is_write, approval_ref):
-            return store_code == STORE and not is_write
-
-    legacy = WalmartCloudExecutor(
-        registry=wfs_registry(approved_keys=frozenset({"wfs_inventory"})),
-        store_allowlist=frozenset({STORE}),
-        policy=AllowReads(),
-        transport=FakeTransport(),
-    )
-    assert legacy.handle(_event(signer, "wfs_inventory", params={"limit": 1}))["status"] == (
-        "WALMART_PROTOCOL_NOT_ENABLED"
-    )
-    v1 = {
-        "version": 1,
-        "operation": "marketplace_call",
-        "store_code": STORE,
-        "api_key": "wfs_inventory",
-        "method": "GET",
-        "path": "/v3/wfs/inventory",
-        "query": {"limit": 1},
-        "body": None,
-        "approval_ref": None,
-    }
-    assert legacy.handle(v1)["success"] is True
-    not_approved = dict(v1, api_key="inbound_shipments", path="/v3/fulfillment/inbound-shipments")
-    not_approved["query"] = {
-        "fromCreateDate": "2026-10-01T00:00:00.000Z",
-        "toCreateDate": "2026-10-02T23:59:59.999Z",
-    }
-    assert legacy.handle(not_approved)["status"] == "WALMART_OPERATION_NOT_APPROVED"
-    # Even a v3-enabled function keeps the legacy allowlist for v1 events.
-    mixed = WalmartCloudExecutor(
-        registry=wfs_registry(approved_keys=frozenset({"wfs_inventory"})),
-        store_allowlist=frozenset({STORE}),
-        policy=AllowReads(),
-        transport=FakeTransport(),
-        verifier=_verifier(signer),
-    )
-    assert mixed.handle(not_approved)["status"] == "WALMART_OPERATION_NOT_APPROVED"
-    assert mixed.handle(v1)["success"] is True
-
-
-# --- bridge / client -------------------------------------------------------------------
 
 
 class RecordingInvoker:
@@ -807,9 +746,7 @@ class _ClientGateway:
 
 @pytest.fixture
 def synthetic_store_route(monkeypatch):
-    from app.integrations.walmart.planner import STORE_ROUTES
-
-    monkeypatch.setitem(STORE_ROUTES, STORE, ("fixture", None))
+    return STORE
 
 
 def test_bridge_v3_end_to_end_through_client(signer, live_verifier, synthetic_store_route):
@@ -877,9 +814,7 @@ def test_bridge_v3_label_pdf_and_provider_error(signer, live_verifier):
     bridge = ProtectedScfBridge(
         RecordingInvoker(
             WalmartCloudExecutor(
-                registry=ContractRegistry(()),
                 store_allowlist=frozenset({STORE}),
-                policy=DenyAllPolicy(),
                 transport=PdfTransport(),
                 verifier=live_verifier,
                 max_risk="write",
@@ -936,7 +871,7 @@ def test_bridge_v3_label_pdf_and_provider_error(signer, live_verifier):
 def test_runtime_env_helpers_and_v3_gate(monkeypatch, signer):
     from app.integrations.walmart import scf_runtime
 
-    monkeypatch.setenv(MODE_ENV, "legacy")
+    monkeypatch.setenv(MODE_ENV, "protected-contracts")
     monkeypatch.delenv(scf_runtime.PUBLIC_KEYS_ENV, raising=False)
     monkeypatch.delenv(scf_runtime.MAX_RISK_ENV, raising=False)
     monkeypatch.setenv(scf_runtime.FUNCTION_NAME_ENV, FUNCTION)
@@ -956,6 +891,7 @@ def test_runtime_env_helpers_and_v3_gate(monkeypatch, signer):
     scf_runtime._REPLAY_CACHE.clear()
     verifier = scf_runtime._verifier_from_env(STORE)
     assert verifier is not None and not verifier.shared_replay  # memory only: reads only
+    scf_runtime._REPLAY_CACHE.clear()
     monkeypatch.setenv(scf_runtime.REPLAY_DIR_ENV, str(_SHARED_DIR.path))
     assert scf_runtime._verifier_from_env(STORE).shared_replay
     # Tencent's own SCF_FUNCTIONNAME is the fallback for the bound function name.
@@ -976,7 +912,7 @@ def test_runtime_env_helpers_and_v3_gate(monkeypatch, signer):
     }
     assert scf_runtime.main_handler({"version": 1, "operation": "marketplace_call"}, None) == {
         "success": False,
-        "status": "WALMART_RUNTIME_UNAVAILABLE",
+        "status": "WALMART_CLOUD_POLICY_REQUIRED",
     }
 
 
@@ -1076,33 +1012,6 @@ def test_sem_write_runs_through_the_same_write_gate(signer):
     assert transport.calls[0][1].path == "/v3/advertising/sem/campaigns/1/stop"
 
 
-def test_write_factory_accepts_sem_write_keys(synthetic_store_route):
-    from app.integrations.walmart.scf_write_factory import make_walmart_write_api
-
-    class _Identity:
-        def get_identity(self):  # pragma: no cover - never called in construction
-            raise AssertionError
-
-    api = make_walmart_write_api(
-        allowed_stores=frozenset({STORE}),
-        approved_write_keys=frozenset({"sem_campaign_stop", "wfs_inbound_shipment_cancel"}),
-        function_by_store={STORE: FUNCTION},
-        cvm_role="synthetic-role",
-        target_role_arn="qcs::cam::uin/1:roleName/synthetic",
-        identity_provider=_Identity(),
-    )
-    assert api is not None
-    with pytest.raises(ValueError, match="WALMART_APPROVED_OPERATION_UNKNOWN"):
-        make_walmart_write_api(
-            allowed_stores=frozenset({STORE}),
-            approved_write_keys=frozenset({"sem_campaign_launch"}),
-            function_by_store={STORE: FUNCTION},
-            cvm_role="synthetic-role",
-            target_role_arn="qcs::cam::uin/1:roleName/synthetic",
-            identity_provider=_Identity(),
-        )
-
-
 def test_protected_contract_write_requires_independent_exact_approval(
     signer, verifier, monkeypatch
 ):
@@ -1119,18 +1028,15 @@ def test_protected_contract_write_requires_independent_exact_approval(
     transport = FakeTransport()
 
     class Gate:
-        def admit(self, request_id, *, key_id, approval_digest=None):
+        def admit(self, request_id, *, key_id, approval_digest=None, **kwargs):
             if approval_digest != approved_digest:
                 raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
-    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
-    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", key)
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "")
     monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
     monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
@@ -1157,9 +1063,10 @@ def test_protected_contract_write_requires_independent_exact_approval(
         request_id="2" * 32,
     )
     approved_digest = sha256_hex(third)
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", "")
+    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", "conflict")
     assert scf_runtime.main_handler(third, None)["success"] is False
     assert len(transport.calls) == 1
+    monkeypatch.delenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", raising=False)
     for version in (1, 2, 4):
         assert scf_runtime.main_handler({"version": version}, None) == {
             "success": False,
@@ -1180,17 +1087,15 @@ def test_protected_report_post_requires_exact_independent_approval(signer, verif
     transport = FakeTransport()
 
     class Gate:
-        def admit(self, request_id, *, key_id, approval_digest=None):
+        def admit(self, request_id, *, key_id, approval_digest=None, **kwargs):
             if approval_digest is None or approval_digest != approved:
                 raise ContractError("WALMART_CLOUD_APPROVAL_DENIED")
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
-    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
-    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "read")
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", key)
     monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
     monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
@@ -1358,18 +1263,15 @@ def test_protected_new_write_pins_and_allows_only_reviewed_approved_event(
     calls = []
 
     class Gate:
-        def admit(self, request_id, *, key_id, approval_digest=None):
+        def admit(self, request_id, *, key_id, approval_digest=None, **kwargs):
             assert approval_digest == sha256_hex(event)
             calls.append(request_id)
 
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
-    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "packaged")
-    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
+    monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_WRITE)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
     monkeypatch.setenv(scf_runtime.MAX_RISK_ENV, "write")
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", key)
-    monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "")
     monkeypatch.delenv("SZZSBJ_WALMART_CONTRACT_FILE", raising=False)
     monkeypatch.setattr(scf_runtime, "_verifier_from_env", lambda _: verifier)
     monkeypatch.setattr(CloudSafetyGate, "from_env", lambda _: Gate())
@@ -1388,7 +1290,6 @@ def test_protected_new_write_pins_and_allows_only_reviewed_approved_event(
 def shared_policy_runtime(monkeypatch):
     """All traffic is synthetic: no cloud, database, provider, or secret access."""
     monkeypatch.setenv(MODE_ENV, "protected-contracts")
-    monkeypatch.setenv(scf_runtime.GENERIC_POLICY_ENV, "legacy")
     monkeypatch.setenv(scf_runtime.CONTRACT_POLICY_SOURCE_ENV, "shared")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", scf_runtime.LIVE_MODE_READ_ONLY)
     monkeypatch.setenv("SZZSBJ_WALMART_BOUND_STORE", STORE)
@@ -1558,6 +1459,7 @@ def test_shared_v3_disallows_legacy_and_conflicting_environment(
     signer, monkeypatch, shared_policy_runtime
 ):
     transport, _, _ = shared_policy_runtime
+    monkeypatch.delenv("SZZSBJ_WALMART_APPROVED_WRITE_KEYS", raising=False)
     for version in (1, 2, 4):
         assert scf_runtime.main_handler({"version": version}, None)["status"] == (
             "WALMART_CLOUD_POLICY_REQUIRED"
@@ -1567,7 +1469,7 @@ def test_shared_v3_disallows_legacy_and_conflicting_environment(
     assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_POLICY_CONFIG_INVALID"
     monkeypatch.delenv("SZZSBJ_WALMART_APPROVED_READ_KEYS")
     monkeypatch.setenv(MODE_ENV, "legacy")
-    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_POLICY_CONFIG_INVALID"
+    assert scf_runtime.main_handler(event, None)["status"] == "WALMART_CLOUD_HALTED"
     assert not transport.calls
 
 
@@ -1715,7 +1617,7 @@ def test_protected_direct_egress_requires_separate_owner_approval(monkeypatch):
     with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
         scf_runtime._transport_from_env(**kwargs)
     monkeypatch.setenv(scf_runtime.EGRESS_MODE_ENV, "direct-public-readonly")
-    with pytest.raises(ValueError, match="WALMART_DIRECT_WRITE_DENIED"):
+    with pytest.raises(ValueError, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
         scf_runtime._transport_from_env(**kwargs)
 
 

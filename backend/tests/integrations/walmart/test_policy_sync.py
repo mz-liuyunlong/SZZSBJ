@@ -227,6 +227,8 @@ def test_deployment_cli_separates_publisher_and_consumer(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [*publish, "--preview-deployment", "--release", NEXT])
     assert cli.main() == 2 and not db.history and not db.marker
     monkeypatch.setenv(APPROVED_ENV, "0")
+    assert cli.main() == 2 and not db.history
+    monkeypatch.setenv(APPROVED_ENV, "1")
     assert cli.main() == 0 and not db.history
     monkeypatch.setattr(sys, "argv", [*publish, "--sync-deployment", "--release", NEXT])
     monkeypatch.setenv(cli._OWNER, "consumer")

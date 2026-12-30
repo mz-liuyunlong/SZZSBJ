@@ -150,16 +150,14 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     This is the Walmart-specific TC3 client, not a general SCF invoker.
     Strict mode admits only reviewed per-store targets in the default namespace.
     """
-    mode = os.environ.get(
-        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist"
-    ).strip()
-    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+    if (
+        os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared").strip()
+        != "protected-shared"
+    ):
         raise TencentApiRejected("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
     target = _store_function(payload)
     if target is not None and target.group(2) != "executor":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
-    if mode != "protected-shared":
-        return
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
     store = target.group(1)

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
-from app.integrations.walmart.planner import STORE_ROUTES, WalmartPlanError
+from app.integrations.walmart.planner import WalmartPlanError, valid_store
 
 WriteGuard = Callable[[], float]
 
@@ -46,7 +46,7 @@ def write_options(actor, method, guard):
 class WalmartResult:
     status_code: int
     data: Any
-    # Write path (bridge protocol v2): Walmart's error body on a non-2xx answer, and the
+    # Write path: Walmart's error body on a non-2xx answer, and the
     # decoded PDF for label operations. Read callers never see these populated.
     provider_error: Any = None
     content_type: str = "application/json"
@@ -145,10 +145,7 @@ class WalmartClient:
         )
 
     def _validate_store(self, store_code: str) -> None:
-        if store_code not in STORE_ROUTES:
+        if not valid_store(store_code):
             raise WalmartPlanError("WALMART_STORE_UNKNOWN")
         if store_code not in self.allowed_stores:
             raise WalmartPlanError("WALMART_STORE_FORBIDDEN")
-        # CN2502 is eligible but cannot run without its own egress.
-        if STORE_ROUTES[store_code][1] is None and store_code not in self.configured_stores:
-            raise WalmartPlanError("WALMART_EXIT_UNAVAILABLE")

@@ -13,7 +13,6 @@ import httpx
 import pytest
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
-from app.integrations.walmart.cloud_executor import WalmartCloudExecutor
 from app.integrations.walmart.contracts import ContractError, PreparedRequest
 from app.integrations.walmart.https_transport import (
     ClientCredentials,
@@ -21,7 +20,6 @@ from app.integrations.walmart.https_transport import (
     WalmartHttpsTransport,
 )
 from app.integrations.walmart.scf_bridge import GatewayRejected, ProtectedScfBridge
-from app.integrations.walmart.scf_runtime import StoreWritePolicy, _load_registry
 from app.integrations.walmart.unified_api import (
     WalmartIntegrationError,
     WalmartReadAPI,
@@ -128,9 +126,7 @@ def test_create_body_schema_rejects_bad_items() -> None:
 
 
 def test_write_api_requires_approval_and_refuses_reads(monkeypatch) -> None:
-    from app.integrations.walmart.planner import STORE_ROUTES
 
-    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
     registry = load_unified_registry(
         frozenset({"wfs_inventory"}), approved_write_keys=WFS_WRITE_KEYS
     )
@@ -151,236 +147,10 @@ def test_write_api_requires_approval_and_refuses_reads(monkeypatch) -> None:
 # ---------------------------------------------------------------- bridge protocol v2
 
 
-class FakeInvoker:
-    def __init__(self, response: dict[str, Any]) -> None:
-        self.response = response
-        self.events: list[dict[str, Any]] = []
-
-    def invoke(self, payload: Any) -> dict[str, Any]:
-        self.events.append(dict(payload))
-        return self.response
-
-
-def _write_request(kind: str = "json") -> PreparedRequest:
-    return PreparedRequest(
-        "wfs_shipment_label" if kind == "pdf" else "wfs_inbound_shipment_create",
-        "POST",
-        "/v3/fulfillment/x",
-        {},
-        {"a": 1},
-        True,
-        response_kind=kind,
-    )
-
-
-def test_bridge_v2_passes_provider_error_and_decodes_pdf() -> None:
-    error = FakeInvoker(
-        {
-            "success": True,
-            "store_code": STORE,
-            "api_key": "wfs_inbound_shipment_create",
-            "status_code": 400,
-            "data": None,
-            "provider_error": {"errors": [{"code": "INVALID_REQUEST"}]},
-        }
-    )
-    result = ProtectedScfBridge(error, version=2).execute(
-        store_code=STORE, request=_write_request(), approval_ref="op-1"
-    )
-    assert result.status_code == 400 and result.data is None
-    assert result.provider_error == {"errors": [{"code": "INVALID_REQUEST"}]}
-    assert error.events[0]["version"] == 2 and error.events[0]["accept"] == "json"
-
-    pdf = FakeInvoker(
-        {
-            "success": True,
-            "store_code": STORE,
-            "api_key": "wfs_shipment_label",
-            "status_code": 200,
-            "data": {
-                "content_type": "application/pdf",
-                "data_base64": PDF_B64,
-            },
-        }
-    )
-    result = ProtectedScfBridge(pdf, version=2).execute(
-        store_code=STORE, request=_write_request("pdf"), approval_ref="op-1"
-    )
-    assert result.pdf == PDF and result.content_type == "application/pdf"
-    assert pdf.events[0]["accept"] == "pdf"
-
-
-def test_bridge_v1_still_rejects_provider_errors() -> None:
-    invoker = FakeInvoker(
-        {"success": True, "store_code": STORE, "api_key": "k", "status_code": 404, "data": None}
-    )
-    with pytest.raises(GatewayRejected, match="WALMART_PROVIDER_NOT_SUCCESSFUL"):
-        ProtectedScfBridge(invoker).execute(
-            store_code=STORE,
-            request=PreparedRequest("k", "GET", "/v3/x", {}, None, False),
-            approval_ref=None,
-        )
-    assert "accept" not in invoker.events[0] and invoker.events[0]["version"] == 1
-
-
-def test_bridge_v2_rejects_bad_pdf_payload() -> None:
-    invoker = FakeInvoker(
-        {
-            "success": True,
-            "store_code": STORE,
-            "api_key": "wfs_shipment_label",
-            "status_code": 200,
-            "data": {
-                "content_type": "application/pdf",
-                "data_base64": base64.b64encode(b"not a pdf").decode(),
-            },
-        }
-    )
-    with pytest.raises(GatewayRejected, match="WALMART_GATEWAY_RESPONSE_INVALID"):
-        ProtectedScfBridge(invoker, version=2).execute(
-            store_code=STORE, request=_write_request("pdf"), approval_ref="op-1"
-        )
-
-
-# ---------------------------------------------------------------- cloud executor v2
-
-
-class RecordingTransport:
-    def __init__(self, status: int, data: Any) -> None:
-        self.status = status
-        self.data = data
-        self.requests: list[Any] = []
-
-    def execute(self, *, store_code: str, request: Any) -> tuple[int, Any]:
-        self.requests.append(request)
-        return self.status, self.data
-
-
-def _executor(transport: RecordingTransport) -> WalmartCloudExecutor:
-    return WalmartCloudExecutor(
-        registry=_load_registry(frozenset({"wfs_inventory"}), WFS_WRITE_KEYS),
-        store_allowlist=frozenset({STORE}),
-        policy=StoreWritePolicy(STORE, frozenset({"wfs_inventory"}), WFS_WRITE_KEYS),
-        transport=transport,
-    )
-
-
-def _event(version: int, **overrides: Any) -> dict[str, Any]:
-    event: dict[str, Any] = {
-        "version": version,
-        "operation": "marketplace_call",
-        "store_code": STORE,
-        "api_key": "wfs_inbound_shipment_create",
-        "method": "POST",
-        "path": "/v3/fulfillment/inbound-shipments",
-        "query": {},
-        "body": CREATE_BODY,
-        "approval_ref": "op-1",
-    }
-    event.update(overrides)
-    return event
-
-
-def test_legacy_executor_refuses_every_write_before_sending() -> None:
-    """v1 / v2 events are read-only even in write mode with write keys approved."""
-    transport = RecordingTransport(200, {"ok": True})
-    for version, extra in ((1, {}), (2, {"accept": "json"})):
-        for method, key, path in (
-            ("POST", "wfs_inbound_shipment_create", "/v3/fulfillment/inbound-shipments"),
-            ("PUT", "wfs_shipment_quantities", "/v3/fulfillment/shipment-quantities"),
-            ("PATCH", "wfs_shipment_quantities", "/v3/fulfillment/shipment-quantities"),
-            ("DELETE", "wfs_inbound_shipment_cancel", "/v3/fulfillment/inbound-shipments/X"),
-            ("POST", "sem_campaign_create", "/v3/advertising/sem/campaigns"),
-            ("POST", "review_accelerator_items", "/v3/growth/reviews-accelerator/items"),
-        ):
-            out = _executor(transport).handle(
-                _event(version, method=method, api_key=key, path=path, **extra)
-            )
-            assert out == {"success": False, "status": "WALMART_LEGACY_READ_ONLY"}
-    assert transport.requests == []
-    # v1 with a v2-only field is still an invalid event (checked first)
-    assert _executor(transport).handle(_event(1, accept="json")) == {
-        "success": False,
-        "status": "WALMART_EVENT_INVALID",
-    }
-
-
-def _read_event(version: int, **overrides: Any) -> dict[str, Any]:
-    extra = {"accept": "json"} if version == 2 else {}
-    return _event(
-        version,
-        method="GET",
-        api_key="wfs_inventory",
-        path="/v3/wfs/inventory",
-        query={"limit": 1},
-        body=None,
-        approval_ref=None,
-        **{**extra, **overrides},
-    )
-
-
-def test_legacy_executor_v2_returns_provider_error_on_reads() -> None:
-    """Restored on a GET (审核 P3-1): v2 hands back Walmart's error body, v1 fails."""
-    transport = RecordingTransport(404, {"errors": [{"code": "NOT_FOUND"}]})
-    out = _executor(transport).handle(_read_event(2))
-    assert out == {
-        "success": True,
-        "status_code": 404,
-        "store_code": STORE,
-        "api_key": "wfs_inventory",
-        "data": None,
-        "provider_error": {"errors": [{"code": "NOT_FOUND"}]},
-    }
-    out_v1 = _executor(RecordingTransport(404, {"errors": []})).handle(_read_event(1))
-    assert out_v1 == {"success": False, "status": "WALMART_PROVIDER_ERROR"}
-
-
-def test_legacy_executor_accept_must_match_the_contract_response_kind() -> None:
-    transport = RecordingTransport(200, {"ok": True})
-    assert _executor(transport).handle(_read_event(2, accept="pdf")) == {
-        "success": False,
-        "status": "WALMART_OPERATION_MISMATCH",
-    }
-    assert transport.requests == []
-
-
-def test_legacy_executor_reads_still_work() -> None:
-    transport = RecordingTransport(200, {"elements": {"inventory": []}})
-    for version, extra in ((1, {}), (2, {"accept": "json"})):
-        out = _executor(transport).handle(
-            _event(
-                version,
-                method="GET",
-                api_key="wfs_inventory",
-                path="/v3/wfs/inventory",
-                query={"limit": 1},
-                body=None,
-                approval_ref=None,
-                **extra,
-            )
-        )
-        assert out["success"] is True and out["status_code"] == 200
-    assert [r.method for r in transport.requests] == ["GET", "GET"]
-
-
-def test_runtime_registry_refuses_write_key_in_read_set() -> None:
-    with pytest.raises(ValueError, match="WALMART_WRITE_NOT_AUTHORIZED"):
-        _load_registry(frozenset({"wfs_inbound_shipment_create"}))
-    policy = StoreWritePolicy(
-        STORE, frozenset({"wfs_inventory"}), frozenset({"wfs_shipment_label"})
-    )
-    assert policy.authorize(
-        store_code=STORE, operation_key="wfs_shipment_label", is_write=True, approval_ref="op"
-    )
-    assert not policy.authorize(
-        store_code=STORE, operation_key="wfs_shipment_label", is_write=True, approval_ref=None
-    )
-    assert not policy.authorize(
-        store_code=STORE, operation_key="wfs_inbound_preview", is_write=True, approval_ref="op"
-    )
-    assert policy.authorize(
-        store_code=STORE, operation_key="wfs_inventory", is_write=False, approval_ref=None
-    )
+@pytest.mark.parametrize("version", [1, 2, 4])
+def test_old_bridge_version_rejected(version):
+    with pytest.raises(GatewayRejected, match="BRIDGE_VERSION_INVALID"):
+        ProtectedScfBridge(None, version=version)
 
 
 # ---------------------------------------------------------------- https transport
@@ -433,12 +203,11 @@ def test_transport_passes_provider_error_only_in_write_mode(
 ) -> None:
     monkeypatch.setattr(httpx, "Client", _fake_client_factory(400, b'{"errors":[{"code":"X"}]}'))
     request = PreparedRequest("k", "POST", "/v3/fulfillment/inbound-shipments", {}, {"a": 1}, True)
-    proxies = {STORE: "http://10.3.4.5:3128"}
-    strict = WalmartHttpsTransport(proxy_by_store=proxies, secret_resolver=FakeSecretResolver())
+    strict = WalmartHttpsTransport(direct_bound_store=STORE, secret_resolver=FakeSecretResolver())
     with pytest.raises(TransportRejected, match="WALMART_HTTP_ERROR"):
         strict.execute(store_code=STORE, request=request)
     lenient = WalmartHttpsTransport(
-        proxy_by_store=proxies, secret_resolver=FakeSecretResolver(), pass_provider_errors=True
+        direct_bound_store=STORE, secret_resolver=FakeSecretResolver(), pass_provider_errors=True
     )
     assert lenient.execute(store_code=STORE, request=request) == (400, {"errors": [{"code": "X"}]})
 
@@ -456,7 +225,7 @@ def test_transport_returns_pdf_as_base64(monkeypatch: pytest.MonkeyPatch) -> Non
         response_kind="pdf",
     )
     transport = WalmartHttpsTransport(
-        proxy_by_store={STORE: "http://10.3.4.5:3128"},
+        direct_bound_store=STORE,
         secret_resolver=FakeSecretResolver(),
         pass_provider_errors=True,
     )

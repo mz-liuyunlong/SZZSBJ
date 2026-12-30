@@ -91,18 +91,18 @@ def fake_request() -> PreparedRequest:
     )
 
 
-def test_private_proxy_and_token_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_direct_vpc_and_token_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", FakeClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
     )
     status, data = transport.execute(store_code="HK2615", request=fake_request())
     assert status == 200
     assert data == {"items": []}
     client = FakeClient.instances[0]
-    assert client.kwargs["proxy"] == "http://10.3.4.5:3128"
+    assert client.kwargs["proxy"] is None
     assert client.kwargs["trust_env"] is False
     assert client.kwargs["follow_redirects"] is False
     assert [call[1] for call in client.calls] == [
@@ -112,12 +112,12 @@ def test_private_proxy_and_token_isolation(monkeypatch: pytest.MonkeyPatch) -> N
     assert "WM_SEC.ACCESS_TOKEN" in client.calls[1][2]["headers"]
 
 
-def test_missing_store_proxy_rejected_before_credentials() -> None:
+def test_wrong_store_rejected_before_credentials() -> None:
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
     )
-    with pytest.raises(TransportRejected, match="WALMART_PRIVATE_EGRESS_REQUIRED"):
+    with pytest.raises(TransportRejected, match="WALMART_STORE_NOT_AUTHORIZED"):
         transport.execute(store_code="CN2502", request=fake_request())
 
 
@@ -141,9 +141,8 @@ def test_protected_packaged_success_rejects_credential_values(
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", EchoClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="listItems",
@@ -179,10 +178,9 @@ def test_protected_packaged_error_rejects_credential_values(
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", EchoErrorClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
         pass_provider_errors=True,
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="listItems",
@@ -336,9 +334,8 @@ def test_protected_report_zip_rejects_credential_values_before_return(
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", EchoZipClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="report_download",
@@ -365,8 +362,9 @@ def test_protected_report_zip_rejects_credential_values_before_return(
     ],
 )
 def test_unsafe_proxy_rejected(url: str) -> None:
-    with pytest.raises(TransportRejected, match="WALMART_PRIVATE_EGRESS_REQUIRED"):
+    with pytest.raises(TypeError):
         WalmartHttpsTransport(
+            direct_bound_store="HK2615",
             proxy_by_store={"HK2615": url},
             secret_resolver=FakeSecretResolver(),
         )
@@ -376,7 +374,7 @@ def test_no_arbitrary_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", FakeClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.2.3.4:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
     )
     req = PreparedRequest(
@@ -408,7 +406,7 @@ def test_oversize_provider_response_rejected_before_json(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(httpx, "Client", OversizeClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
     )
     with pytest.raises(TransportRejected, match="WALMART_RESPONSE_TOO_LARGE"):
@@ -426,9 +424,8 @@ def test_protected_contract_transport_methods_and_empty_success(monkeypatch, met
 
     monkeypatch.setattr(httpx, "Client", NoContentClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="synthetic_contract",
@@ -467,10 +464,9 @@ def test_protected_report_zip_same_origin_no_token(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", ZipClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
         timeout=90.0,
-        protected_contracts=True,
     )
     status, result = transport.execute(
         store_code="HK2615",
@@ -520,9 +516,8 @@ def test_protected_report_zip_rejects_credentials_in_download_url_before_get(
     LeakedCredentialClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", LeakedCredentialClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="report_download",
@@ -564,10 +559,8 @@ def test_explicit_protected_vpc_transport_uses_only_bound_store_and_fixed_host(m
     FakeClient.instances.clear()
     monkeypatch.setattr(httpx, "Client", FakeClient)
     transport = WalmartHttpsTransport(
-        proxy_by_store={},
         direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     request = PreparedRequest(
         key="synthetic_contract",
@@ -591,20 +584,10 @@ def test_explicit_protected_vpc_transport_uses_only_bound_store_and_fixed_host(m
     ]
 
 
-def test_protected_direct_transport_rejects_ambiguous_configuration():
+@pytest.mark.parametrize("code", ["", None, "OTHER", "HK2615/"])
+def test_protected_direct_transport_rejects_ambiguous_configuration(code):
     with pytest.raises(TransportRejected, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
-        WalmartHttpsTransport(
-            proxy_by_store={},
-            direct_bound_store="HK2615",
-            secret_resolver=FakeSecretResolver(),
-        )
-    with pytest.raises(TransportRejected, match="WALMART_DIRECT_EGRESS_NOT_APPROVED"):
-        WalmartHttpsTransport(
-            proxy_by_store={"HK2615": "http://10.2.3.4:3128"},
-            direct_bound_store="HK2615",
-            secret_resolver=FakeSecretResolver(),
-            protected_contracts=True,
-        )
+        WalmartHttpsTransport(direct_bound_store=code, secret_resolver=FakeSecretResolver())
 
 
 def test_nested_report_limits_and_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -636,9 +619,8 @@ def test_packaged_rate_headers(monkeypatch: pytest.MonkeyPatch) -> None:
         raising=False,
     )
     transport = WalmartHttpsTransport(
-        proxy_by_store={"HK2615": "http://10.3.4.5:3128"},
+        direct_bound_store="HK2615",
         secret_resolver=FakeSecretResolver(),
-        protected_contracts=True,
     )
     status, _, headers = transport.execute_with_rate_headers(
         store_code="HK2615", request=fake_request()

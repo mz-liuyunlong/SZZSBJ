@@ -7,19 +7,6 @@ from typing import Any
 import pytest
 
 from app.integrations.walmart.cloud_executor import WalmartCloudExecutor
-from app.integrations.walmart.contracts import ContractRegistry
-
-
-class FakePolicy:
-    def __init__(self, allow: bool = True) -> None:
-        self.allow = allow
-        self.calls: list[tuple[str, str, bool, str | None]] = []
-
-    def authorize(
-        self, *, store_code: str, operation_key: str, is_write: bool, approval_ref: str | None
-    ) -> bool:
-        self.calls.append((store_code, operation_key, is_write, approval_ref))
-        return self.allow
 
 
 class FakeTransport:
@@ -29,24 +16,6 @@ class FakeTransport:
     def execute(self, *, store_code: str, request: object) -> tuple[int, Any]:
         self.calls.append((store_code, request))
         return 200, {"data": [{"sku": "synthetic"}]}
-
-
-def registry() -> ContractRegistry:
-    return ContractRegistry.from_openapi(
-        {
-            "openapi": "3.0.3",
-            "paths": {
-                "/v3/items": {
-                    "get": {"operationId": "listItems"},
-                    "post": {
-                        "operationId": "updateItem",
-                        "requestBody": {"content": {"application/json": {}}},
-                    },
-                }
-            },
-        },
-        approved_keys=frozenset({"listItems", "updateItem"}),
-    )
 
 
 def event(*, store: str = "HK2615", operation: str = "listItems") -> dict[str, Any]:
@@ -64,67 +33,12 @@ def event(*, store: str = "HK2615", operation: str = "listItems") -> dict[str, A
     }
 
 
-def test_safe_get_uses_cloud_policy() -> None:
-    policy = FakePolicy()
+@pytest.mark.parametrize("store", ["CN2502", "HK2614", "HK2701"])
+@pytest.mark.parametrize("version", [1, 2, 4])
+@pytest.mark.parametrize("operation", ["listItems", "updateItem"])
+def test_unsigned_transport_never_runs(version, store, operation):
     transport = FakeTransport()
-    executor = WalmartCloudExecutor(
-        registry=registry(),
-        store_allowlist=frozenset({"HK2615"}),
-        policy=policy,
-        transport=transport,
-    )
-    reply = executor.handle(event())
-    assert reply["success"] is True
-    assert reply["data"] == {"data": [{"sku": "synthetic"}]}
-    assert policy.calls == [("HK2615", "listItems", False, None)]
-    assert len(transport.calls) == 1
-
-
-@pytest.mark.parametrize(
-    ("change", "code"),
-    [
-        ({"store_code": "HK2614"}, "WALMART_STORE_NOT_AUTHORIZED"),
-        ({"method": "DELETE"}, "WALMART_LEGACY_READ_ONLY"),
-        ({"path": "/v3/other"}, "WALMART_OPERATION_MISMATCH"),
-        ({"api_key": "notApproved"}, "WALMART_API_NOT_REGISTERED"),
-        ({"unexpected": "x"}, "WALMART_EVENT_INVALID"),
-        ({"version": 99}, "WALMART_EVENT_INVALID"),
-    ],
-)
-def test_rejects_untrusted_main_server_events(change: dict[str, object], code: str) -> None:
-    transport = FakeTransport()
-    executor = WalmartCloudExecutor(
-        registry=registry(),
-        store_allowlist=frozenset({"HK2615"}),
-        policy=FakePolicy(),
-        transport=transport,
-    )
-    reply = executor.handle({**event(), **change})
-    assert reply == {"success": False, "status": code}
+    executor = WalmartCloudExecutor(store_allowlist=frozenset({store}), transport=transport)
+    reply = executor.handle(dict(event(store=store, operation=operation), version=version))
+    assert reply["status"] == "WALMART_CLOUD_POLICY_REQUIRED"
     assert transport.calls == []
-
-
-def test_legacy_write_is_refused_before_policy_and_transport() -> None:
-    """Legacy v1 / v2 are read-only: a write never reaches the policy or the transport."""
-    for policy in (FakePolicy(), FakePolicy(allow=False)):
-        transport = FakeTransport()
-        executor = WalmartCloudExecutor(
-            registry=registry(),
-            store_allowlist=frozenset({"HK2615"}),
-            policy=policy,
-            transport=transport,
-        )
-        for approval in ("owner-review", None):
-            reply = executor.handle({**event(operation="updateItem"), "approval_ref": approval})
-            assert reply == {"success": False, "status": "WALMART_LEGACY_READ_ONLY"}
-        assert transport.calls == [] and policy.calls == []
-
-
-def test_cn2502_supported_when_independently_configured() -> None:
-    executor = WalmartCloudExecutor(
-        registry=registry(),
-        store_allowlist=frozenset({"CN2502"}),
-        policy=FakePolicy(),
-        transport=FakeTransport(),
-    )
-    assert executor.handle(event(store="CN2502"))["success"] is True

@@ -247,12 +247,10 @@ def test_json_report_keeps_verified_net_gap(tmp_path):
 
 
 def test_archive_limits_stores(monkeypatch):
-    from app.modules.finance_walmart import routing
-    from app.modules.walmart_bills import recon_payout_sync as sync
-
-    codes = {"1": "CN2501", "2": "CN2502", "3": "CN2601"}
-    monkeypatch.setattr(sync, "production_store_codes", lambda: codes)
-    monkeypatch.setattr(routing, "gateway_stores", lambda _: frozenset({"*"}))
+    monkeypatch.setenv(
+        "SZZSBJ_WALMART_SCF_STORE_ID_MAP", '{"1":"CN2501","2":"CN2502","3":"CN2601"}'
+    )
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "CN2501,CN2601")
     assert f.archive_stores() == {"1": "CN2501", "3": "CN2601"}
-    monkeypatch.setattr(routing, "gateway_stores", lambda _: frozenset({"CN2601"}))
-    assert f.archive_stores() == {"3": "CN2601"}
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "CN2502")
+    assert f.archive_stores() == {"2": "CN2502"}

@@ -32,14 +32,15 @@ class TencentScfInvoker:
         *,
         function_name: str,
         namespace: str = "default",
-        qualifier: str = "stable",
+        qualifier: str = "protected-shared",
         result_limit: int = 1024 * 1024,
     ) -> None:
         allowed = r"^[A-Za-z0-9_.-]{1,128}$"
         if not (
             re.fullmatch(allowed, function_name)
             and re.fullmatch(allowed, namespace)
-            and re.fullmatch(allowed, qualifier)
+            and qualifier == "protected-shared"
+            and namespace == "default"
         ):
             raise ScfInvokeRejected("SCF_TARGET_INVALID")
         if not 1 <= result_limit <= 6 * 1024 * 1024:
@@ -80,6 +81,11 @@ class TencentScfInvoker:
             result = response.get("Result")
             if not isinstance(result, dict) or result.get("InvokeResult") != 0:
                 raise ScfInvokeRejected("SCF_INVOKE_FAILED")
+            import os
+
+            expected = os.environ.get("SZZSBJ_WALMART_PROBE_VERSION")
+            if expected and str(result.get("FunctionVersion")) != expected:
+                raise ScfInvokeRejected("SCF_PROBE_VERSION_MISMATCH")
             ret = result.get("RetMsg")
             if not isinstance(ret, str) or len(ret.encode("utf-8")) > self._result_limit:
                 raise ScfInvokeRejected("SCF_RESULT_INVALID")

@@ -6,13 +6,12 @@ No fallback to another store's function, no shared generic function default.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult, WriteGuard, write_options
 from app.integrations.walmart.contract_signing import ContractSigner
 from app.integrations.walmart.contracts import ContractRegistry, PreparedRequest
-from app.integrations.walmart.planner import STORE_ROUTES, WalmartPlanError
+from app.integrations.walmart.planner import WalmartPlanError, valid_store
 from app.integrations.walmart.scf_bridge import OwnerApproval, ProtectedScfBridge
 from app.integrations.walmart.tencent_api import TencentApiClient
 from app.integrations.walmart.tencent_scf import TencentScfInvoker
@@ -24,13 +23,13 @@ class RoutedScfGateway:
         cloud_api: TencentApiClient,
         *,
         function_by_store: Mapping[str, str],
-        function_qualifier: str = "stable",
-        bridge_version: int = 1,
+        function_qualifier: str = "protected-shared",
+        bridge_version: int = 3,
         result_limit: int = 1024 * 1024,
         signer: ContractSigner | None = None,
         owner_approval: OwnerApproval | None = None,
     ) -> None:
-        if not function_by_store or any(store not in STORE_ROUTES for store in function_by_store):
+        if not function_by_store or any(not valid_store(store) for store in function_by_store):
             raise WalmartPlanError("WALMART_ROUTE_CONFIG_INVALID")
         if len(set(function_by_store.values())) != len(function_by_store):
             raise WalmartPlanError("WALMART_SHARED_FUNCTION_FORBIDDEN")
@@ -64,12 +63,8 @@ class RoutedScfGateway:
         actor: Mapping[str, str] | None = None,
         write_guard: WriteGuard | None = None,
     ) -> WalmartResult:
-        from app.integrations.walmart.gateway import require_legacy_execution
-
         if not self._protected_route:
-            if request.wire is not None:
-                raise WalmartPlanError("WALMART_USE_PUBLIC_GATEWAY")
-            require_legacy_execution(os.environ)
+            raise WalmartPlanError("WALMART_USE_PUBLIC_GATEWAY")
         gateway = self._gateways.get(store_code)
         if gateway is None:
             raise WalmartPlanError("WALMART_STORE_GATEWAY_UNAVAILABLE")
@@ -101,8 +96,8 @@ def create_scoped_client(
     allowed_stores: frozenset[str],
     function_by_store: Mapping[str, str],
     cloud_api: TencentApiClient,
-    function_qualifier: str = "stable",
-    bridge_version: int = 1,
+    function_qualifier: str = "protected-shared",
+    bridge_version: int = 3,
     result_limit: int = 1024 * 1024,
     signer: ContractSigner | None = None,
     owner_approval: OwnerApproval | None = None,

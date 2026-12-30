@@ -31,13 +31,11 @@ CODE = "CN9901"
 
 @pytest.mark.parametrize("strict", [True, False])
 def test_wfs_selected_store_does_not_require_ssh_or_legacy_allowlist(monkeypatch, strict):
-    monkeypatch.setattr(
-        store_route, "reviewed_store_id_map", lambda env: {"1": CODE, "2": "CN9902"}
-    )
     env = {
+        "SZZSBJ_WALMART_SCF_STORE_ID_MAP": '{"1":"CN9901","2":"CN9902"}',
         "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": "protected-shared"
         if strict
-        else "protected-shared-coexist",
+        else "protected-shared",
         "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION": "all-authorized-v3",
         "SZZSBJ_WALMART_AUTO_APPROVAL_STORES": CODE,
         "SZZSBJ_FINANCE_WALMART_GATEWAY_WFS": "" if strict else CODE,
@@ -49,8 +47,9 @@ def test_wfs_selected_store_does_not_require_ssh_or_legacy_allowlist(monkeypatch
 
 @pytest.fixture
 def shared(monkeypatch):
-    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
-    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
+    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", '{"1":"CN9901"}')
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", CODE)
     assert not hasattr(store_route, "_gateway")
     monkeypatch.setattr(database, "get_session_factory", lambda: Mock())
     gateway = Mock(stores=frozenset({CODE}))
@@ -166,9 +165,9 @@ def test_shared_unknown_never_resubmits_or_returns_to_ssh(session, settings, sha
     assert job.submission_ref == receipt.reference(job)
     assert job.walmart_status == "SUBMIT_UNKNOWN"
     clock.now += timedelta(hours=2)
-    monkeypatch.delenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS")
+    monkeypatch.delenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES")
     assert _tick(session, ctx, clock) == ["paused"]
-    monkeypatch.setenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS", CODE)
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", CODE)
     clock.now += timedelta(minutes=10)
     assert _tick(session, ctx, clock) == ["failed"]
     assert job.error_code == "WFS_REPORT_LIST_INCOMPLETE"
@@ -267,7 +266,7 @@ def test_shared_storage_retry_checks_list_before_new_post(session, settings, sha
 
 
 def test_no_route_never_invokes_gateway(shared, monkeypatch):
-    monkeypatch.delenv("SZZSBJ_FINANCE_WALMART_GATEWAY_WFS")
+    monkeypatch.delenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES")
     with pytest.raises(GatewayError):
         store_route.production_call()(CODE, "report_requests_list")
     shared.call.assert_not_called()

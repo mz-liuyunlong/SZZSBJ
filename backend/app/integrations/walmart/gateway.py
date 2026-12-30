@@ -47,7 +47,7 @@ from app.integrations.walmart.contracts import (
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.owner_approval import OwnerApprovalError, approval_from_env
 from app.integrations.walmart.pagination import PageContract, PaginationRejected, collect_read_pages
-from app.integrations.walmart.planner import STORE_ROUTES
+from app.integrations.walmart.planner import valid_store
 from app.integrations.walmart.request_budget import (
     RequestBudgetError,
     SharedRequestBudget,
@@ -66,36 +66,23 @@ _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9:._-]{1,160}$")
 ALL = "*"
 
 # Environment (main server). The SCF variables already exist in /etc/szzsbj/walmart-scf.env.
-ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"  # "3" by default, "1" only for explicit legacy
+ENV_PROTOCOL = "SZZSBJ_WALMART_SCF_PROTOCOL"
 PUBLIC_EXECUTION_MODE_ENV = "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"
 PROTECTED_FUNCTION_ALIAS = "protected-shared"
 ENV_STORE_MAP = "SZZSBJ_WALMART_SCF_STORE_ID_MAP"  # {"<lingxing store_id>": "HK2614", ...}
 ENV_CVM_ROLE = "SZZSBJ_WALMART_SCF_CVM_ROLE"
-ENV_TARGET_ROLE_ARN = "SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN"
-ENV_APPROVED_READ_KEYS = "SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS"  # legacy protocol only
-ENV_APPROVED_WRITE_KEYS = "SZZSBJ_WALMART_SCF_APPROVED_WRITE_KEYS"  # legacy protocol only
 ENV_SIGNING_KEY_FILE = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_FILE"
 ENV_SIGNING_KEY_ID = "SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_ID"
 DEFAULT_SIGNING_KEY_FILE = "/etc/szzsbj/walmart-contract-signing.pem"
+ENV_TARGET_ROLE_ARN = "SZZSBJ_WALMART_SCF_TARGET_ROLE_ARN"
 
 
 def public_execution_mode(env: Mapping[str, str]) -> str:
-    """Owner-selected rollout, never a request parameter.
-
-    Default coexistence sends public calls to signed V3 without switching old callers.
-    Strict protected-shared requires separately accepted caller migration.
-    """
-    mode = env.get(PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist").strip()
-    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+    if env.get(PUBLIC_EXECUTION_MODE_ENV, "protected-shared").strip() != "protected-shared":
         raise GatewayError("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
-    return mode
-
-
-def require_legacy_execution(env: Mapping[str, str]) -> None:
-    # Coexistence grants no new legacy permissions. The protected gateway
-    # never invokes the independently configured legacy route.
-    if public_execution_mode(env) == "protected-shared":
-        raise GatewayError("WALMART_USE_PUBLIC_GATEWAY")
+    if env.get(ENV_PROTOCOL, "3").strip() != "3":
+        raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")
+    return "protected-shared"
 
 
 class GatewayError(RuntimeError):
@@ -641,7 +628,7 @@ class WalmartGateway:
             operation = self._registry.get(operation_key)
         except ContractError as error:
             raise GatewayError(str(error)) from None
-        if store_code not in STORE_ROUTES or store_code not in self._client.allowed_stores:
+        if not valid_store(store_code) or store_code not in self._client.allowed_stores:
             raise GatewayError("WALMART_STORE_NOT_AUTHORIZED")
         if actor.store_codes is not None and store_code not in actor.store_codes:
             raise GatewayError("WALMART_STORE_NOT_AUTHORIZED")
@@ -1250,8 +1237,7 @@ class WalmartGateway:
     ) -> WalmartGateway:
         """Build the production gateway from the server's ``SZZSBJ_WALMART_SCF_*`` variables.
 
-        Protocol 3 needs the signing key file; protocol 1 keeps the legacy per-key
-        approvals so a server can switch before or after the cloud functions are upgraded.
+        Every request requires the V3 signing and independent approval configuration.
         """
         if ledger is None or audit is None or isinstance(ledger, InMemoryWriteLedger):
             # Production composition must supply the persistent ledger and the database
@@ -1261,7 +1247,10 @@ class WalmartGateway:
             # ...and a durable outbox so unpersisted audit results survive a restart.
             raise GatewayError("WALMART_AUDIT_OUTBOX_REQUIRED")
         env = os.environ if environ is None else environ
-        protected_shared = public_execution_mode(env) != "legacy"
+        from app.integrations.walmart.cohort import runtime_env
+
+        env = runtime_env(env)
+        public_execution_mode(env)
         try:
             configured_approval = approval_from_env(env)
             if configured_approval is not None and owner_approval is not None:
@@ -1274,35 +1263,30 @@ class WalmartGateway:
             budget = budget_from_env(env)
         except RequestBudgetError as error:
             raise GatewayError(str(error)) from None
-        store_map = reviewed_store_id_map(env)
+        store_map = (
+            active_store_id_map(env)
+            if "SZZSBJ_WALMART_AUTO_APPROVAL_STORES" in env
+            or "SZZSBJ_WALMART_GATEWAY_AUTHORIZATION" in env
+            else reviewed_store_id_map(env)
+        )
         stores = frozenset(store_map.values())
         try:
-            owner_approval = route_approval(
-                env, shared=protected_shared, stores=stores, manual=owner_approval
-            )
+            owner_approval = route_approval(env, shared=True, stores=stores, manual=owner_approval)
         except OwnerApprovalError as error:
             raise GatewayError(str(error)) from None
         role = env.get(ENV_CVM_ROLE, "").strip()
         arn = env.get(ENV_TARGET_ROLE_ARN, "").strip()
         if not stores or not role or not arn:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
-        protocol = env.get(ENV_PROTOCOL, "3" if protected_shared else "1").strip()
-        if protected_shared:
-            if protocol != "3" or owner_approval is None:
-                raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")
-            if budget is None or scan_journal is None:
-                raise GatewayError("WALMART_SHARED_FOUNDATION_REQUIRED")
-        if owner_approval is not None and protocol != "3":
-            raise GatewayError("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
-        if protocol not in ("1", "3"):
-            raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
+        if owner_approval is None:
+            raise GatewayError("WALMART_SHARED_APPROVAL_REQUIRED")
+        if budget is None or scan_journal is None:
+            raise GatewayError("WALMART_SHARED_FOUNDATION_REQUIRED")
         function_by_store = {s: f"szzsbj-walmart-{s.lower()}-executor" for s in stores}
         from app.integrations.walmart.routed_scf import create_scoped_client
         from app.integrations.walmart.scf_read_factory import RefreshingScfApi
         from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
         from app.integrations.walmart.tencent_api import (
-            DEFAULT_TC_TIMEOUT_SECONDS,
-            MAX_BYTES,
             MAX_SCF_RESPONSE_BYTES,
             PROTECTED_SCF_READ_TIMEOUT_SECONDS,
         )
@@ -1310,74 +1294,29 @@ class WalmartGateway:
         provider = identity_provider or CachedScfAssumeRoleIdentity(
             cvm_role=role, target_role_arn=arn
         )
-        if protocol == "3":
-            key_file = env.get(ENV_SIGNING_KEY_FILE, DEFAULT_SIGNING_KEY_FILE).strip()
-            kid = env.get(ENV_SIGNING_KEY_ID, "").strip()
-            if not kid:
-                raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
-            registry = reviewed_registry()
-            try:
-                signer = ContractSigner.from_pem_file(key_file, kid=kid, registry=registry)
-            except ContractError as error:
-                raise GatewayError(str(error)) from None
-            client = create_scoped_client(
-                registry,
-                allowed_stores=stores,
-                function_by_store=function_by_store,
-                cloud_api=RefreshingScfApi(
-                    provider,
-                    scf_response_limit=MAX_SCF_RESPONSE_BYTES if protected_shared else MAX_BYTES,
-                    scf_read_timeout=(
-                        PROTECTED_SCF_READ_TIMEOUT_SECONDS
-                        if protected_shared
-                        else DEFAULT_TC_TIMEOUT_SECONDS
-                    ),
-                ),
-                function_qualifier=PROTECTED_FUNCTION_ALIAS if protected_shared else "stable",
-                bridge_version=3,
-                result_limit=6 * 1024 * 1024 if protected_shared else MAX_BYTES,
-                signer=signer,
-                owner_approval=owner_approval,
-            )
-            return cls(
-                client,
-                audit=audit,
-                ledger=ledger,
-                outbox=outbox,
-                budget=budget,
-                protected_non_get=owner_approval is not None,
-                shared_rates=protected_shared,
-                delegated_stores=(
-                    owner_approval.stores
-                    if isinstance(owner_approval, ReadRelay) and owner_approval.delegated
-                    else frozenset()
-                ),
-                scan_journal=scan_journal,
-            )
-        # Legacy protocol: the registry only enables what the cloud allowlists enable.
-        from app.integrations.walmart.unified_api import load_unified_registry
-
-        read_keys = _csv(env.get(ENV_APPROVED_READ_KEYS, ""))
-        write_keys = _csv(env.get(ENV_APPROVED_WRITE_KEYS, ""))
-        if not read_keys and not write_keys:
+        key_file = env.get(ENV_SIGNING_KEY_FILE, DEFAULT_SIGNING_KEY_FILE).strip()
+        kid = env.get(ENV_SIGNING_KEY_ID, "").strip()
+        if not kid:
             raise GatewayError("WALMART_GATEWAY_CONFIG_INVALID")
+        registry = reviewed_registry()
         try:
-            legacy = load_unified_registry(read_keys, approved_write_keys=write_keys)
-        except ValueError as error:
+            signer = ContractSigner.from_pem_file(key_file, kid=kid, registry=registry)
+        except ContractError as error:
             raise GatewayError(str(error)) from None
-        # Carry the business permissions over so authorization works the same way.
-        reviewed = reviewed_registry()
-        enabled = tuple(
-            _with_permission(legacy.get(key), reviewed)
-            for key in legacy.keys()
-            if legacy.get(key).enabled
-        )
         client = create_scoped_client(
-            ContractRegistry(enabled),
+            registry,
             allowed_stores=stores,
             function_by_store=function_by_store,
-            cloud_api=RefreshingScfApi(provider),
-            bridge_version=2 if write_keys else 1,
+            cloud_api=RefreshingScfApi(
+                provider,
+                scf_response_limit=MAX_SCF_RESPONSE_BYTES,
+                scf_read_timeout=(PROTECTED_SCF_READ_TIMEOUT_SECONDS),
+            ),
+            function_qualifier=PROTECTED_FUNCTION_ALIAS,
+            bridge_version=3,
+            result_limit=6 * 1024 * 1024,
+            signer=signer,
+            owner_approval=owner_approval,
         )
         return cls(
             client,
@@ -1385,29 +1324,24 @@ class WalmartGateway:
             ledger=ledger,
             outbox=outbox,
             budget=budget,
+            protected_non_get=owner_approval is not None,
+            shared_rates=True,
+            delegated_stores=(
+                owner_approval.stores
+                if isinstance(owner_approval, ReadRelay) and owner_approval.delegated
+                else frozenset()
+            ),
             scan_journal=scan_journal,
         )
-
-
-def _with_permission(operation: Operation, reviewed: ContractRegistry) -> Operation:
-    from dataclasses import replace
-
-    try:
-        source = reviewed.get(operation.key)
-    except ContractError:
-        return operation
-    return replace(operation, family=source.family, permission=source.permission)
-
-
-def _csv(raw: str) -> frozenset[str]:
-    return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
 def reviewed_store_id_map(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """``SZZSBJ_WALMART_SCF_STORE_ID_MAP``: Lingxing store_id -> Walmart store code."""
     import json
 
-    env = os.environ if environ is None else environ
+    from app.integrations.walmart.cohort import runtime_env
+
+    env = runtime_env(os.environ if environ is None else environ)
     try:
         raw = json.loads(env.get(ENV_STORE_MAP, "{}"))
     except ValueError:
@@ -1415,10 +1349,26 @@ def reviewed_store_id_map(environ: Mapping[str, str] | None = None) -> dict[str,
     if (
         not isinstance(raw, dict)
         or any(
-            not isinstance(k, str) or not k or not isinstance(v, str) or v not in STORE_ROUTES
+            not isinstance(k, str) or not k or not isinstance(v, str) or not valid_store(v)
             for k, v in raw.items()
         )
         or len(set(raw.values())) != len(raw)
     ):
         raise GatewayError("WALMART_SCF_MAPPING_INVALID")
     return dict(raw)
+
+
+def active_store_id_map(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Never schedule a known but unapproved identity."""
+    from app.integrations.walmart.auto_approval import STORES_ENV
+    from app.integrations.walmart.cohort import runtime_env
+
+    env = runtime_env(os.environ if environ is None else environ)
+    public_execution_mode(env)
+    mapping = reviewed_store_id_map(env)
+    selected = env.get(STORES_ENV, "").split(",")
+    if not any(selected):
+        return {}
+    if len(set(selected)) != len(selected) or not set(selected) <= set(mapping.values()):
+        raise GatewayError("WALMART_SCF_MAPPING_INVALID")
+    return {k: v for k, v in mapping.items() if v in selected}

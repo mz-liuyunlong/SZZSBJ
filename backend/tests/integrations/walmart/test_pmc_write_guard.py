@@ -12,7 +12,6 @@ from app.integrations.walmart.gateway import (
     InMemoryWriteLedger,
     WalmartGateway,
 )
-from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.routed_scf import RoutedScfGateway
 from app.integrations.walmart.scf_read_factory import RefreshingScfApi
 from app.integrations.walmart.tencent_api import TemporaryTencentIdentity, _send_extensions
@@ -40,7 +39,6 @@ KEY = "label:SHIP001:abcdef123456"
     ],
 )
 def test_host_write_deadline(monkeypatch, stage):
-    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
     active = stage != "expired"
     frames = []
@@ -189,7 +187,6 @@ def test_reselected_connection_checks_each_attempt():
 def test_pmc_requires_exact_create_key_before_ledger(monkeypatch, order, key):
     from tests.modules.pmc_wfs import test_creation_walmart as w
 
-    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
     transport = w.ScriptedTransport(w.CREATED)
     ledger = InMemoryWriteLedger()
     audit = []
@@ -226,7 +223,6 @@ def test_pmc_requires_exact_create_key_before_ledger(monkeypatch, order, key):
 def test_create_key_scope_and_snapshot(monkeypatch, pmc):
     from tests.modules.pmc_wfs import test_creation_walmart as w
 
-    monkeypatch.setitem(STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
     transport = w.ScriptedTransport(w.CREATED)
     ledger = InMemoryWriteLedger()
     body = w.inbound_order("001", w.snapshot(), w.ALLOCATION)

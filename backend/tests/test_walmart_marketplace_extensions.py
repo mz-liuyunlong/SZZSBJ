@@ -653,8 +653,6 @@ def retry_gateway(monkeypatch):
     WalmartWriteLedgerEntry.__table__.create(engine)
     factory = sessionmaker(engine)
     stores = frozenset({"HK0001", "HK0002"})
-    for store in stores:
-        monkeypatch.setitem(gateway.STORE_ROUTES, store, (store, None))
     records = []
     transport = Mock()
     transport.execute.return_value = WalmartResult(200, {"items": []}, verification_required=True)
@@ -922,7 +920,6 @@ def test_post_query_returns_data_through_signed_v3(tmp_path, monkeypatch):
     from app.integrations.walmart.unified_api import reviewed_registry
 
     store = "HK0001"
-    monkeypatch.setitem(gateway.STORE_ROUTES, store, (store, None))
     stores = frozenset({store})
     function = "szzsbj-walmart-hk0001-executor"
     registry = reviewed_registry()
@@ -948,9 +945,7 @@ def test_post_query_returns_data_through_signed_v3(tmp_path, monkeypatch):
     expected = {"items": [{"id": "sample"}]}
     provider.execute.return_value = (200, WireResult(200, expected, {}, "application/json"))
     executor = WalmartCloudExecutor(
-        registry=ContractRegistry(()),
         store_allowlist=stores,
-        policy=None,
         transport=provider,
         verifier=verifier,
         max_risk="write",

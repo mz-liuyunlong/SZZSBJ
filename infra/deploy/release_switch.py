@@ -41,12 +41,15 @@ def authorize(approval, manifest, now):
 
 
 def stores(config):
-    codes = config["stores"]
+    from release_host import reviewed_stores
+
+    codes = reviewed_stores(config)
     require(
-        len(codes) == len(set(codes)) == 8
-        and "CN2502" not in codes
-        and all(re.fullmatch("[A-Z]{2}[0-9]{4}", v) for v in codes),
-        "eight reviewed stores required",
+        isinstance(codes, list)
+        and 1 <= len(codes) <= 200
+        and len(codes) == len(set(codes))
+        and all(re.fullmatch("(?:CN|HK)[0-9]{4}", v) for v in codes),
+        "distinct reviewed stores required",
     )
     return codes
 
@@ -79,7 +82,8 @@ def probe_stores(host):
     with ThreadPoolExecutor(width) as pool:
         result = dict(pool.map(one, stores(host.config)))
     require(
-        sum(map(len, result.values())) == 24,
+        set(result) == set(stores(host.config))
+        and all(tuple(v) == tuple(PROBES) for v in result.values()),
         "probe mismatch",
     )
     return result

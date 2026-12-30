@@ -14,7 +14,9 @@ from unittest.mock import patch
 
 import walmart_policy_stage as stage
 
-STOPPED = "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0"
+STOPPED = (
+    "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0"
+)
 
 
 class StageTest(unittest.TestCase):
@@ -26,13 +28,19 @@ class StageTest(unittest.TestCase):
         backend = source / "backend"
         (backend / stage.MODULE).mkdir(parents=True)
         (backend / stage.CLI).parent.mkdir()
-        for name in (stage.CLI, stage.MODULE / "auto_approval.py", stage.MODULE / "policy_sync.py"):
+        for name in (
+            stage.CLI,
+            stage.MODULE / "auto_approval.py",
+            stage.MODULE / "policy_sync.py",
+        ):
             (backend / name).write_text("# fixture\n")
         self.owner = root / "owner"
         shutil.copytree(backend, self.owner)
 
         def git(*args):
-            return subprocess.check_output(["git", *args], text=True, cwd=source).strip()
+            return subprocess.check_output(
+                ["git", *args], text=True, cwd=source
+            ).strip()
 
         git("init", "-q")
         git("add", ".")
@@ -50,7 +58,7 @@ class StageTest(unittest.TestCase):
         self.release.parent.mkdir()
         source.rename(self.release)
         self.rules = root / "rules.json"
-        self.stores = {f"TEST{i}": {} for i in range(8)}
+        self.stores = {f"HK{i:04d}": {} for i in range(8)}
         self.rules.write_text(json.dumps({"schema": 2, "stores": self.stores}))
         self.enterContext(
             patch.dict(
@@ -99,6 +107,7 @@ class StageTest(unittest.TestCase):
     def receipt(self, status, **changes):
         return {
             "release": self.target,
+            "previous_release": self.target,
             "status": status,
             "changed": {},
             "registry": "b" * 16,
@@ -117,7 +126,9 @@ class StageTest(unittest.TestCase):
             self.assertEqual(stage.main(), 0 if success else 1)
         result = output.getvalue()
         self.assertNotIn("fixture-only", result)
-        self.assertEqual("RELEASE_POLICY_STAGE=SUCCESS" in result, success and action != "preview")
+        self.assertEqual(
+            "RELEASE_POLICY_STAGE=SUCCESS" in result, success and action != "preview"
+        )
         return result
 
     def test_wrong_registry_stops_before_sync(self):
@@ -142,7 +153,8 @@ class StageTest(unittest.TestCase):
                 changes = self.stores if status == "PUBLISHED" else {}
                 self.responses = [
                     self.receipt(
-                        "UNCHANGED" if status == "UNCHANGED" else "PREVIEW", changed=changes
+                        "UNCHANGED" if status == "UNCHANGED" else "PREVIEW",
+                        changed=changes,
                     ),
                     self.receipt(status, changed=changes),
                     self.receipt("UNCHANGED"),
@@ -150,7 +162,11 @@ class StageTest(unittest.TestCase):
                 self.execute("apply", True)
                 self.assertEqual(
                     self.invocations[-3:],
-                    ["--preview-deployment", "--sync-deployment", "--preview-deployment"],
+                    [
+                        "--preview-deployment",
+                        "--sync-deployment",
+                        "--preview-deployment",
+                    ],
                 )
 
     def test_cannot_verify_pending_changes(self):
@@ -165,11 +181,15 @@ class StageTest(unittest.TestCase):
             self.receipt("UNCHANGED", registry="a" * 16),
             subprocess.CalledProcessError(2, "fixture-only"),
         ]:
-            self.responses = [self.receipt("PREVIEW"), self.receipt("CHECKPOINTED"), reply]
+            self.responses = [
+                self.receipt("PREVIEW"),
+                self.receipt("CHECKPOINTED"),
+                reply,
+            ]
             self.execute("apply")
 
-    def test_store_removed(self):
-        self.stores.pop("TEST0")
+    def test_empty_stores(self):
+        self.stores.clear()
         self.rules.write_text(json.dumps({"schema": 2, "stores": self.stores}))
         self.execute("apply")
         self.assertEqual(self.invocations, [])

@@ -70,5 +70,5 @@ def test_write_needs_scope_and_approval() -> None:
 
 def test_cn2502_is_not_disabled_but_has_no_egress() -> None:
     client = WalmartClient(registry(), allowed_stores=frozenset({"CN2502"}))
-    with pytest.raises(WalmartPlanError, match="WALMART_EXIT_UNAVAILABLE"):
+    with pytest.raises(WalmartPlanError, match="WALMART_PROTECTED_GATEWAY_UNAVAILABLE"):
         client.call("CN2502", "listItems")

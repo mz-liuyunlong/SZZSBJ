@@ -2,7 +2,7 @@
 
 ## 财务公共网关切换（本地验证，生产另批）
 
-共存模式 protected-shared-coexist 下，<项目前缀>_FINANCE_WALMART_GATEWAY_RECON 按批准店号以英文逗号分隔，空值保留原线路，星号覆盖全部店。严格模式 protected-shared 强制走公共网关。已切换的店失败时禁止回落到 V4。调用身份 walmart-finance-recon。
+所有已授权店铺统一走 protected-shared 签名 V3。禁止降级，失败按店报告。
 仅允许 availableReconFiles 和 reconFileJson 两个只读操作。沿用原有开关、账期、RAW 和审核规则。核对店铺、账单日、币种、PaymentSummary 和审核事件。保留已产生的审核记录，回退代码不会撤销已写入的金额。
 异常时暂停任务，核对在途请求、已入账期间和审核事件，确认兼容后按票撤回配置与代码。
 

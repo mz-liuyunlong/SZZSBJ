@@ -15,7 +15,6 @@ from app.integrations.walmart.contract_signing import (
     ContractVerifier,
     FileReplayStore,
 )
-from app.integrations.walmart.contracts import ContractRegistry
 from app.integrations.walmart.gateway import (
     Actor,
     CallRecord,
@@ -102,9 +101,7 @@ def world(tmp_path):
         bridges[store] = ProtectedScfBridge(
             _Invoker(
                 WalmartCloudExecutor(
-                    registry=ContractRegistry(()),
                     store_allowlist=frozenset({store}),
-                    policy=None,  # type: ignore[arg-type]  # v3 never consults it
                     transport=transport,
                     verifier=verifier,
                     max_risk="write",
@@ -986,37 +983,13 @@ def test_from_env_requires_persistent_ledger_and_audit(tmp_path):
         )
 
 
-def test_from_env_protocol_3_uses_reviewed_registry_and_signer(tmp_path):
-    gateway = WalmartGateway.from_env(
-        environ=_env(tmp_path, "3"), identity_provider=_Identity(), **_persistent(tmp_path)
-    )
-    assert gateway.stores == {STORE, OTHER}
-    assert set(gateway.registry.keys()) == set(reviewed_registry().keys())
-    assert gateway.registry.get("wfs_inbound_shipment_create").enabled
-    missing_key = _env(tmp_path, "3")
-    missing_key["SZZSBJ_WALMART_CONTRACT_SIGNING_KEY_FILE"] = str(tmp_path / "nope.pem")
-    with pytest.raises(GatewayError, match="WALMART_SIGNING_KEY_UNAVAILABLE"):
+@pytest.mark.parametrize("mode", ["legacy", "protected-shared-coexist"])
+def test_no_compatibility_mode(tmp_path, mode):
+    with pytest.raises(GatewayError, match="EXECUTION_MODE_INVALID"):
         WalmartGateway.from_env(
-            environ=missing_key, identity_provider=_Identity(), **_persistent(tmp_path)
+            environ=_env(tmp_path, "3", SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=mode),
+            **_persistent(tmp_path),
         )
-
-
-def test_from_env_protocol_1_keeps_legacy_allowlists(tmp_path):
-    env = _env(
-        tmp_path, "1", SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS="wfs_inventory,inbound_shipments"
-    )
-    gateway = WalmartGateway.from_env(
-        environ=env, identity_provider=_Identity(), **_persistent(tmp_path)
-    )
-    assert set(gateway.registry.keys()) == {"wfs_inventory", "inbound_shipments"}
-    assert gateway.registry.get("wfs_inventory").permission == "action:walmart:wfs:read"
-    with pytest.raises(GatewayError, match="WALMART_API_NOT_REGISTERED"):
-        gateway.authorize(
-            actor=_user("*"), store_code=STORE, operation_key="inventory_log", approval_ref=None
-        )
-    bad = _env(tmp_path, "1")
-    with pytest.raises(GatewayError, match="WALMART_GATEWAY_CONFIG_INVALID"):
-        WalmartGateway.from_env(environ=bad, identity_provider=_Identity(), **_persistent(tmp_path))
 
 
 def test_store_id_map_validation():
@@ -1230,7 +1203,7 @@ def test_protected_write_ack_requires_read_back(world, monkeypatch):
         gateway.call(STORE, "item_retire", **kwargs)
 
 
-@pytest.mark.parametrize("execution_mode", ["protected-shared", "protected-shared-coexist"])
+@pytest.mark.parametrize("execution_mode", ["protected-shared"])
 def test_protected_shared_gateway_refuses_legacy_or_missing_approval(tmp_path, execution_mode):
     mode = {"SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE": execution_mode}
     for protocol in ("1", "3"):
@@ -1252,7 +1225,7 @@ def test_protected_shared_gateway_requires_shared_foundation(tmp_path):
         )
 
 
-@pytest.mark.parametrize("mode", [None, "protected-shared", "protected-shared-coexist"])
+@pytest.mark.parametrize("mode", [None, "protected-shared"])
 def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatch, mode):
     from app.integrations.walmart import gateway as gateway_module
     from app.integrations.walmart import routed_scf
@@ -1273,8 +1246,7 @@ def test_protected_shared_gateway_uses_only_protected_alias(tmp_path, monkeypatc
     if mode is None:
         del env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"]
         del env["SZZSBJ_WALMART_SCF_PROTOCOL"]
-        assert gateway_module.public_execution_mode(env) == "protected-shared-coexist"
-        gateway_module.require_legacy_execution(env)
+        assert gateway_module.public_execution_mode(env) == "protected-shared"
     else:
         env["SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE"] = mode
     gateway = WalmartGateway.from_env(

@@ -1,4 +1,4 @@
-"""Twice-weekly eight-store remote scheduler, read-only jobs only."""
+"""Twice-weekly authorized-store remote scheduler, read-only jobs only."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError
 from app.integrations.walmart.remote_dispatch import (
-    REMOTE_COLLECTION_STORES,
     DispatchRejected,
+    collection_stores,
 )
 from app.integrations.walmart.remote_pipeline import require_v3
 from app.modules.data_pages.models import LingxingStoreDimension
@@ -35,8 +35,7 @@ def eligible_schedule(now: datetime) -> str | None:
 def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
     """Return pending job IDs, never secrets. Caller enqueues after commit.
 
-    All eight selected stores must have distinct approved identities and verified persisted
-    Walmart identities. CN2502 can remain in the legacy store map but is not scheduled.
+    Only queue independently verified active identities.
     """
     date_key = eligible_schedule(now)
     if date_key is None:
@@ -46,12 +45,9 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
         mapping = remote_store_mapping()
     except (ApiError, DispatchRejected):
         return []
-    active_mapping = {
-        store_id: code for store_id, code in mapping.items() if code in REMOTE_COLLECTION_STORES
-    }
-    if set(active_mapping.values()) != REMOTE_COLLECTION_STORES or len(active_mapping) != len(
-        REMOTE_COLLECTION_STORES
-    ):
+    approved = collection_stores()
+    active_mapping = {k: v for k, v in mapping.items() if v in approved}
+    if not active_mapping:
         return []
     existing = session.scalars(
         select(LingxingStoreDimension).where(
@@ -60,18 +56,16 @@ def queue_due_stores(session: Session, *, now: datetime) -> list[str]:
             LingxingStoreDimension.is_sync.is_(True),
         )
     ).all()
-    if len(existing) != len(REMOTE_COLLECTION_STORES) or len(
-        {item.store_id for item in existing}
-    ) != len(REMOTE_COLLECTION_STORES):
-        return []
-    if any(
-        not (item.store_name or "").startswith(active_mapping[item.store_id] + "-")
-        for item in existing
-    ):
-        return []
+    from collections import Counter
+
+    counts = Counter(row.store_id for row in existing)
     jobs: list[WalmartRemoteJob] = []
     queued_ids: list[str] = []
     for row in existing:
+        if counts[row.store_id] != 1 or not (row.store_name or "").startswith(
+            active_mapping[row.store_id] + "-"
+        ):
+            continue
         key = "scheduled-" + date_key + "-" + active_mapping[row.store_id]
         prior = session.scalar(
             select(WalmartRemoteJob).where(

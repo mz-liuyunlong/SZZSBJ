@@ -6,6 +6,7 @@ MODE="${1:-all}"
 cd "$ROOT"
 
 rules() {
+  python3 -B scripts/check_walmart_v3.py
   echo "[preflight] rule pack and diff whitespace"
   git diff --check
   git diff --cached --check

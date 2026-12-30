@@ -48,15 +48,13 @@ os.environ["SZZSBJ_WALMART_BOUND_STORE"] = STORE
 assert scf_runtime._contract_policy_source() == "shared"
 assert main_handler({"version": 1}, None)["status"] == "WALMART_CLOUD_POLICY_REQUIRED"
 
-# The remaining smoke cases exercise the explicitly retained compatibility runtime.
 os.environ.update({
-    "SZZSBJ_WALMART_CLOUD_SECURITY_MODE": "legacy",
+    "SZZSBJ_WALMART_CLOUD_SECURITY_MODE":"protected-contracts",
     "SZZSBJ_WALMART_BOUND_STORE": STORE,
     "SZZSBJ_WALMART_FUNCTION_NAME": FUNCTION,
     "SZZSBJ_WALMART_LIVE_MODE": "owner-approved-read-only",
-    "SZZSBJ_WALMART_APPROVED_READ_KEYS": "wfs_inventory",
-    "SZZSBJ_WALMART_EGRESS_MODE": "direct-public-readonly",
-    "SZZSBJ_WALMART_DIRECT_PUBLIC_APPROVED": "1",
+    scf_runtime.EGRESS_MODE_ENV:"direct-vpc-protected",
+    scf_runtime.DIRECT_PROTECTED_APPROVED_ENV:"1",
     "SZZSBJ_WALMART_MAX_RISK": "read",
     "SZZSBJ_WALMART_SECRET_VERSION": "v1",
 })
@@ -84,10 +82,7 @@ def fake_http(request):
     assert request.url.host == "marketplace.walmartapis.com"
     if request.url.path == "/v3/token":
         return httpx.Response(200, json={"access_token": "test-token"})
-    if request.url.path == "/v3/new-generic-smoke":
-        assert request.method in {"GET", "POST", "PUT", "PATCH", "DELETE"}
-    else:
-        assert request.method == "GET"
+    assert request.method=="GET"
     return httpx.Response(200, json={"items": [{"test": True}]})
 def fake_client(**kwargs):
     assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
@@ -96,20 +91,23 @@ def fake_client(**kwargs):
     return original_client(transport=httpx.MockTransport(fake_http), **kwargs)
 httpx.Client = fake_client
 
-# Original v1 inventory contract is still allowed by its original allowlist.
-v1 = {
-    "version": 1, "operation": "marketplace_call", "store_code": STORE,
-    "api_key": "wfs_inventory", "method": "GET", "path": "/v3/wfs/inventory",
-    "query": {"limit": 1}, "body": None, "approval_ref": None,
-}
-assert main_handler(v1, None)["success"] is True
-v1_bad = dict(v1, api_key="inbound_shipments")
-assert main_handler(v1_bad, None)["success"] is False  # v1 keeps its own allowlist
-assert len(requests) == 2
-
+for old in (1,2,4):
+    assert not main_handler({"version":old,"operation":"marketplace_call"},None)["success"]
+assert not requests
+class ReadGate:
+    def admit(self,*args,**kwargs):
+        pass
+scf_runtime.CloudSafetyGate.from_env=lambda env: ReadGate()
+claims_dir = tempfile.TemporaryDirectory()
+os.environ["SZZSBJ_WALMART_REPLAY_DIR"]=claims_dir.name
 # Signed v3 calls all four reviewed read contracts without cloud allowlist changes.
 keys = frozenset({"wfs_inventory", "inbound_shipments", "inbound_shipment_items", "inventory_log"})
-registry = wfs_registry(approved_keys=keys)
+from dataclasses import replace
+wfs=wfs_registry(approved_keys=keys)
+limits={"wfs_inventory":100,"inbound_shipments":32,"inbound_shipment_items":300,"inventory_log":500}
+registry=ContractRegistry(tuple(replace(wfs.get(k),rate_rules=[
+    {"group":"provider_"+k,"limit":limits[k],"window_ms":60000}
+]) for k in sorted(keys)))
 signer = ContractSigner.generate(kid="scf-smoke", registry=registry)
 os.environ["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"] = json.dumps({
     signer.kid: signer.public_key_b64()
@@ -155,50 +153,7 @@ for key, params in samples.items():
 
 # A write-shaped signed request cannot be executed in read-only direct mode.
 assert scf_runtime._max_risk_from_env(False) == "read"
-assert len([p for p in requests if p[0] == "GET"]) == 5  # v1 + four v3
-# V4 works through the same real bundle and the legacy read-only configuration.
-# All outbound HTTP and SSM traffic remains mocked.
-for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
-    generic = signer.sign_generic(
-        store_code=STORE,
-        function_name=FUNCTION,
-        method=method,
-        path="/v3/new-generic-smoke",
-        body=None if method == "GET" else {"futureField": 1},
-    )
-    result = main_handler(generic, None)
-    assert result["success"] is True, result
-    assert result["protocol"] == 4
-    assert result["request_id"] == generic["auth"]["request_id"]
-    assert main_handler(generic, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
-    assert main_handler(dict(generic, store_code="CN2603"), None)["success"] is False
-# Exercise the restricted policy in the extracted package, not just repo imports.
-# Two independent verifier objects use the same synthetic claim directory.
-with tempfile.TemporaryDirectory() as claims:
-    os.environ["SZZSBJ_WALMART_GENERIC_POLICY"] = "restricted-read"
-    os.environ["SZZSBJ_WALMART_GENERIC_APPROVED_READ_PATHS"] = json.dumps({
-        "/v3/new-generic-smoke": []
-    })
-    os.environ["SZZSBJ_WALMART_REPLAY_DIR"] = claims
-    before = len(requests)
-    denied = signer.sign_generic(
-        store_code=STORE, function_name=FUNCTION, method="POST",
-        path="/v3/new-generic-smoke", body={"futureField": 1},
-    )
-    assert main_handler(denied, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
-    assert main_handler(v1, None)["status"] == "WALMART_GENERIC_OPERATION_DENIED"
-    assert len(requests) == before
-    read = signer.sign_generic(
-        store_code=STORE, function_name=FUNCTION, method="GET",
-        path="/v3/new-generic-smoke",
-    )
-    assert main_handler(read, None)["success"] is True
-    assert len(requests) == before + 2
-    scf_runtime._REPLAY_CACHE.clear()
-    assert main_handler(read, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
-    assert len(requests) == before + 2
-# The WFS UI needs the full response for both operations. A 200 acknowledgement
-# alone cannot populate destinations or identify a shipment.
+assert len([p for p in requests if p[0] == "GET"]) == 4
 from dataclasses import replace
 from app.integrations.walmart.wfs_write_catalog import wfs_write_registry
 from app.integrations.walmart.cloud_contracts import builtin_for
@@ -220,7 +175,6 @@ registry = ContractRegistry(tuple(
 signer = ContractSigner.generate(kid="wfs-smoke", registry=registry)
 os.environ.update({
     "SZZSBJ_WALMART_CLOUD_SECURITY_MODE": "protected-contracts",
-    "SZZSBJ_WALMART_GENERIC_POLICY": "legacy",
     scf_runtime.CONTRACT_POLICY_SOURCE_ENV: "shared",
     scf_runtime.PUBLIC_KEYS_ENV: json.dumps({signer.kid: signer.public_key_b64()}),
     "SZZSBJ_WALMART_LIVE_MODE": scf_runtime.LIVE_MODE_READ_WRITE,
@@ -273,7 +227,7 @@ with tempfile.TemporaryDirectory() as claims:
         assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"
         assert admissions == [signed["auth"]["request_id"]]
 print("SCF_WFS_PREVIEW_CREATE_OK: 4 cartons, 20 units, synthetic provider")
-print("SCF_PY310_ZIP_SMOKE_OK: legacy compatibility and restricted read, all mocked")
+print("SCF_PY310_ZIP_SMOKE_OK: signed V3 only")
 """
 
 

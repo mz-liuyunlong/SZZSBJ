@@ -357,6 +357,7 @@ def sync_deployment(
         }
     marker = _marker(pins, release, policies)
     summary = {
+        "previous_release": previous,
         "release": release,
         "stores": len(rules),
         "operations": len(registry.keys()),

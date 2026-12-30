@@ -13,7 +13,7 @@ from release_host import SERVICES, checksum
 
 OLD = "a" * 40
 NEW = "b" * 40
-CODES = [f"TS{n:04d}" for n in range(8)]
+CODES = [f"CN{n:04d}" for n in range(8)]
 
 
 class TestSwitch(unittest.TestCase):
@@ -241,6 +241,8 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(len(set(calls)), 24)
         self.assertLessEqual(peak, 2)
         self.h.config["stores"] = ["CN2502", *CODES[1:]]
+        self.assertIn("CN2502", rs.stores(self.h.config))
+        self.h.config["stores"] = [CODES[1], *CODES[1:]]
         with self.assertRaises(ValueError):
             rs.probe_stores(self.h)
 
