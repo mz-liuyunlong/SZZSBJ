@@ -223,6 +223,8 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261230_0162_wfs_cancel",
         "20261230_0163_ads_progress",
         "20261230_0164_wfs_review",
+        "20261230_0165_clearance_expiry",
+        "20261230_0166_listing_match",
     ]
     assert script.get_heads() == [chain[-1]]
     assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0155_REVISION
@@ -762,6 +764,8 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261230_0162_wfs_cancel",
         "20261230_0163_ads_progress",
         "20261230_0164_wfs_review",
+        "20261230_0165_clearance_expiry",
+        "20261230_0166_listing_match",
     ]
     assert script.get_heads() == [chain[-1]]
     for previous, current in zip(chain, chain[1:], strict=False):

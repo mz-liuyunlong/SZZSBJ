@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## Listing 跨店跟卖
+
+[接口和字段](../api/listing-match.md) · [来源及权限](../data-sources/decisions/listing-match.md) · [SOP](../sop/listing-match.md)。Listing 管理使用 /api/listings/cross-sell/ 下 preview、submit、records、retry。ops_listing_matches 按每个目标持久化。listing_match.tick 只通过 V3 提交 MP_ITEM_MATCH 和 OMNI_WFS 并回读，不写销售、成本或库存事实。
+
 ## WM3-A · Walmart 业务传输退役
 
 PMC 建单、采集及 WFS 费用均沿用已登记的网关接口、操作权限及原数据源。删除废弃传输与令牌转交工具，保留归档、历史诊断和审计。见[交接与回滚](../tasks/WM3-A.md)。

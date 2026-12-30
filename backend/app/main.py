@@ -31,6 +31,7 @@ from app.modules.iam.rbac_router import router as rbac_router
 from app.modules.iam.router import router as iam_router
 from app.modules.integration_sync.router import router as integration_sync_router
 from app.modules.keyword_planning.router import router as keyword_planning_router
+from app.modules.listing_match.router import router as listing_match_router
 from app.modules.listing_rule_config.preview_router import router as listing_preview_router
 from app.modules.listing_rule_config.router import router as listing_rule_config_router
 from app.modules.media_assets.router import router as media_assets_router
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
     application.include_router(listing_rule_config_router)
     application.include_router(new_products_router)  # PR337_PHASE2_REAL_API_V1
     application.include_router(product_report_exports_router)
+    application.include_router(listing_match_router)
     application.include_router(listing_preview_router)
     application.include_router(operation_logs_rows_router)
     application.include_router(operation_logs_router)

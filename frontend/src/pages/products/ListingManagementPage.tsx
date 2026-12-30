@@ -5,6 +5,7 @@ import type { ListingSort } from "@/pages/products/listingManagementSort";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Key } from "react";
 import { Button, Card, Form, Input, Modal, Select, message } from "antd";
 
+import { CrossSellModal, CrossSellRecords } from "./components/ListingCrossSell";
 import PageShell from "@/components/page/PageShell";
 import { getClearanceLifecycleOverrides } from "./clearance/clearanceApi";
 import RequestLoadingOverlay from "@/components/page/RequestLoadingOverlay";
@@ -260,6 +261,9 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
   const canRestore = allowed("restore");
   const [messageApi, messageContextHolder] = message.useMessage();
   const [gptAnalysisForm] = Form.useForm<ListingGptAnalysisFormValues>();
+  const [selling, setSelling] = useState<ListingManagementRow[] | null>(null);
+  const [matchRecords, setMatchRecords] = useState(false);
+  const canMatch = allowed("cross-sell");
   const [managedTags, setManagedTags] = useState<CustomProductTag[]>([]);
   const [batchTagOpen, setBatchTagOpen] = useState(false);
   const [bulkLifecycleOpen, setBulkLifecycleOpen] = useState(false);
@@ -1056,6 +1060,14 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
   return (
     <PageShell page={page}>
       {messageContextHolder}
+      {canMatch && selling && <CrossSellModal rows={selling} close={() => setSelling(null)}
+        done={(count) => {
+          void messageApi.info("已排队 " + count + " 条，请查看跟卖记录");
+          setSelling(null);
+          setSelectedRowKeys([]);
+          setMatchRecords(true);
+        }} />}
+      {canMatch && matchRecords && <CrossSellRecords close={() => setMatchRecords(false)} />}
       <ListingRuleConfigDrawer open={ruleConfigOpen} onClose={() => setRuleConfigOpen(false)} />
       <ListingEvaluationMonitor canManage={permissions.includes("*") || permissions.includes("action:products:listing-management:manage-followups")} open={evaluationMonitorOpen} onClose={() => setEvaluationMonitorOpen(false)} />
       <div ref={listingManagementPageRootRef} className="listing-management">
@@ -1065,7 +1077,10 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
               <h1>Listing管理</h1>
               <p>覆盖店铺、负责人、状态、价格、库存、购物车、跟卖与检查信息。</p>
             </div>
-            <Button onClick={() => setEvaluationMonitorOpen(true)}>计算记录 / C·D跟进</Button>
+            <div style={{ display: "flex", gap: 8, flex: "0 0 auto", marginLeft: "auto" }}>
+              {canMatch && <Button onClick={() => setMatchRecords(true)}>跟卖记录</Button>}
+              <Button onClick={() => setEvaluationMonitorOpen(true)}>等级记录</Button>
+            </div>
           </div>
 
           <Card size="small" className="listing-management__toolbar-card">
@@ -1126,6 +1141,16 @@ function ListingManagementPage({ page, permissions = [] }: ListingManagementPage
               }}
               onSelectionChange={setSelectedRowKeys}
               onOpenDetail={openListingAnalysis}
+              onCrossSell={canMatch ? (row) => {
+                const chosen = row ? [row] : selectedListingRows;
+                if (!chosen.length || (!row && chosen.length !== selectedRowKeys.length)
+                  || chosen.length > 200 || chosen.some(x => x.isArchived || !x.storeId || x.sku === "-")
+                  || new Set(chosen.map(x => x.sourceAccountRef)).size !== 1) {
+                  void messageApi.warning("请选择同一来源账号、当前页最多 200 个未归档且已关联 SKU 的商品");
+                  return;
+                }
+                setSelling(chosen);
+              } : undefined}
               onOpenGptAnalysis={openGptAnalysisModal}
               onArchiveListing={canArchive ? (row) => void handleArchiveListing(row) : undefined}
               onRestoreListing={canRestore ? (row) => void handleRestoreListing(row) : undefined}
