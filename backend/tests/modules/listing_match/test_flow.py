@@ -28,7 +28,7 @@ def make():
         gtin="00450367602490",
         msku="X-1U",
         sku="X",
-        price=Decimal("41.38"),
+        price=Decimal("41.39"),
         phase="match",
         status="running",
         attempt=1,
@@ -85,7 +85,7 @@ class Gateway:
                         productName="15 Pack Jars",
                         productType="Food Storage Jars & Containers",
                         condition="New",
-                        price=dict(currency="USD", amount=41.38),
+                        price=dict(currency="USD", amount=float(j.price)),
                         availability="Out_of_stock",
                         variantGroupId="A",
                         variantGroupInfo=dict(
@@ -133,6 +133,7 @@ class Gateway:
             result = dict(
                 feedId=j.feed_id,
                 feedStatus="PROCESSED" if self.ready else "RECEIVED",
+                itemsReceived=1,
                 itemsSucceeded=int(not self.fail),
                 itemsFailed=int(self.fail),
                 itemDetails=dict(
@@ -166,7 +167,7 @@ def test_success(monkeypatch):
     each = item["TradeItem"]["each"]
     assert each == dict(eachDepth=21.6, eachWidth=5.5, eachHeight=5.1, eachWeight=2.0834)
     assert all(type(each[k]) is float for k in ("eachDepth", "eachWidth", "eachHeight"))
-    assert item["Orderable"]["price"] == 41.38
+    assert item["Orderable"]["price"] == 41.39
     assert next(iter(item["Visible"].values()))["netContent"]["productNetContentMeasure"] == 15
 
 
@@ -189,9 +190,9 @@ def test_wfs_retry(monkeypatch):
     for _ in range(3):
         step(g, j, Remote(g, j))
     g.fail = True
+    g.writes.pop()
     step(g, j, Remote(g, j))
     assert j.status == "failed" and j.phase == "convert" and j.attempt == 2 and not j.feed_id
-    g.writes.pop()
     g.fail = False
     j.status = "running"
     step(g, j, Remote(g, j))
@@ -213,7 +214,7 @@ def test_guard(monkeypatch):
     assert not g.writes
     with pytest.raises(ApiError):
         svc.Access(None, Principal("8", frozenset({svc.PAGE})), {"acct"})
-    for suffix in ("preview", "submit", "retry", "records"):
+    for suffix in ("preview", "submit", "retry", "records", "recheck/1"):
         assert (
             permission_for_request(
                 "GET" if suffix == "records" else "POST",
@@ -224,7 +225,7 @@ def test_guard(monkeypatch):
         )
 
 
-def test_pg_dedup_and_scope(monkeypatch):
+def test_pg_dedup_and_scope(monkeypatch, listing_db):
     from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
     from tests.db.test_domestic_chain_postgresql import _alembic
 
@@ -329,6 +330,27 @@ def test_pg_dedup_and_scope(monkeypatch):
             db.expire_all()
             assert db.get(Match, item_id).status == "success"
             assert len(gw.writes) == 2
+            from app.modules.listing_match import router
+
+            monkeypatch.setattr(router, "result", lambda request, data: data)
+            check = db.scalar(
+                select(Match).where(Match.target_id == "3", Match.status == "running")
+            )
+            check.status = "review"
+            db.commit()
+            report = router.records(None, a, page=1, keyword="", status="running")
+            assert report["total"] == 1 and report["items"][0]["can_check"]
+            assert not report["items"][0]["retryable"]
+            with pytest.raises(ApiError):
+                router.retry(None, a, svc.Retry(ids=[check.id], confirmed=True))
+            a.stores = {"1", "2"}
+            with pytest.raises(ApiError):
+                router.recheck(None, a, check.id)
+            a.stores = {"1", "2", "3"}
+            assert router.recheck(None, a, check.id)["queued"] == 1
+            assert check.status == "checking"
+            with pytest.raises(ApiError):
+                router.recheck(None, a, check.id)
             a.stores = {"1", "2"}
             assert all(r.target_id != "3" for r in db.scalars(a.scope(select(Match))))
             with pytest.raises(ApiError):
@@ -445,8 +467,9 @@ def test_file_rejected_before_item_processing(monkeypatch, phase, status):
         step(g, j, Remote(g, j))
     if status == "ERROR":
         del payload["itemsSucceeded"]
-    else:
-        payload["itemsSucceeded"] = 0
+        with pytest.raises(Unknown):
+            step(g, j, Remote(g, j))
+    payload.update(itemsSucceeded=0, itemsFailed=0, itemsReceived=0)
     if phase == "match":
         g.exists = True
         with pytest.raises(Unknown):
@@ -487,7 +510,7 @@ def test_refresh_rechecks_identity_and_preserves_history(monkeypatch):
     j.feed_id = None
     svc.refresh_for_retry(N(db=None), j)
     assert j.history[-1]["previous_snapshot"] == before and j.snapshot == updated
-    assert j.phase == "convert" and j.price == Decimal("41.38")
+    assert j.phase == "convert" and j.price == Decimal("41.39")
     for key in ["source_msku", "gtin"]:
         monkeypatch.setattr(
             svc, "snapshot", lambda *_, field=key: dict(updated, **{field: "other"})
@@ -514,3 +537,105 @@ def test_new_price_ends_in_nine():
     for price in ("41.38", "41.90", "41.399"):
         with pytest.raises(ValidationError):
             adapter.validate_python(price)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("itemsReceived", 2),
+        ("itemsFailed", True),
+        ("itemsSucceeded", 1),
+        ("feedId", "other"),
+        ("feedType", "OMNI_WFS"),
+        ("itemid", "other"),
+        ("sku", "other"),
+        (
+            "productIdentifiers",
+            {"productIdentifier": [{"productIdType": "GTIN", "productId": "wrong"}]},
+        ),
+    ],
+)
+def test_conflicting_rejection_never_releases(monkeypatch, field, value):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    step(g, j, Remote(g, j))
+    key = j.key
+    g.fail = True
+    orig = g.call
+
+    def read(store, op, **kw):
+        res = orig(store, op, **kw)
+        if op == "feed_item_status":
+            data = res.data
+            if field in ("itemid", "sku", "productIdentifiers"):
+                data = data["itemDetails"]["itemIngestionStatus"][0]
+            data[field] = value
+        return res
+
+    g.call = read
+    with pytest.raises(Unknown):
+        step(g, j, Remote(g, j))
+    assert j.key == key and j.feed_id and len(g.writes) == 1
+
+
+@pytest.mark.parametrize(
+    "ledger,exists,status",
+    [
+        ("unknown", False, "review"),
+        ("attempting", True, "review"),
+        (None, False, "review"),
+        ("failed", False, "released"),
+        ("failed", True, "review"),
+        ("ok", True, "running"),
+        ("unknown", True, "running"),
+    ],
+)
+def test_read_only_reconciliation(monkeypatch, ledger, exists, status):
+    from app.modules.listing_match import tasks
+
+    j = make()
+    j.status = "checking"
+    j.polls = 0
+    g = Gateway(j, monkeypatch)
+    g.exists = exists
+    g.ledger.status = lambda k: ledger
+    g.delegated_stores = {j.target_code}
+    monkeypatch.setattr(tasks, "check_scope", lambda *args: None)
+    monkeypatch.setattr(tasks, "public_execution_mode", lambda *_: "protected-shared")
+    monkeypatch.setattr(tasks, "build_production_gateway", lambda *_: g)
+    tasks.process(None, j, None)
+    assert j.status == status and not g.writes
+    assert j.phase == ("convert" if status == "running" else "match")
+
+
+def test_review_existing_feed_continues_without_resend(monkeypatch):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    step(g, j, Remote(g, j))
+    j.status = "checking"
+    step(g, j, Remote(g, j))
+    assert j.status == "running" and j.phase == "convert" and len(g.writes) == 1
+    step(g, j, Remote(g, j))
+    j.status = "checking"
+    j.feed_id = None
+    g.ledger.status = lambda k: "unknown"
+    step(g, j, Remote(g, j))
+    assert j.status == "success" and len(g.writes) == 2
+
+
+def test_different_offer_price_stops_conversion(monkeypatch):
+    job = make()
+    g = Gateway(job, monkeypatch)
+    step(g, job, Remote(g, job))
+    orig = g.call
+
+    def mismatched(store, op, **kw):
+        r = orig(store, op, **kw)
+        if store == job.target_code and op == "item_get":
+            r.data["ItemResponse"][0]["price"]["amount"] = 41.38
+        return r
+
+    g.call = mismatched
+    with pytest.raises(Stop, match="目标售价不一致"):
+        step(g, job, Remote(g, job))
+    assert len(g.writes) == 1 and job.phase == "match" and job.feed_id

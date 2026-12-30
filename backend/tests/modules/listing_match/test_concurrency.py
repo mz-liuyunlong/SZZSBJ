@@ -19,7 +19,7 @@ from tests.modules.listing_match.test_flow import make
 
 
 @pytest.fixture
-def factory():
+def factory(listing_db):
     url = admin_url()
     name = create_database(url, "match_load")
     engine = create_engine(url.set(database=name))

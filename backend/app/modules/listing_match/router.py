@@ -1,5 +1,6 @@
 from datetime import date, datetime, time, timedelta
 from typing import Annotated
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -86,7 +87,7 @@ def records(
     for key, n in access.db.execute(
         stmt.with_only_columns(Match.status, func.count()).group_by(Match.status)
     ):
-        group = {"released": "failed", "review": "running"}.get(key, key)
+        group = {"released": "failed", "review": "running", "checking": "running"}.get(key, key)
         counts[group] = counts.get(group, 0) + n
 
     total = sum(counts.values())
@@ -94,12 +95,12 @@ def records(
 
     if status:
         groups = {
-            "running": ["running", "review"],
+            "running": ["running", "review", "checking"],
             "failed": ["failed", "released"],
         }
         stmt = stmt.where(Match.status.in_(groups.get(status, [status])))
         total = counts.get(status, 0)
-        if status in ("review", "released"):
+        if status in ("review", "released", "checking"):
             total = access.db.scalar(select(func.count()).select_from(stmt.subquery()))
 
     def options(col):
@@ -124,6 +125,8 @@ def records(
                     "history": [
                         {k: v for k, v in e.items() if k != "previous_snapshot"} for e in j.history
                     ],
+                    "can_check": j.status == "review"
+                    and (access.user.is_business_super_admin or j.actor_id == access.user.user_id),
                     "retryable": bool(
                         j.status in ("failed", "released")
                         and j.snapshot
@@ -168,3 +171,17 @@ def retry(request: Request, access: Scope, payload: Retry):
         db.rollback()
         raise ApiError(code=ErrorCode.INVALID_REQUEST, status_code=409) from None
     return result(request, dict(queued=len(rows)))
+
+
+@router.post("/recheck/{job_id}")
+def recheck(request: Request, access: Scope, job_id: UUID):
+    job = access.db.scalar(
+        access.scope(select(Match)).where(Match.id == job_id).with_for_update(skip_locked=True)
+    )
+    valid(job is not None and job.status == "review")
+    valid(access.user.is_business_super_admin or job.actor_id == access.user.user_id)
+    job.event("申请只读核实 " + access.user.user_id)
+    job.status = "checking"
+    job.next_at = now()
+    access.db.commit()
+    return result(request, dict(queued=1))

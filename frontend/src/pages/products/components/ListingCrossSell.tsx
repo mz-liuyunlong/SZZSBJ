@@ -915,6 +915,7 @@ type Entry = {
   reason: string;
   feed_id?: string;
   retryable: boolean;
+  can_check?: boolean;
   history: { time: string; phase: string; note: string; feed?: string }[];
 };
 const labels: Record<string, string> = {
@@ -923,6 +924,7 @@ const labels: Record<string, string> = {
   failed: "跟卖失败",
   released: "跟卖失败",
   review: "待核实",
+  checking: "核实中",
   skipped: "已跳过",
 };
 const when = (d: string) =>
@@ -940,6 +942,12 @@ export function CrossSellRecords({ close }: { close: () => void }) {
   });
   const [page, go] = useState(1),
     [version, refresh] = useState(0);
+  const [loaded, setLoaded] = useState<{
+    filter: typeof filter;
+    page: number;
+    version: number;
+  }>();
+  const [acting, setActing] = useState(false);
   const [results, show] = useState<{
     items: Entry[];
     total: number;
@@ -953,6 +961,11 @@ export function CrossSellRecords({ close }: { close: () => void }) {
   const [err, setErr] = useState(false);
   const [api, holder] = message.useMessage();
   const [dialog, context] = Modal.useModal();
+  const loading =
+    loaded?.filter !== filter ||
+    loaded.page !== page ||
+    loaded.version !== version;
+  const blocked = loading || err || acting;
   function change(key: string, value: string) {
     go(1);
     setFilter((f) => ({ ...f, [key]: value }));
@@ -972,6 +985,8 @@ export function CrossSellRecords({ close }: { close: () => void }) {
         setErr(false);
       } catch {
         if (live) setErr(true);
+      } finally {
+        if (live) setLoaded({ filter, page, version });
       }
       if (live) timer = window.setTimeout(load, 10000);
     }
@@ -982,7 +997,21 @@ export function CrossSellRecords({ close }: { close: () => void }) {
       clearTimeout(debounce);
     };
   }, [filter, page, version]);
+  async function check(row: Entry) {
+    if (blocked || !row.can_check) return;
+    setActing(true);
+    try {
+      await post("recheck/" + row.id, {});
+      void api.success("已申请核实");
+    } catch {
+      void api.error("核实申请失败，请刷新记录");
+    } finally {
+      setActing(false);
+      refresh((v) => v + 1);
+    }
+  }
   function retry(list: Entry[]) {
+    if (blocked || !list.length) return;
     const reads = list.filter((x) => x.feed_id).length;
     const wfs = list.filter((x) => !x.feed_id && x.phase === "convert").length;
     dialog.confirm({
@@ -999,11 +1028,13 @@ export function CrossSellRecords({ close }: { close: () => void }) {
       cancelText: "取消",
       onOk: async () => {
         try {
+          setActing(true);
           await post("retry", { ids: list.map((x) => x.id), confirmed: true });
           void api.success("已排队");
         } catch {
           void api.error("记录已变化或存在冲突，请重新核实");
         } finally {
+          setActing(false);
           refresh((v) => v + 1);
         }
       },
@@ -1092,7 +1123,7 @@ export function CrossSellRecords({ close }: { close: () => void }) {
 
         <Button
           style={{ marginLeft: "auto" }}
-          disabled={!retryable.length || err}
+          disabled={!retryable.length || blocked}
           onClick={() => retry(retryable)}
         >
           批量重试
@@ -1115,6 +1146,7 @@ export function CrossSellRecords({ close }: { close: () => void }) {
           showSizeChanger: false,
           onChange: go,
         }}
+        loading={loading && !err}
         dataSource={results.items}
         scroll={{ x: 930 }}
         expandable={{
@@ -1125,6 +1157,9 @@ export function CrossSellRecords({ close }: { close: () => void }) {
               <b>
                 原 Item ID {r.item_id} 净含量 {r.quantity} Count
               </b>
+              {r.status === "review" && (
+                <Typography.Text copyable>{r.id}</Typography.Text>
+              )}
               {r.history.map((h, i) => (
                 <span key={i}>
                   {when(h.time)}
@@ -1227,11 +1262,21 @@ export function CrossSellRecords({ close }: { close: () => void }) {
                 >
                   {expanded.includes(r.id) ? "收起" : "详情"}
                 </Button>
+                {r.can_check && (
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={blocked}
+                    onClick={() => void check(r)}
+                  >
+                    核实结果
+                  </Button>
+                )}
                 {r.retryable && (
                   <Button
                     size="small"
                     type="link"
-                    disabled={err}
+                    disabled={blocked}
                     onClick={() => retry([r])}
                   >
                     {r.feed_id

@@ -3,14 +3,17 @@
 from datetime import date
 from decimal import Decimal as D
 
-from sqlalchemy import select, text
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.modules.integration_sync.data_pages_real_sync import DataPagesRealSyncRunner
 from app.modules.wfs_fees.service import WfsFeeService
+from tests.db.test_domestic_chain_postgresql import _alembic
 from tests.modules.settlement_profit import test_store_month_calc_postgresql as monthly
 from tests.modules.wfs_fees import synth as S
-from tests.modules.wfs_fees.test_postgresql import _upload, session  # noqa: F401
+from tests.modules.wfs_fees.test_postgresql import _upload
 
 ITEM = "30000000001"
 MSKU = "MATCH-1U"
@@ -43,7 +46,19 @@ def ingest(db, stores):
     runner._refresh_listing_mart()
 
 
-def test_same_msku_flow(session, tmp_path, monkeypatch):  # noqa: F811
+@pytest.fixture
+def session(listing_db):
+    migrated = _alembic(listing_db, listing_db.database, "head")
+    assert migrated.returncode == 0, migrated.stderr[-800:]
+    engine = create_engine(listing_db)
+    try:
+        with Session(engine) as db:
+            yield db
+    finally:
+        engine.dispose()
+
+
+def test_same_msku_flow(session, tmp_path, monkeypatch):
     db = session
     settings = Settings()
     settings.media_storage_root = tmp_path

@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "20261230_0165_listing_match"
-down_revision = "20261230_0164_wfs_review"
+revision = "20261230_0166_listing_match"
+down_revision = "20261230_0165_clearance_expiry"
 branch_labels = depends_on = None
 
 
@@ -26,7 +26,10 @@ def upgrade():
     for col in ("gtin", "item_id", "msku"):
         op.execute(f"""CREATE UNIQUE INDEX uq_match_{col} ON ops_listing_matches(target_code,{col})
                      WHERE status NOT IN ('skipped','released')""")
-    op.execute("CREATE INDEX ix_match_due ON ops_listing_matches(next_at) WHERE status='running'")
+    op.execute(
+        "CREATE INDEX ix_match_due ON ops_listing_matches(next_at) "
+        "WHERE status IN ('running','checking')"
+    )
     op.execute("CREATE INDEX ix_match_history ON ops_listing_matches(created_at DESC)")
     op.execute("""INSERT INTO app_permissions
         (permission_key,name,group_key,description,permission_type,module_key,page_key,

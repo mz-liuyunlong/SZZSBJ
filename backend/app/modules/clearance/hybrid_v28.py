@@ -219,7 +219,7 @@ def list_applications(
     where = "source_account_ref=ANY(:accounts)"
     if status:
         if status == "approved":
-            where += " AND status IN ('running','done')"
+            where += " AND status IN ('running','done','expired')"
         elif status == "pending":
             where += " AND status='pending'"
         elif status == "rejected":
@@ -739,7 +739,8 @@ def reconcile_application(read: Session, write: Session, app_id: UUID, accounts:
         read, row["source_account_ref"], row["store_id"], row["item_id"], accounts
     )
     available = original.current_available(read, listing)
-    sold = original._sales_since_approval(read, row)
+    through, due = original._reconcile_window(write, row)
+    sold = original._sales_since_approval(read, row, through=through)
     if sold is not None and abs(float(row["sold_qty"]) - sold) > 0.0001:
         write.execute(
             text("""
@@ -749,26 +750,11 @@ def reconcile_application(read: Session, write: Session, app_id: UUID, accounts:
             {"id": app_id, "sold": sold},
         )
         original._event(write, app_id, "sales_reconciled", "system", {"sold": sold})
-    done = row["status"] == "running" and (
-        available == 0 or (sold is not None and sold >= int(row["approved_qty"]))
-    )
-    if done:
-        write.execute(
-            text("""
-            UPDATE biz_clearance_applications SET status='done',finished_at=now(),
-                finished_by='system',finish_reason=:reason,version=version+1,updated_at=now()
-            WHERE id=:id
-        """),
-            {
-                "id": app_id,
-                "reason": "库存已售罄，无须继续清货" if available == 0 else "实际销量达到审批目标",
-            },
-        )
-        original._event(write, app_id, "done", "system", {"available": available, "sold": sold})
+    status = original._finish_reconciliation(write, row, "system", available, sold, due)
     write.commit()
     return {
         "id": str(app_id),
-        "status": "done" if done else row["status"],
+        "status": status,
         "sold_qty": sold if sold is not None else float(row["sold_qty"]),
         "approved_qty": row["approved_qty"],
     }

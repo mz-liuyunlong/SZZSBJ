@@ -16,7 +16,7 @@ import { ANALYSIS_FIELDS, MANAGEMENT_FIELDS, getClearancePeriodMetrics, money, i
 const riskColor:Record<RiskLevel,string>={high:"error",medium:"warning",low:"default",unknown:"default",none:"default"};
 export function RiskTag({level}:{level:RiskLevel}){return <Tag color={riskColor[level]}>{RISK_NAMES[level]}</Tag>;}
 export function StatusTag({status}:{status:ClearanceTask["status"]}){
-  const color:Record<ClearanceTask["status"],string>={pending:"gold",supplement:"orange",ready:"processing",running:"blue",paused:"default",done:"success",rejected:"error",cancelled:"default"};
+  const color:Record<ClearanceTask["status"],string>={pending:"gold",supplement:"orange",ready:"processing",running:"blue",expired:"orange",paused:"default",done:"success",rejected:"error",cancelled:"default"};
   return <Tag color={color[status]}>{STATUS_NAMES[status]}</Tag>;
 }
 export interface TableState {page:number;pageSize:number;columns:string[]}
@@ -88,7 +88,7 @@ export function ClearanceAnalysisTable({rows,rules,tasks,manual,period,state,tot
     }
     case "returns":return <><strong>{percent(x.per[30].units>0?x.returns/x.per[30].units*100:null)}</strong><Typography.Text type="secondary" className="clearance-subline">{integer(x.returns)} 次 / {integer(x.per[30].units)} 单</Typography.Text></>;
     case "rating":return <><span className="clearance-star">★</span> <strong>{Number.isFinite(x.rating)?x.rating.toFixed(1):"—"}</strong><Typography.Text type="secondary" className="clearance-subline">{integer(x.reviewCount)} 条评价</Typography.Text></>;
-    case "status":return active?<StatusTag status={active.status}/>:recent?.status==="done"?<StatusTag status="done"/>:<Tag>待评估</Tag>;
+    case "status":return active?<StatusTag status={active.status}/>:recent?.status==="done"||recent?.status==="expired"?<StatusTag status={recent.status}/>:<Tag>待评估</Tag>;
     case "action":return <Space size={3}>
       <Button type="link" onClick={()=>onInspect(x.id)}>详情</Button>
       {active

@@ -8,6 +8,12 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
     targets: string[];
   }[] = [];
   const retried: string[][] = [];
+  let checks = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let waiting = true;
   await page.addInitScript(() =>
     localStorage.setItem("szzsbj_auth_token", "synthetic-listing-match"),
   );
@@ -62,7 +68,33 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
       submitted.push(route.request().postDataJSON());
       return json({ queued: 1 });
     }
-    if (path.endsWith("/records"))
+    if (path.endsWith("/recheck/pending")) {
+      checks++;
+      return json({ queued: 1 });
+    }
+    if (path.endsWith("/records")) {
+      const status = new URL(route.request().url()).searchParams.get("status");
+      if (status === "failed" && waiting) await gate;
+      if (status === "running")
+        return json({
+          items: [
+            {
+              id: "pending",
+              actor_name: "验收",
+              phase: "match",
+              status: "review",
+              retryable: false,
+              can_check: true,
+              sku: "sku2",
+              history: [],
+              msku: "sku2-1U",
+              price: "41.39",
+              created_at: "2026-12-30T01:02:03Z",
+            },
+          ],
+          total: 1,
+          counts: { all: 2, failed: 1, running: 1 },
+        });
       return json({
         items: [
           {
@@ -79,10 +111,11 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
           },
         ],
         total: 1,
-        counts: { all: 1, failed: 1 },
+        counts: { all: 2, failed: 1, running: 1 },
         stores: ["HK2614"],
         actors: ["验收"],
       });
+    }
     if (path.endsWith("/retry")) {
       expect(route.request().postDataJSON().confirmed).toBe(true);
       retried.push(route.request().postDataJSON().ids);
@@ -110,6 +143,14 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
   const drawer = page.locator(".ant-drawer-content").last();
   await expect(drawer.getByRole("tab")).toHaveCount(5);
   await drawer.getByRole("tab", { name: "失败 1" }).click();
+  const retry = drawer.getByRole("button", { name: "重试 WFS" });
+  const batchRetry = drawer.getByRole("button", { name: "批量重试" });
+  await expect(retry).toBeDisabled();
+  await expect(batchRetry).toBeDisabled();
+  waiting = false;
+  release();
+  await expect(retry).toBeEnabled();
+  await expect(batchRetry).toBeEnabled();
   await drawer.getByText("详情", { exact: true }).click();
   await expect(drawer.getByText("收起", { exact: true })).toBeVisible();
   expect(submitted[0].lines[0]).toMatchObject({
@@ -120,6 +161,10 @@ test("Listing 单条、批量、已有跳过、失败仅重试 WFS", async ({ pa
   await page.getByText("重试 WFS", { exact: true }).click();
   await page.getByText("确认重试", { exact: true }).click();
   await expect.poll(() => retried).toEqual([["job"]]);
+  await drawer.getByRole("tab", { name: "处理中 1" }).click();
+  await drawer.getByText("核实结果", { exact: true }).click();
+  await expect.poll(() => checks).toBe(1);
+  expect(retried).toEqual([["job"]]);
   await page.locator(".ant-drawer-close").last().click();
   await page
     .locator("th.ant-table-selection-column .ant-checkbox-wrapper")

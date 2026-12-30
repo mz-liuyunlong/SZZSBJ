@@ -1,3 +1,9 @@
+import type { ClearanceApplication } from "./clearanceApi";
+
+export function applicationOwner(row: Pick<ClearanceApplication, "display_owner_name" | "owner_ref">) {
+  return row.display_owner_name?.trim() || row.owner_ref?.trim() || "未分配";
+}
+
 /** Only persisted system-owned forced-exit events belong to the system tab. */
 type SourceEvidence = { applicant_ref: string; note: string; reason: string };
 const labels: Record<string, string> = {

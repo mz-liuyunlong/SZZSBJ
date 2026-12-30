@@ -343,6 +343,23 @@ class Remote:
             raise Unknown(f"HTTP {r.status_code} 未取得回执，请核对写账本")
         return fid
 
+    def confirm_not_applied(self):
+        j = self.job
+        if j.phase == "match":
+            for value, kind in [(j.msku, "SKU"), (j.gtin, "GTIN"), (j.item_id, "ITEM_ID")]:
+                if self.item(value, kind) is not None:
+                    raise Unknown("失败回执与目标商品冲突，请核实")
+        else:
+            self.verify(self.source())
+        if self.wfs(require_active=False):
+            raise Unknown("失败回执与 WFS 记录冲突，请核实")
+
+    def confirm_applied(self):
+        j = self.job
+        self.verify(self.source(), final=j.phase == "convert")
+        if j.phase == "convert" and not self.wfs():
+            raise Later("等待 WFS 库存记录")
+
     def receipt(self):
         j = self.job
         d = self.read(
@@ -353,45 +370,61 @@ class Remote:
             offset=0,
             limit=50,
         )
-        if d is None or d.get("feedStatus") not in ("PROCESSED", "ERROR", "FAILED"):
+        if d is None:
             raise Later("等待沃尔玛处理")
-        ensure(d.get("feedId") == j.feed_id, "Feed ID 不符")
-        rows = (d.get("itemDetails") or {}).get("itemIngestionStatus") or []
-        # File-level rejection can have no item row. Never trust an empty
-        # detail list alone, or release a key if the offer may have landed.
-        if d["feedStatus"] in ("ERROR", "FAILED") and not rows:
-            if (
-                d.get("itemsSucceeded", 0) != 0
-                or d.get("itemsReceived") not in (None, 0, 1)
-                or d.get("itemsFailed") not in (None, 0, 1)
-            ):
-                raise Unknown("整批失败但成功数不明确或数量冲突，请核实回执")
-            if j.phase == "match":
-                for value, kind in [(j.msku, "SKU"), (j.gtin, "GTIN"), (j.item_id, "ITEM_ID")]:
-                    if self.item(value, kind) is not None:
-                        raise Unknown("批次失败但目标已有商品，请人工核实")
-            else:
-                self.verify(self.source())
-            if self.wfs(require_active=False):
-                raise Unknown("批次失败但已有 WFS 记录，请人工核实")
-            raise Rejected("沃尔玛整批拒绝，未写入目标商品或转换，请核对 Feed ID")
-        ensure(len(rows) == 1 and rows[0].get("sku") == j.msku, "回执明细不唯一或 SKU 不符")
-        row = rows[0]
-        if (
-            d.get("itemsFailed") == 1
-            and d.get("itemsSucceeded") == 0
-            and row.get("ingestionStatus") in ("ERROR", "FAILED")
-        ):
-            raise Rejected(rejection(row))
-        ensure(
-            d["feedStatus"] == "PROCESSED"
-            and d.get("itemsSucceeded") == 1
-            and not d.get("itemsFailed")
-            and row.get("ingestionStatus") == "SUCCESS",
-            "未确认商品处理成功",
+        if not isinstance(d, dict) or d.get("feedId") != j.feed_id:
+            raise Unknown("Feed ID 不符")
+        kind = "MP_ITEM_MATCH" if j.phase == "match" else "OMNI_WFS"
+        if d.get("feedType", kind) != kind:
+            raise Unknown("Feed 类型不符")
+        status = d.get("feedStatus")
+        if status not in ("PROCESSED", "ERROR", "FAILED"):
+            raise Later("等待沃尔玛处理")
+        details = d.get("itemDetails")
+        if details is not None and not isinstance(details, dict):
+            raise Unknown("回执结构异常")
+        rows = (details or {}).get("itemIngestionStatus", [])
+        if not isinstance(rows, list):
+            raise Unknown("回执明细异常")
+        received, ok, failed = (
+            d.get(k) for k in ("itemsReceived", "itemsSucceeded", "itemsFailed")
         )
-        iid = row.get("itemid") or row.get("itemId")
-        ensure(not iid or str(iid) == j.item_id, "回执匹配了其他 Item ID")
-        self.verify(self.source(), final=j.phase == "convert")
-        if j.phase == "convert" and not self.wfs():
-            raise Later("等待 WFS 库存记录")
+        if any(
+            type(n) is not int or n not in (0, 1) for n in (received, ok, failed) if n is not None
+        ):
+            raise Unknown("单商品回执数量异常")
+        if status in ("ERROR", "FAILED") and not rows:
+            if ok != 0 or received is None or received != failed:
+                raise Unknown("整批失败但成功数不明确或数量冲突，请核实回执")
+            self.confirm_not_applied()
+            raise Rejected("沃尔玛整批拒绝，请核对 Feed ID")
+        if len(rows) != 1 or not isinstance(rows[0], dict) or received != 1:
+            raise Unknown("回执明细或接收数不符")
+        row = rows[0]
+        if row.get("sku") != j.msku or any(
+            str(row[k]) != j.item_id
+            for k in ("itemid", "itemId", "itemID")
+            if row.get(k) not in ("", None)
+        ):
+            raise Unknown("回执商品或 MSKU 不符")
+        identifiers = row.get("productIdentifiers")
+        if identifiers is not None and not isinstance(identifiers, dict):
+            raise Unknown("回执商品标识异常")
+        ids = (identifiers or {}).get("productIdentifier", [])
+        if not isinstance(ids, list) or any(
+            not isinstance(x, dict)
+            or (x.get("productIdType") == "GTIN" and x.get("productId") != j.gtin)
+            for x in ids
+        ):
+            raise Unknown("回执 GTIN 不符")
+        if failed == 1 and ok == 0 and row.get("ingestionStatus") in ("ERROR", "FAILED"):
+            self.confirm_not_applied()
+            raise Rejected(rejection(row))
+        if (
+            status != "PROCESSED"
+            or ok != 1
+            or failed != 0
+            or row.get("ingestionStatus") != "SUCCESS"
+        ):
+            raise Unknown("批次与商品回执状态冲突")
+        self.confirm_applied()
