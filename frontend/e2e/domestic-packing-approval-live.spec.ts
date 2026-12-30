@@ -24,6 +24,6 @@ test("real local list hides decisions and opens approval history", async ({ page
   await expect(page.getByRole("button", { name: "审批通过", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^驳\s*回$/ })).toHaveCount(0);
   await page.getByRole("button", { name: "审批记录", exact: true }).click();
-  const history = page.getByRole("dialog", { name: "打包审批记录（本地验证）" });
+  const history = page.getByRole("dialog", { name: "打包审批记录（退回待审优先）" });
   await expect(history).toBeVisible();
 });

@@ -527,3 +527,32 @@ def test_rebox_is_separate_audited_revision_not_second_completion(db, order):
     restored = svc.command(row.id, "rebox", restore, "warehouse", scope)
     assert restored.variance_case.state == "resolved" and restored.box_set.total_qty == 5
     assert restored.box_set.completed_at == completed.box_set.completed_at
+
+
+def test_completed_switch_preserves_boxes(db, order):
+    from app.modules.pmc_domestic.packing_review import review, targets
+    from app.modules.pmc_domestic.packing_schemas import ReapproveCommand
+
+    approved, account, _ = order
+    scope = frozenset({account})
+    svc = WarehouseService(db)
+    row = svc.detail(approved.id, scope)
+    saved = svc.command(row.id, "boxes", boxes(row), "fixture", scope)
+    complete = done(saved)
+    complete.package = PackageInput(length_cm=12, width_cm=8, height_cm=4, gross_weight_g=123)
+    packed = svc.command(row.id, "done", complete, "fixture", scope)
+    base = PackingService(db)
+    item = next(x for x in targets(base, base.order(row.id, scope)) if x.item_id != row.item_id)
+    cmd = ReapproveCommand(
+        version=packed.version,
+        reason="换店",
+        idempotency_key=uuid4(),
+        store_id=item.store_id,
+        item_id=item.item_id,
+        listing_version=item.listing_version,
+        qty=5,
+    )
+    review(db, row.id, cmd, "fixture", scope, "switch")
+    after = svc.detail(row.id, scope)
+    assert after.pk == row.pk and after.item_id == item.item_id
+    assert after.box_set == packed.box_set and after.box_set.completed_at

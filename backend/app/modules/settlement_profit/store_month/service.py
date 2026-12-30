@@ -29,6 +29,7 @@ from app.modules.settlement_profit.store_month.calc import (
     StoreMonthBusy,
     recalc_store_month,
 )
+from app.modules.settlement_profit.store_month.paging import PageRequest, Projection
 from app.modules.settlement_profit.store_month.schemas import (
     PeriodOption,
     ProfitRow,
@@ -168,6 +169,7 @@ def _period_summary(
     income_view: bool = False,
     platform_view: bool = False,
     display: dict | None = None,
+    presentation: PageRequest | None = None,
 ) -> SummaryData:
     selected = {k: v for k, v in index.items() if _period_option(*v[2:]).value == period}
     scoped = {k: records[k] for k in selected if k in records}
@@ -227,6 +229,7 @@ def _period_summary(
         income_view,
         platform_view,
         display,
+        presentation,
     )
     if pending:
         view["totals"] = {}
@@ -339,6 +342,7 @@ def summary(
     hide_zero: bool = False,
     income_view: bool = False,
     platform_view: bool = False,
+    presentation: PageRequest | None = None,
 ) -> SummaryData:
     if bill_month.day != 1:
         raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
@@ -428,6 +432,7 @@ def summary(
             income_view,
             platform_view,
             display,
+            presentation,
         )
     profit = SettlementProfitItemMonth
     query = select(profit).where(profit.bill_month == bill_month)
@@ -464,6 +469,7 @@ def summary(
             income_view,
             platform_view,
             display,
+            presentation,
         )
     else:
         total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
@@ -791,6 +797,7 @@ def _display_page(
     income_view: bool = False,
     platform_view: bool = False,
     display: dict | None = None,
+    presentation: PageRequest | None = None,
 ) -> dict[str, Any]:
     """月、期使用相同的展示口径。只累计筛选后的合计和当前页。"""
     from . import income, platform_fees
@@ -823,6 +830,7 @@ def _display_page(
     }
     rates = {v[0] for v in incomes.values() if v}
     legacy = 0
+    projection = Projection(presentation) if presentation else None
     start = (page - 1) * page_size
     items = []
     total = hidden = gaps = unsplit = 0
@@ -899,6 +907,8 @@ def _display_page(
             unsplit += 1
         if income_view:
             legacy += int(row.income_status == "legacy")
+        if projection:
+            projection.add(row)
         if start <= total < start + page_size:
             items.append(row)
         total += 1
@@ -956,6 +966,8 @@ def _display_page(
                 if totals[col] and not legacy and sums.get(income.REVENUE)
                 else None
             )
+    if projection:
+        items, extra["stats"] = projection.finish(items, start, page_size, totals, extra)
     return dict(
         **extra,
         items=items,

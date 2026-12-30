@@ -154,16 +154,21 @@ def _key(*parts: str) -> str:
 def detect(content: bytes) -> str:
     """按内容判断是哪种报表；认不出来抛 ParseError。"""
     rows = _rows(content)
+    period_header = False
     for row in rows[:40]:
         cleaned = [_clean(cell) for cell in row]
         if "Transaction Type" in cleaned and ("Net Payable" in cleaned):
             return FEE_SOURCE_SETTLEMENT
         if cleaned[:2] == ["GTIN", "SKU"] or ("GTIN" in cleaned and "Final storage fee" in cleaned):
             return FEE_SOURCE_STORAGE
-        if cleaned[:2] == ["Shipment ID", "Delivery Date"] or cleaned[:1] == [
-            "ReportingPeriod_StartDate"
-        ]:
+        if cleaned[:2] == ["Shipment ID", "Delivery Date"]:
             return FEE_SOURCE_INBOUND
+        # Seller Center also prefixes settlement CSVs with reporting dates.
+        # Only use that marker as a fallback for empty inbound reports.
+        if cleaned[:1] == ["ReportingPeriod_StartDate"]:
+            period_header = True
+    if period_header:
+        return FEE_SOURCE_INBOUND
     raise ParseError(
         "认不出报表类型：要结算报表、仓储费报表或入库运输报告的原始 CSV（配送费报表不入这张表）"
     )

@@ -10,7 +10,6 @@ from app.modules.pmc_domestic.packing_models import PackingEvent
 from app.modules.pmc_domestic.packing_models import PackingManualRequest as Draft
 from app.modules.pmc_domestic.packing_repository import matches
 from app.modules.pmc_domestic.packing_rules import (
-    PACKABLE_FULFILLMENT_TYPES,
     fingerprint,
     listing_version,
 )
@@ -122,12 +121,13 @@ class ManualPackingService:
             if target is None:
                 blocked.append("ELIGIBLE_LISTING_MISSING")
             else:
-                if target.fulfillment_type not in PACKABLE_FULFILLMENT_TYPES:
-                    blocked.append("WFS_NOT_CONVERTED")
-                if not target.gtin or not target.gtin.isdigit() or len(target.gtin) != 14:
+                if (
+                    not target.gtin
+                    or not target.gtin.isascii()
+                    or not target.gtin.isdigit()
+                    or len(target.gtin) != 14
+                ):
                     blocked.append("GTIN_INVALID")
-                if not target.msku:
-                    blocked.append("MSKU_MISSING")
             update = {
                 k: getattr(source, k)
                 for k in (

@@ -38,6 +38,7 @@ STATUS_TEXT = {
 BLOCKED_TEXT = {
     "PACKING_NOT_COMPLETED": "没点打包完成",
     "IDENTITY_MISSING": "缺店铺 / ItemID / MSKU",
+    "LISTING_NOT_READY": "请核对目标店铺商品上架状态、WFS 资格、SKU 和 GTIN",
     "GTIN_INVALID": "GTIN 不是 14 位数字",
     "BOXES_REQUIRED": "没有装箱",
 }

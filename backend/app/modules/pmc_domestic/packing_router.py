@@ -14,6 +14,7 @@ from app.db.session import get_db_session
 from app.modules.integration_sync.dependencies import require_source_account_scope
 from app.modules.pmc_domestic.packing_models import PackingEvent
 from app.modules.pmc_domestic.packing_repository import order_read
+from app.modules.pmc_domestic.packing_review import review, targets
 from app.modules.pmc_domestic.packing_schemas import (
     ApproveCommand,
     CandidateList,
@@ -22,6 +23,7 @@ from app.modules.pmc_domestic.packing_schemas import (
     EditOptions,
     EventList,
     EventRead,
+    ListingChoice,
     ListingSearch,
     ManualCommand,
     ManualSubmitted,
@@ -32,7 +34,9 @@ from app.modules.pmc_domestic.packing_schemas import (
     PackingOptions,
     PackingQuery,
     PackingSummary,
+    ReapproveCommand,
     RejectCommand,
+    ReviewCommand,
 )
 from app.modules.pmc_domestic.packing_service import PackingService
 
@@ -321,4 +325,64 @@ def manual_submit(
         request,
         data=ManualPackingService(PackingService(session)).submit(body, actor.user_id, accounts),
         meta={},
+    )
+
+
+@router.get(
+    "/orders/{order_id}/targets",
+    response_model=SuccessEnvelope[list[ListingChoice], dict],
+    responses=ERRORS,
+)
+def review_targets(request: Request, order_id: UUID, session: DB, actor: Approve, accounts: Scope):
+    svc = PackingService(session)
+    return success_response(request, data=targets(svc, svc.order(order_id, accounts)), meta={})
+
+
+@router.post(
+    "/orders/{order_id}/return", response_model=SuccessEnvelope[OrderRead, dict], responses=ERRORS
+)
+def return_order(
+    request: Request,
+    order_id: UUID,
+    body: ReviewCommand,
+    session: DB,
+    actor: Reject,
+    accounts: Scope,
+):
+    return success_response(
+        request, data=review(session, order_id, body, actor.user_id, accounts, "return"), meta={}
+    )
+
+
+@router.post(
+    "/orders/{order_id}/reapprove",
+    response_model=SuccessEnvelope[OrderRead, dict],
+    responses=ERRORS,
+)
+def reapprove_order(
+    request: Request,
+    order_id: UUID,
+    body: ReapproveCommand,
+    session: DB,
+    actor: Approve,
+    accounts: Scope,
+):
+    return success_response(
+        request, data=review(session, order_id, body, actor.user_id, accounts, "reapprove"), meta={}
+    )
+
+
+@router.post(
+    "/orders/{order_id}/switch", response_model=SuccessEnvelope[OrderRead, dict], responses=ERRORS
+)
+def switch_store(
+    request: Request,
+    order_id: UUID,
+    body: ReapproveCommand,
+    session: DB,
+    actor: Approve,
+    accounts: Scope,
+):
+    return success_response(
+        request, data=review(session, order_id, body, actor.user_id, accounts, "switch"), meta={}
     )
