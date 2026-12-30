@@ -165,6 +165,10 @@ Registry Status: `draft; approved only after owner review and merge`
 - permissions-only-2 · codex/permissions-only-2 · 权限专项，247 隔离验收与回退通过，待评审，禁止上线。
 - IAM-SUPERADMIN-POLICY · 后端工程师 · candidate · iam-policy · codex/iam-superadmin-policy · 86c7e218 · PRPs/permissions-only.md · 统一业务数据与审核资格，限 core、IAM、业务鉴权调用、权限测试及文档，禁止发布。
 
+### 日记账更正手工流水账户及币种（codex/journal-edit-account-currency）
+
+沿用 PATCH /api/finance/cashflow/manual-lines/{line_uid}，更换账户时提交目标账户及 currency_code。校验双账户权限与月锁，审计变更。见 [数据源决策](../data-sources/decisions/journal-edit-account.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无迁移。
+
 ### 日记账手工编辑（codex/journal-manual-edit）
 
 仅 PATCH /api/finance/cashflow/manual-lines/{line_uid}，沿用账户范围、版本、月锁及事件审计。见 [数据源决策](../data-sources/decisions/journal-manual-edit.md) 和 [接口说明](../api/finance-cashflow-accounts.md)。无新数据源或迁移。
