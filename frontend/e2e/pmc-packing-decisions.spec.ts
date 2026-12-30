@@ -60,7 +60,7 @@ test("list hides decisions, saves edits and reads existing approval audit", asyn
   expect(writes).toHaveLength(1);
   expect(writes[0].method).toBe("PUT");
   await page.getByRole("button", { name: "审批记录", exact: true }).click();
-  const history = page.getByRole("dialog", { name: "打包审批记录（本地验证）" });
+  const history = page.getByRole("dialog", { name: "打包审批记录（退回待审优先）" });
   await expect(history.getByText("PK261028-001", { exact: true })).toBeVisible();
   await expect(history.getByText("已驳回", { exact: true })).toBeVisible();
   await history.getByRole("row").filter({ hasText: "PK261028-001" }).getByRole("button", { name: "查看审计" }).click();

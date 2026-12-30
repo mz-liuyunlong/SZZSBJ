@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import or_, select, text
 
 from app.core.api import ApiError, ErrorCode
 from app.core.config import get_settings
@@ -28,7 +28,6 @@ from app.modules.pmc_domestic.packing_repository import (
     order_read,
 )
 from app.modules.pmc_domestic.packing_rules import (
-    PACKABLE_FULFILLMENT_TYPES,
     fingerprint,
     listing_blocked_reasons,
     listing_version,
@@ -136,20 +135,25 @@ class PackingService:
 
     def summary(self, q, accounts):
         rows = self.pending_rows(q, accounts)
-        orders = [r for r in self.repo.orders(accounts) if matches(order_read(r).snapshot, q)]
+        orders = [r for r in self.repo.orders(accounts) if matches(order_read(r).snapshot, q, r.pk)]
         return PackingSummary(
             pending=len(rows),
             overdue=sum(r.overdue is True for r in rows),
             blocked=sum(not r.can_approve for r in rows),
-            approved=sum(r.status == "approved" for r in orders),
+            approved=sum(
+                r.status == "approved" and not r.snapshot_json.get("review_reason") for r in orders
+            ),
             rejected=sum(r.status == "rejected" for r in orders),
         )
 
     def orders(self, q, accounts):
         rows = [
-            order_read(r) for r in self.repo.orders(accounts) if matches(order_read(r).snapshot, q)
+            order_read(r)
+            for r in self.repo.orders(accounts)
+            if matches(order_read(r).snapshot, q, r.pk)
         ]
         rows.sort(key=lambda r: (r.created_at, str(r.id)), reverse=q.sort == "created_desc")
+        rows.sort(key=lambda r: not bool(r.snapshot.review_reason))
         start = (q.page - 1) * q.page_size
         return OrderList(items=rows[start : start + q.page_size], total=len(rows))
 
@@ -337,7 +341,7 @@ class PackingService:
             version=1,
             source_publication_id=candidate.publication_id,
             source_board_id=candidate.board_id,
-            snapshot_json=candidate.model_dump(mode="json"),
+            snapshot_json={**candidate.model_dump(mode="json"), "check_listing": True},
             source_snapshot_json=original_candidate.model_dump(mode="json"),
             final_identity_key=identity_key if candidate.origin != "manual" else None,
             business_test=verify,
@@ -423,7 +427,7 @@ class PackingService:
         return results[0]
 
     def listing_rows(self, candidate):
-        """Published WFS / WFS Eligible rows with a product link (Rocky 2026-12-14).
+        """Packing only needs a mapped item with GTIN. Recheck eligibility at WFS submission.
 
         Rows are found by local SKU or by the ItemID the resolver attributed to the
         candidate (its listing may have no local SKU yet; owner decision 2026-10-31).
@@ -437,10 +441,6 @@ class PackingService:
                 select(Listing).where(
                     Listing.source_account_ref == candidate.source_account_ref,
                     identity,
-                    Listing.standard_status == "PUBLISHED",
-                    Listing.fulfillment_type.in_(PACKABLE_FULFILLMENT_TYPES),
-                    Listing.item_url.isnot(None),
-                    func.length(func.trim(Listing.item_url)) > 0,
                 )
             )
         )
@@ -475,8 +475,7 @@ class PackingService:
     def _target_blocked(self, candidate, listing):
         """Why a Listing may not be the target of this candidate (empty = usable).
 
-        Same proof as the pending list (published, product link, WFS or WFS Eligible, GTIN,
-        MSKU) plus: the Listing's own local SKU, when recorded, must be this SKU; a
+        Require the same GTIN proof and matching local SKU when present. A
         cross-store target needs the shared-stock proof.
         """
         blocked = list(listing_blocked_reasons(listing))

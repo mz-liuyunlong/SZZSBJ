@@ -360,3 +360,42 @@ def test_publication_switch_invalidates_candidate(db, seeded):
     with pytest.raises(ApiError) as err:
         svc.decide(row.id, command(row), "approve", "actor", scope)
     assert err.value.details["reason"] == "SOURCE_CHANGED"
+
+
+def test_rework_keeps_pk_and_stock_without_link(db, seeded):
+    from app.modules.pmc_domestic.packing_review import review, targets
+    from app.modules.pmc_domestic.packing_schemas import ReapproveCommand, ReviewCommand
+
+    account, _, _ = seeded
+    scope = frozenset({account})
+    svc = PackingService(db)
+    for listing in db.scalars(select(Listing).where(Listing.source_account_ref == account)):
+        listing.item_url = None
+        listing.standard_status = "UNPUBLISHED"
+    db.flush()
+    row = svc.pending(PackingQuery(), scope).items[0]
+    ordered = svc.decide(row.id, command(row), "approve", "test", scope)
+    req = ReviewCommand(version=1, reason="wrong store", idempotency_key=uuid4())
+    returned = review(db, ordered.id, req, "test", scope, "return")
+    assert returned.snapshot.review_reason and returned.version == 2
+    assert review(db, ordered.id, req, "test", scope, "return").version == 2
+    assert (
+        svc.orders(PackingQuery(returned_only=True, keyword="OTHER\n" + ordered.pk), scope).total
+        == 1
+    )
+    item = next(x for x in targets(svc, svc.order(ordered.id, scope)) if x.item_id == row.item_id)
+    cmd = ReapproveCommand(
+        version=2,
+        reason="correct qty",
+        idempotency_key=uuid4(),
+        store_id=item.store_id,
+        item_id=item.item_id,
+        listing_version=item.listing_version,
+        qty=2,
+    )
+    approved = review(db, ordered.id, cmd, "test", scope, "reapprove")
+    assert approved.pk == ordered.pk and approved.qty == 2 and not approved.snapshot.review_reason
+    assert (
+        db.scalar(select(PackingAllocation.qty).where(PackingAllocation.order_id == ordered.id))
+        == 2
+    )
