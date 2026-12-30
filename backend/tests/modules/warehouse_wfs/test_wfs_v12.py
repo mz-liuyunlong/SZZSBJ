@@ -474,7 +474,9 @@ def test_high_only_period_lifecycle(db, monkeypatch, recovery):
     assert period_rates(db, "a", DAY + timedelta(days=2), True)[KEY] == 6
 
 
-def test_missing_price_isolated_review_is_idempotent(db, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_missing_price_isolated_review_is_idempotent(db, monkeypatch, mixed):
+    from dataclasses import replace
     from datetime import UTC, datetime
     from uuid import uuid4
 
@@ -484,13 +486,17 @@ def test_missing_price_isolated_review_is_idempotent(db, monkeypatch):
     from app.modules.warehouse_wfs import operating_rates
     from app.modules.warehouse_wfs.anomaly_detection import WfsStandardFee
     from app.modules.warehouse_wfs.fee_detection import SettlementFeeRow
-    from app.modules.warehouse_wfs.models import WfsFeeDetectionEvidence
+    from app.modules.warehouse_wfs.models import WfsFeeDetectionEvidence, WfsFeeReviewFloor
 
     db.exec_driver_sql(
         "CREATE TEMP TABLE dim_walmart_listings AS SELECT 'a'::text "
         "source_account_ref,'s'::text store_id,'i'::text item_id,'m'::text msku"
     )
     ddl = CreateTable(WfsFeeDetectionEvidence.__table__, include_foreign_key_constraints=[])
+    db.exec_driver_sql(
+        str(ddl.compile(dialect=db.dialect)).replace("CREATE TABLE", "CREATE TEMP TABLE")
+    )
+    ddl = CreateTable(WfsFeeReviewFloor.__table__, include_foreign_key_constraints=[])
     db.exec_driver_sql(
         str(ddl.compile(dialect=db.dialect)).replace("CREATE TABLE", "CREATE TEMP TABLE")
     )
@@ -525,38 +531,128 @@ def test_missing_price_isolated_review_is_idempotent(db, monkeypatch):
         service, "read_product_management_wfs_fees", lambda *a, **kw: {("a", *KEY): standard}
     )
     monkeypatch.setattr(service, "read_walmart_lifetime_sales_batch", lambda *a, **kw: {})
-    monkeypatch.setattr(operating_rates, "matched_orders", lambda *a: {})
+    db.exec_driver_sql(
+        "ALTER TABLE ops_wfs_operating_rates ADD evidence_id uuid, "
+        "ADD UNIQUE(store_id,item_id,msku,sale_day)"
+    )
+    db.exec_driver_sql(
+        "CREATE TEMP TABLE ops_wfs_fee_anomaly_cases(id uuid,source_account_ref text,"
+        "store_id text,item_id text,msku text)"
+    )
+    standard = replace(standard, unit_fee=D("3.45"))
+    settings = N(
+        wfs_detect_min_sample_units=10,
+        wfs_detect_max_stale_days=14,
+        wfs_auto_detect_enabled=True,
+        wfs_auto_case_create_enabled=True,
+    )
+    intents = []
+    monkeypatch.setattr(operating_rates.queue, "record_intent", lambda *a, **kw: intents.append(kw))
+    orders = {}
+    monkeypatch.setattr(operating_rates, "matched_orders", lambda *a: orders)
+    peer = dict(
+        vote("old", "3.11"), sale_date="2026-12-01", _settled=str(DAY), evidence=str(uuid4())
+    )
+    observe(db, date(2026, 12, 1), "3.11", "3.45")
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("Review evidence cannot create cases, rate observations or work")
+    def bill_inputs(db, account, store, seeds, origin):
+        return links([peer, *seeds]), [peer]
 
-    monkeypatch.setattr(service, "create_wfs_case", forbidden)
-    monkeypatch.setattr(operating_rates, "observe", forbidden)
-    monkeypatch.setattr(operating_rates, "save_batch", forbidden)
-    for persist in (False, True, True):
-        preview = service.detect_store_from_persisted_evidence(
+    monkeypatch.setattr(bill, "load_bill_inputs", bill_inputs)
+
+    def run(persist):
+        return service.detect_store_from_persisted_evidence(
             db,
-            settings=N(wfs_detect_min_sample_units=10, wfs_detect_max_stale_days=14),
+            settings=settings,
             source_account_ref="a",
             store_id="s",
             start_date=DAY,
             end_date=DAY,
             detection_executed_at=datetime(2026, 12, 3, tzinfo=UTC),
             persist_evidence=persist,
-            execute_cases=persist,
+            execute_cases=False,
         )
-        assert (preview.overcharge_candidates, preview.review_required, preview.would_create) == (
-            1,
-            1,
-            0,
+
+    charge = D("4.46") if mixed else D("5.95")
+    if mixed:
+        rows[:] = rows[:1]
+    else:
+        rows[:] = [
+            replace(
+                r,
+                platform_order_no=str(i + 1),
+                source_line_ref=str(i + 1),
+                wfs_shipment_fee_amount=D("5.95"),
+            )
+            for i, r in enumerate(rows[:10])
+        ]
+        for persist in (False, True, True):
+            preview = run(persist)
+            assert (
+                preview.overcharge_candidates,
+                preview.review_required,
+                preview.would_create,
+            ) == (1, 1, 0)
+            assert db.scalar(text("SELECT count(*) FROM ops_wfs_fee_review_floors")) == int(persist)
+            assert not db.scalar(text("SELECT count(*) FROM ops_wfs_fee_detection_evidence"))
+            assert not intents
+        rows.clear()
+    for i in range(10):
+        po = str(i + 1)
+        rows.append(
+            SettlementFeeRow(
+                "a",
+                "s",
+                "m",
+                po,
+                D(1),
+                D(0),
+                charge,
+                DAY.isoformat(),
+                po,
+                "verified_wfs",
+                D("8.99"),
+            )
         )
-        assert db.scalar(text("SELECT count(*) FROM ops_wfs_fee_detection_evidence")) == int(
-            persist
-        )
+        orders["i", "m", po] = N(day=DAY, settlement_date=DAY, qty=D(1), actual_fee_amount=charge)
+    for _ in range(2):
+        preview = run(True)
+        assert preview.would_create == 1
+        assert preview.review_required == int(mixed)
     assert db.execute(
-        text(
-            "SELECT case_id,evidence_status,theoretical_overcharge "
-            "FROM ops_wfs_fee_detection_evidence"
-        )
-    ).one() == (None, "REVIEW_REQUIRED", D("6814.80"))
-    assert db.scalar(text("SELECT count(*) FROM ops_wfs_operating_rates")) == 0
+        text("SELECT sample_orders,minimum_usd FROM ops_wfs_fee_review_floors")
+    ).one() == ((1, D("286.25")) if mixed else (10, D("15")))
+    assert db.execute(
+        text("SELECT sample_orders,theoretical_overcharge FROM ops_wfs_fee_detection_evidence")
+    ).one() == (10, (charge - D("4.45")) * 10)
+    assert len(intents) == 1 and intents[0]["new_scope"].date_from == DAY
+    assert db.execute(
+        text("SELECT charged_base FROM ops_wfs_operating_rates ORDER BY sale_day")
+    ).scalars().all() == [D("3.11"), charge - 1]
+    facts(monkeypatch)
+    change(db)
+    change(db)
+    for table in ("mart_daily_sales_item_day", "mart_order_profit_sku_day"):
+        assert db.execute(
+            text(
+                "SELECT wfs_fee_total_amount,gross_profit_amount,"
+                "wfs_low_price_surcharge_amount FROM " + table
+            )
+        ).one() == (charge * 10, D("64.50") - charge * 10, 10)
+
+
+def test_review_floor_migration(db):
+    from pathlib import Path
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parents[3] / "alembic/versions/20261230_0164_wfs_review.py"
+    migration = run_path(str(path))
+    db.exec_driver_sql("CREATE TEMP TABLE gov_wfs_settlement_collections(id uuid PRIMARY KEY)")
+    with Operations.context(MigrationContext.configure(db)):
+        migration["upgrade"]()
+        assert db.scalar(text("SELECT count(*) FROM ops_wfs_fee_review_floors")) == 0
+        migration["downgrade"]()
+        assert db.scalar(text("SELECT to_regclass('ops_wfs_fee_review_floors')")) is None

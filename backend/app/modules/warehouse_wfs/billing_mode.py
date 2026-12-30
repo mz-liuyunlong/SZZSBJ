@@ -538,7 +538,19 @@ def check_existing(db, account, store, decisions):
             prior = recorded.get((i, m, row["sale_date"]))
             if prior is None:
                 return False
-            return prior[0] != rates[row["sale_date"]] or (
+            selected = rates[row["sale_date"]]
+            # Discounts and standard fees both close a period. Only accept
+            # an identical verified basis and keep the recorded debit intact.
+            if (
+                len(prior) == 3
+                and prior[1:] == (D(row["standard"]), row["low_price_applicable"])
+                and selected is not None
+                and prior[0] is not None
+                and 0 < prior[0] <= prior[1]
+                and 0 < selected <= prior[1]
+            ):
+                return False
+            return prior[0] != selected or (
                 len(prior) == 3
                 and prior[1] is not None
                 and prior[1:] != (D(row["standard"]), row["low_price_applicable"])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
@@ -92,6 +92,7 @@ class WfsDetectionSummary:
     candidates: tuple[WfsAnomalyCandidate, ...]
     unresolved_price: int = 0
     normal_evidence: tuple[WfsAnomalyCandidate, ...] = ()
+    additional_reviews: tuple[WfsAnomalyCandidate, ...] = ()
 
 
 def _review_floor(
@@ -186,6 +187,7 @@ def detect_wfs_anomalies(
     insufficient_samples = 0
     normal = 0
     unresolved_price = 0
+    additional_reviews = []
     normal_evidence: list[WfsAnomalyCandidate] = []
     sales_evidence = sales_evidence or {}
     detection_date = as_of or datetime.now(UTC).date()
@@ -304,6 +306,23 @@ def detect_wfs_anomalies(
                 )
                 else None
             )
+            if positive and missing:
+                # Only unpriced orders may contribute to this separate lower bound.
+                unpriced = tuple(
+                    x
+                    for x in actual.order_samples
+                    if x.retail_unit_price_usd is None
+                    or not x.retail_unit_price_usd.is_finite()
+                    or x.retail_unit_price_usd <= 0
+                )
+                bound = _review_floor(
+                    replace(actual, order_samples=unpriced),
+                    matched_standard,
+                    detection_date,
+                    max_stale_days,
+                )
+                if bound:
+                    additional_reviews.append(bound)
             if not positive:
                 if missing:
                     bound = _review_floor(actual, matched_standard, detection_date, max_stale_days)
@@ -400,4 +419,5 @@ def detect_wfs_anomalies(
         candidates=tuple(candidates),
         unresolved_price=unresolved_price,
         normal_evidence=tuple(normal_evidence),
+        additional_reviews=tuple(additional_reviews),
     )

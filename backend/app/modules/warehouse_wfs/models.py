@@ -402,3 +402,31 @@ class WfsFeeDetectionEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
+
+
+class WfsFeeReviewFloor(Base):
+    """Audit only. Never referenced by rates, cases or profit calculations."""
+
+    __tablename__ = "ops_wfs_fee_review_floors"
+
+    collection_id: Mapped[UUID] = mapped_column(
+        ForeignKey("gov_wfs_settlement_collections.id"), primary_key=True
+    )
+    item_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    msku: Mapped[str] = mapped_column(Text, primary_key=True)
+    minimum_usd: Mapped[Decimal] = mapped_column(
+        Numeric, CheckConstraint("minimum_usd > 0", name="wfs_review_minimum")
+    )
+    sample_orders: Mapped[int] = mapped_column(
+        CheckConstraint("sample_orders > 0", name="wfs_review_orders")
+    )
+    sample_units: Mapped[Decimal] = mapped_column(
+        Numeric, CheckConstraint("sample_units > 0", name="wfs_review_units")
+    )
+    ceiling_usd: Mapped[Decimal] = mapped_column(
+        Numeric, CheckConstraint("ceiling_usd > 0", name="wfs_review_ceiling")
+    )
+    latest_settlement_date: Mapped[date]
+    evidence_status: Mapped[str] = mapped_column(String(64))
+    rule_version: Mapped[str] = mapped_column(String(64))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
