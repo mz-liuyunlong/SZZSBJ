@@ -1586,7 +1586,7 @@ class DataPagesRealSyncRunner:
                 state=state,
             )
             # Clear any unvalidated provider keys even on a failed match.
-            if store_id or _field(row, "storeId", "store_id", "msku"):
+            if store_id or state == "ambiguous" or _field(row, "storeId", "store_id", "msku", "MSKU"):
                 self.session.execute(
                     text(
                         "update fact_walmart_ad_item_sp_daily set store_id = :store_id, msku = :msku, "

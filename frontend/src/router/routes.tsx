@@ -44,7 +44,6 @@ import FinancePageSwitch from "@/pages/finance/FinancePageSwitch";
 import WfsFeeAlertPage from "@/pages/warehouse/WfsFeeAlertPage";
 import PurchaseBoardPage from "@/pages/pmc/purchase-board/PurchaseBoardPage";
 import DomesticWarehousePage from "@/pages/pmc/domestic-warehouse/DomesticWarehousePage";
-import CreatedShipmentsPage from "@/pages/pmc/wfs/CreatedShipmentsPage";
 import PendingCreationPage from "@/pages/pmc/wfs/PendingCreationPage";
 import ShipmentBoardPage from "@/pages/pmc/wfs/ShipmentBoardPage";
 import WfsStoreSettingsPage from "@/pages/pmc/wfs/WfsStoreSettingsPage";
@@ -153,7 +152,7 @@ function BusinessRoute({
   const defaultPath = firstAccessibleBusinessPath(activeUser);
 
   const redirect = navigationRedirects[location.pathname];
-  if (redirect) return <Navigate replace to={redirect} />;
+  if (redirect) return <Navigate replace to={location.pathname === "/pmc/wfs/created-shipments" ? redirect + location.search : redirect} />;
 
   if (location.pathname === "/") {
     return <Navigate replace to={defaultPath} />;
@@ -238,12 +237,10 @@ function BusinessRoute({
         ) : ["pmc_domestic_batches", "pmc_packing_approval", "pmc_packing_warehouse", "pmc_packing_fee"].includes(page.key) ? (
           <DomesticWarehousePage page={page} preferenceScope={activeUser.username}
             view={page.key === "pmc_packing_approval" ? "approval" : page.key === "pmc_packing_warehouse" ? "packing" : page.key === "pmc_packing_fee" ? "fees" : "batches"} />
-        ) : page.key === "pmc_wfs_created_shipments" ? (
-          <CreatedShipmentsPage page={page} scope={activeUser.username} permissions={activeUser.permissions} />
         ) : page.key === "pmc_wfs_pending_packing" ? (
           <PendingCreationPage page={page} scope={activeUser.username} permissions={activeUser.permissions} />
         ) : page.key === "pmc_wfs_shipment_board" ? (
-          <ShipmentBoardPage page={page} scope={activeUser.username} />
+          <ShipmentBoardPage page={page} scope={activeUser.username} permissions={activeUser.permissions} />
         ) : page.key === "pmc_wfs_store_settings" ? (
           <WfsStoreSettingsPage page={page} />
         ) : page.key === "data_center_approval_workspace" ? (

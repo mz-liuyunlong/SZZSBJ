@@ -171,7 +171,13 @@ def main():
             result = "VALID"
             if args.apply:
                 with get_session_factory().begin() as db:
-                    result = "STORED" if publish(db, key, batch, archive=True) else "SKIPPED"
+                    result = (
+                        "STORED"
+                        if publish(db, key, batch, archive=True)
+                        else getattr(batch, "archive_result", "SKIPPED")
+                    )
+            if result in {"REVIEW_REQUIRED", "NEWER_INCOMPLETE"}:
+                failures += 1
             print(key, batch.day, batch.aid, len(batch.rows), result, flush=True)
         except Exception as exc:
             failures += 1

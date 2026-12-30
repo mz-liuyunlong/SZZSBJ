@@ -1054,6 +1054,9 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             .all()
         )
 
+        from .data_pages_ad_spend_recovery import unallocated_spend
+
+        pending_ads = unallocated_spend(*scope)
         for stmt, params in self._cost_rows(
             mart_rows,
             costs,
@@ -1066,6 +1069,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
             rolling_map,
             trend_map,
             prior_charges=prior_charges,
+            pending_ads=pending_ads,
         ):
             self.session.execute(stmt, params)
 
@@ -1176,6 +1180,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
         trend_map,
         scoped=False,
         prior_charges=None,
+        pending_ads=None,
     ):
         mart_rows = list(mart_rows)
         order_prices = release_policy.ACTUAL_WFS_SALES_DATE_RELEASED
@@ -1396,6 +1401,16 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                     warnings.append("wfs_overcharge_detected")
                 wfs_expected_unit = cost.wfs_fee_unit_usd if cost is not None else None
 
+            # Do not make another store pay for a missing SKU. Cost-only
+            # recalculations must also retain the pending marker until a fresh day.
+            if pending_ads is None:
+                ad_pending = "ad_allocation_pending" in (row.get("missing_cost_codes_json") or [])
+            else:
+                sid, iid = row["store_id"], row["item_id"]
+                ad_pending = any(k in pending_ads for k in ((sid, iid), (None, iid), (sid, None)))
+            if ad_pending:
+                missing.append("ad_allocation_pending")
+                warnings.append("ad_allocation_pending")
             complete_costs = all(
                 value is not None
                 for value in (purchase_total, first_leg_total, wfs_total, storage_total)
@@ -1420,6 +1435,7 @@ class DataPagesRealSyncRunner(BusinessRulesRunner):
                 - wfs_total
                 - storage_total
                 if not sample_disputed
+                and not ad_pending
                 and complete_costs
                 and refund_amount is not None
                 and net_commission is not None

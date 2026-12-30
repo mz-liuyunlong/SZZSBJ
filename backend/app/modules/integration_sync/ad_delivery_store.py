@@ -148,8 +148,13 @@ def publish(
         """),
             params,
         ).one_or_none()
-        if archive and prior and (prior.row_count or not batch.rows):
+        if archive and prior and not prior.row_count and not batch.rows:
+            batch.archive_result = "IDENTICAL"
             return False
+        if archive and prior and prior.row_count:
+            batch.archive_result = compare_archive(db, params, prior, batch)
+            if batch.archive_result != "SUPERSET":
+                return False
         if not archive and prior and prior.observed_at >= batch.seen:
             if run_id:
                 raise InvalidReport("stale delivery")
@@ -193,6 +198,12 @@ def publish(
         """),
             params,
         ).scalar_one()
+        if store:
+            from .ad_store import check_history
+
+            check_history(db, batch.aid, batch.day, store)
+        if prior and prior.store_id and prior.store_id != store:
+            raise InvalidReport("delivery owner changed")
     ids = raw_pages(db, batch, key) if page_ids is None else page_ids
     if len(ids) != len(batch.pages):
         raise InvalidReport("missing raw pages")
@@ -268,3 +279,52 @@ def publish(
         .values(status="published", published_at=utc_now())
     )
     return True
+
+
+def compare_archive(db, params, prior, batch):
+    """Only replace a proven strict subset, never regress a newer live observation."""
+    from decimal import Decimal
+
+    from .ad_delivery_contract import FIELDS
+
+    existing = (
+        db.execute(
+            text(
+                """
+        SELECT campaign_id,entity_key,attributes,metrics,match_type,bidded_keyword,
+        """
+                + ",".join(FIELDS)
+                + """
+        FROM fact_ads_delivery_daily WHERE source_account_ref='primary'
+        AND advertiser_id=:aid AND provider='lingxing' AND business_date_la=:day
+        AND dimension=:kind AND ad_type='SP' AND attribution_days=14 AND run_id=:run
+    """
+            ),
+            dict(params, run=prior.run_id),
+        )
+        .mappings()
+        .all()
+    )
+    if len(existing) != prior.row_count:
+        return "REVIEW_REQUIRED"
+    different = False
+    for old in existing:
+        key = (old["campaign_id"], old["entity_key"])
+        if key not in batch.rows:
+            return "NEWER_PROTECTED" if prior.observed_at > batch.seen else "REVIEW_REQUIRED"
+        item = batch.rows[key][1]
+        attrs = dict(old["attributes"])
+        attrs.pop("slice_sha256", None)
+        if (
+            attrs != item["attributes"]
+            or any(old[k] != item[k] for k in ("match_type", "bidded_keyword"))
+            or any(old[k] != (None if item[k] is None else Decimal(str(item[k]))) for k in FIELDS)
+        ):
+            different = True
+    if len(existing) == len(batch.rows) and not different:
+        return "IDENTICAL"
+    if prior.observed_at > batch.seen:
+        return "NEWER_INCOMPLETE" if len(existing) < len(batch.rows) else "NEWER_PROTECTED"
+    if different:
+        return "REVIEW_REQUIRED"
+    return "SUPERSET"

@@ -1,9 +1,11 @@
 import { DestinationTags, WarehouseFilters, DestinationSummary } from "./DestinationTags";
 /**
- * WFS · WFS 货件看板（PR-4）：货件 / 产品两个视角 + 详情抽屉。只读，后台按发布版本整批算好。
+ * WFS 货件管理。作业数据按实时记录展示，入仓进度与产品视角取当前发布版本。
  * 到仓日、可售日、类型的规则见「规则说明」（和后端同一份常量）。沃尔玛签收（PR-2）、众壹（PR-3）
  * 没接入时照常显示，顶部写明「未接入」。
  */
+import CreatedShipmentsPage from "./CreatedShipmentsPage";
+import { canViewBoard } from "./shipmentBoardApi";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Checkbox, Descriptions, Drawer, Input, Segmented, Select, Space, Table, Tag, Tooltip, Typography } from "antd";
 import { useState } from "react";
@@ -31,11 +33,23 @@ function storeLabel(row: { store_id: string; store_name?: string | null }) {
   return <Tooltip title={row.store_id}>{row.store_name || row.store_id}</Tooltip>;
 }
 
-export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page: NavigationPage; scope?: string }) {
+type ManagementProps = { page: NavigationPage; scope?: string; permissions?: readonly string[] };
+export default function ShipmentBoardPage({ page, scope = "anonymous", permissions }: ManagementProps) {
+  const [params] = useSearchParams();
+  const canOperate = permissions?.includes("*") || permissions?.includes("page:pmc:wfs-pending-packing:view");
+  const access = canOperate ? permissions : undefined;
+  const key = JSON.stringify([scope, params.get("store_id"), params.get("shipment"), !!access]);
+  if (access && !canViewBoard(access)) {
+    return <PageShell page={page}><CreatedShipmentsPage key={key} scope={scope} permissions={access} /></PageShell>;
+  }
+  return <BoardViews key={key} page={page} scope={scope} permissions={access} />;
+}
+
+function BoardViews({ page, scope = "anonymous", permissions }: ManagementProps) {
   const [params] = useSearchParams();
   const [view, setView] = useState<View>("shipments");
   const [shipmentFilters, setShipmentFilters] = useState<ShipmentFilters>(() => ({ ...initialShipments(), store_id: params.get("store_id") ?? undefined, keyword: params.get("shipment") ?? "" }));
-  const [productFilters, setProductFilters] = useState<ProductFilters>(initialProducts);
+  const [productFilters, setProductFilters] = useState<ProductFilters>(() => ({ ...initialProducts(), store_id: params.get("store_id") ?? undefined }));
   const [pagination, setPagination] = useState({ page: 1, size: 50 });
   // 从链接带了店铺号 + 货件号过来时直接打开详情（只在进页面时读一次，不在 effect 里 setState）
   const [detail, setDetail] = useState<{ store: string; shipment: string } | undefined>(() => {
@@ -45,12 +59,13 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
   const [rulesOpen, setRulesOpen] = useState(false);
   const base = ["wfs-shipment-board", scope];
   const meta = useQuery({ queryKey: [...base, "meta"], queryFn: ({ signal }) => getBoardMeta(signal), retry: false, refetchInterval: 300000 });
-  const shipments = useQuery({ queryKey: [...base, "shipments", shipmentFilters, pagination], enabled: view === "shipments", retry: false,
+  const shipments = useQuery({ queryKey: [...base, "shipments", shipmentFilters, pagination], enabled: !permissions && view === "shipments", retry: false,
     queryFn: ({ signal }) => listShipments(shipmentFilters, pagination.page, pagination.size, signal) });
   const products = useQuery({ queryKey: [...base, "products", productFilters, pagination], enabled: view === "products", retry: false,
     queryFn: ({ signal }) => listProducts(productFilters, pagination.page, pagination.size, signal) });
   const info = meta.data?.data;
   const counts = info?.counts ?? {};
+  const managing = !!permissions && view === "shipments";
   const active = view === "shipments" ? shipments : products;
   const error = active.error ?? meta.error;
   const notices = Object.entries(info?.sources ?? {}).filter(([, s]) => s.state !== "ok")
@@ -59,10 +74,21 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
   const commitProducts = (next: ProductFilters) => { setProductFilters(next); setPagination((p) => ({ ...p, page: 1 })); };
   const empty = info && !info.published;
   return <PageShell page={page} headerActions={<Space>
+        <Segmented<View> aria-label="视角" value={view} options={[{ value: "shipments", label: "货件" }, { value: "products", label: "产品" }]}
+          onChange={(v) => { setView(v); setPagination((p) => ({ ...p, page: 1 })); }} />
+
     <Button onClick={() => setRulesOpen(true)}>规则说明</Button>
-    <Button onClick={() => { void meta.refetch(); void active.refetch(); }}>刷新</Button>
+    {!managing && <Button onClick={() => { void meta.refetch(); void active.refetch(); }}>刷新</Button>}
   </Space>}>
-    <Card size="small">
+    {permissions && <div hidden={!managing} className="shipment-management-workspace">
+      <CreatedShipmentsPage scope={scope} permissions={permissions} onTrack={setDetail}
+        selectedStore={productFilters.store_id} onStoreChange={store_id => commitProducts({ ...productFilters, store_id })}
+        active={managing} onRefresh={() => void meta.refetch()}
+        updated={info?.published ? time(info.built_at) : undefined}
+        notice={meta.error ? boardError(meta.error) : empty ? "尚无入仓进度，货件仍可正常处理" :
+          info?.last_failure ? "最近一次计算失败，入仓进度沿用上次结果" : notices.join("；")} />
+    </div>}
+    {!managing && <Card size="small">
       <Space direction="vertical" style={{ width: "100%" }}>
         <Typography.Text type="secondary">
           {info?.published ? `数据更新于 ${time(info.built_at)}（按 ${info.as_of_date} 计算）` : "还没有数据"}
@@ -74,8 +100,6 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
         {Number(counts.fc_without_state ?? 0) > 0 && <Alert type="info" showIcon message={`有 ${counts.fc_without_state} 个 FC 还没有州，按地区未知（美东最长周期）估`} />}
         {error && <Alert type="error" showIcon message={boardError(error)} />}
         {empty && <Alert type="info" showIcon message="还没有数据，请先在任务中心运行领星 WFS 货件、发货单同步" />}
-        <Segmented<View> aria-label="视角" value={view} options={[{ value: "shipments", label: "货件" }, { value: "products", label: "产品" }]}
-          onChange={(v) => { setView(v); setPagination((p) => ({ ...p, page: 1 })); }} />
         {view === "shipments" ? <ShipmentToolbar stores={info?.stores} value={shipmentFilters} onChange={commitShipments} />
           : <ProductToolbar stores={info?.stores} value={productFilters} onChange={commitProducts} />}
         {view === "shipments" && shipments.data?.data.distribution && <DestinationSummary rows={shipments.data.data.distribution} />}
@@ -112,7 +136,7 @@ export default function ShipmentBoardPage({ page, scope = "anonymous" }: { page:
                 { title: "最早可售", width: 110, render: (_, r) => day(r.earliest_saleable_date) },
               ]} />}
       </Space>
-    </Card>
+    </Card>}
     {detail && <ShipmentDrawer store={detail.store} shipment={detail.shipment} scope={scope} onClose={() => setDetail(undefined)} />}
     <Drawer open={rulesOpen} width={560} title="规则说明" onClose={() => setRulesOpen(false)}>
       <Typography.Paragraph>到仓日：有实际取实际（这一柜的众壹签收、本货件的沃尔玛签收取较早）；没有就按 众壹预计入仓 › 实际到港 + 到港周期 › 实际开船 + 航程 + 到港周期 › 预计到港 + 到港周期 › 领星预计到货（早于发货日的不算）› 发货日 + 地区兜底 的顺序取第一个有的。地区未知按美东最长周期估。</Typography.Paragraph>

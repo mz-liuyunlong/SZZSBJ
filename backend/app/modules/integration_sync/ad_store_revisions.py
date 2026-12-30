@@ -10,17 +10,28 @@ from .ad_campaign_data import InvalidReport
 from .ad_store import check_history
 
 # Only our five publication dimensions. No transfer of a non-null store.
-PENDING = """
+PENDING_QUERY = """
 SELECT c.id,c.run_id,c.dimension,c.advertiser_id,c.business_date_la,c.row_count,m.store_id
 FROM gov_ads_delivery_coverage c
 JOIN biz_walmart_ad_account_store_mapping m USING(source_account_ref,advertiser_id)
 JOIN dim_walmart_advertisers a USING(source_account_ref,advertiser_id)
-WHERE c.source_account_ref='primary' AND c.provider='lingxing' AND c.ad_type='SP'
+{journal}
+WHERE {ready} c.source_account_ref='primary' AND c.provider='lingxing' AND c.ad_type='SP'
 AND c.dimension IN ('config','adGroups','keywords','searchTerms','platforms')
 AND c.attribution_days=14 AND c.status='published' AND c.store_id IS NULL
 AND m.mapping_status='confirmed' AND nullif(trim(m.store_id),'') IS NOT NULL
 AND (a.store_id IS NULL OR a.store_id=m.store_id)
 """
+
+
+PENDING = PENDING_QUERY.format(journal="", ready="")
+READY = PENDING_QUERY.format(
+    journal="""
+    LEFT JOIN gov_ads_reconciliation j ON j.source_account_ref=c.source_account_ref
+     AND j.purpose='revision' AND j.scope_key=c.id::text
+""",
+    ready="(j.retry_at IS NULL OR j.retry_at<=now()) AND ",
+)
 
 
 def revise(db, candidate):
@@ -49,6 +60,9 @@ def revise(db, candidate):
         args,
     )
     if kind == "config":
+        from .ad_store import check_shared
+
+        check_shared(db, aid, old.store_id)
         # Only relink live rows owned by this snapshot. Later configurations win.
         configs = db.scalars(
             text("""
@@ -108,16 +122,32 @@ def catch_up(db, slot):
     # One local revision per existing sweep, separate transaction from campaign jobs.
     db.execute(text("SET LOCAL lock_timeout='1s'"))
     db.execute(text("SET LOCAL statement_timeout='20s'"))
+    # Durable least-recently-attempted order. Failed scopes leave the ready set.
     candidate = db.execute(
         text(
-            PENDING
+            READY
             + """
-        ORDER BY business_date_la DESC,c.id LIMIT 1 OFFSET
-        (SELECT :slot % greatest(count(*),1) FROM ("""
-            + PENDING
-            + ") q)",
-        ),
-        dict(slot=slot),
+        ORDER BY coalesce(j.retry_at,c.published_at),c.business_date_la,c.id
+        LIMIT 1 FOR UPDATE OF c SKIP LOCKED"""
+        )
     ).first()
-    if candidate:
-        revise(db, candidate)
+    if not candidate:
+        return
+    try:
+        with db.begin_nested():
+            revise(db, candidate)
+    except Exception as exc:
+        from .ad_campaign_data import transient
+
+        if not isinstance(exc, InvalidReport) and not transient(exc):
+            raise
+        db.execute(
+            text("""
+            INSERT INTO gov_ads_reconciliation(source_account_ref,purpose,scope_key,
+               retry_at,details) VALUES('primary','revision',:id,now()+interval '6 hours',
+              jsonb_build_object('error',CAST(:error AS text)))
+            ON CONFLICT(source_account_ref,purpose,scope_key)
+            DO UPDATE SET updated_at=now(), retry_at=excluded.retry_at,details=excluded.details
+        """),
+            dict(id=str(candidate.id), error=type(exc).__name__),
+        )

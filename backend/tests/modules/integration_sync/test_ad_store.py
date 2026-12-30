@@ -312,6 +312,7 @@ def test_preview_and_lock_retry(db_factory, monkeypatch):
 
 
 def test_store_only_charges_do_not_acquire_another_sku(shops):
+    seller_page(shops, "My Shop")
     shops.execute(
         text("""
         UPDATE fact_walmart_ad_item_sp_daily SET ad_spend_amount=15.04;
@@ -395,6 +396,7 @@ def test_conflict_blocks_old_campaign_after_commit(shops):
     assert not shops.scalar(text("select count(*) from mart_ads_campaign_daily"))
     with pytest.raises(InvalidReport):
         repair.repair_day(shops, "888", ITEM_DAY, "s")
+    seller_page(shops, "My Shop")
     assert resolve_row(shops, adSpend="9") == ("s", None)
     assert rollup(shops, ITEM_DAY, apply=True)[2] == 9
 
@@ -525,3 +527,23 @@ def test_old_config_revision_preserves_newer_run_and_bid(shops):
         where c.status='published'
     """)
     ).one() == ("s", 23, DAY + timedelta(days=1))
+
+
+def seller_page(db, seller):
+    db.execute(
+        text("""
+        WITH origin AS (
+          INSERT INTO dwd_walmart_ad_source_observations
+            (observation_key,source_account_ref,source_interface,business_date_la,
+             source_blob_id,source_ordinal,first_observed_at,last_observed_at,payload_json)
+          VALUES(md5(CAST(:seller AS text))||md5(CAST(:seller AS text)),
+            'primary','walmart_ad_item_sv_list','2026-11-27',
+            gen_random_uuid(),1,now(),now(),jsonb_build_object('advertiserId','888',
+             'mpSellerName',CAST(:seller AS text))) RETURNING source_blob_id
+        )
+        UPDATE gov_walmart_ad_daily_coverage
+        SET pages=jsonb_build_array(jsonb_build_object('id',origin.source_blob_id))
+        FROM origin WHERE advertiser_id='888'
+    """),
+        dict(seller=seller),
+    )

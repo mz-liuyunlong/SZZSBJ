@@ -63,7 +63,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     queryFn: ({ signal }) => readAddresses(account, store, signal), enabled: !!store, retry: false,
   });
   const selected = choice ?? (addresses.isSuccess ? addresses.data?.items[0] : undefined);
-  const [noticeHost, setNoticeHost] = useState<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const key = useRef<{ signature: string; key: string } | undefined>(undefined);
@@ -124,7 +123,6 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
     const untouched = (name: keyof Values) => !form.isFieldTouched(name);
     const next: Partial<Values> = {};
     if (untouched("delivery_date")) next.delivery_date = d.expected_delivery_date;
-    if (untouched("its")) next.its = d.its;
     form.setFieldsValue(next);
   }, [defaultsReady, defaults.data, responseMatchesRow, form]);
   const total = counts.reduce((a, b) => a + b, 0);
@@ -190,18 +188,14 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
       await form.validateFields();
       const result = preview!;
       modal.info({ title: "模拟分箱结果", okText: "知道了", content: <><p>共 {result.tickets.length} 票，{boxes} 箱，{result.tickets.reduce((sum, t) => sum + t.units, 0)} 件。</p>
-        <p>本次模拟未占箱、未提交 Walmart，不会出现在「已创建货件」。正式建单请点击「确认创建」。</p></> });
+        <p>本次模拟未占箱、未提交 Walmart，不会出现在「货件管理」。正式建单请点击「确认创建」。</p></> });
     })}>模拟分箱</Button>
     {valid && check.isError && <Button disabled={busy} onClick={() => void check.refetch()}>重新核对</Button>}
-    <InboundPreview noticeHost={noticeHost} its={!!its} key={JSON.stringify([scope, account, store, input(), selected?.address_id, deliveryDate])}
-      disabled={busy || !preview || !defaultsReady || !selected || !deliveryDate || rows.some((r) => r.business_test)}
-      allocation={allocation} preview={preview} account={account} selected={selected} deliveryDate={deliveryDate}
-      storeName={row.order.store_name ?? store} />
     <Button aria-label="确认创建" type="primary" disabled={busy || !deliveryDate || rows.some((r) => r.business_test) || !valid || !preview || !selected || !createEnabled || !canSubmit || (!canBatch && preview.tickets.length > 1)} loading={busy}
       onClick={() => void perform("create", async () => onCreated((await createShipments(await body())).data))}>确认创建</Button>
   </Space></div>}>
     {context}
-    <Form form={form} layout="vertical" initialValues={{ its: false }} disabled={busy} onValuesChange={() => { key.current = undefined; }}>
+    <Form form={form} layout="vertical" initialValues={{ its: true }} disabled={busy} onValuesChange={() => { key.current = undefined; }}>
       <Row gutter={20}>
         <Col xs={24} md={14}><Form.Item label="货件类型" name="its" required><Radio.Group>
           <Radio value={false}>普通货件（由 Walmart 分仓）</Radio><Radio value={true}>ITS（中转仓，含转运费）</Radio>
@@ -215,12 +209,15 @@ export default function CreationDialog({ canSubmit = true, canBatch = true, rows
         <Col xs={24} md={10}><Form.Item name="delivery_date" label="预计到仓日期" rules={[{ required: true }]}><Input type="date" /></Form.Item></Col>
       </Row>
     </Form>
-    <div ref={setNoticeHost} />
+    {defaultsReady && selected && deliveryDate && !rows.some(r => r.business_test) &&
+      <InboundPreview key={JSON.stringify([scope, account, store, allocation, selected.address_id, selected.address, deliveryDate])}
+        its={its !== false} allocation={allocation} preview={preview} account={account}
+        selected={selected} deliveryDate={deliveryDate} busy={busy} />}
     {rows.some((r) => r.business_test) && <Alert type="info" message="测试单仅可模拟，不推送到店铺。" />}
     {capabilityAlert && <Alert type={defaultsFetching ? "info" : "warning"} showIcon message={capabilityAlert} />}
     {!canSubmit && <Alert type="info" showIcon message={previewOnlyText} />}
     {createEnabled && canSubmit && !canBatch && <Alert type="info" showIcon message="创建多票货件需要批量权限" />}
-    {defaultsReady && defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）和 ITS；这里改只影响这一次，不改 WFS 店铺设置。`} />}
+    {defaultsReady && defaults.data?.data && <Alert type="success" showIcon message={`已按${levelText[defaults.data.data.level]}带出预计到仓日期（今天 + ${defaults.data.data.ship_date_offset} 天）。货件类型默认 ITS，这里改只影响这一次，不改 WFS 店铺设置。`} />}
     {valid && check.isError && <Alert type="error" showIcon message={creationError(check.error, "preview")} />}
     {(error || defaults.error) && <Alert type="error" showIcon message={error ?? creationError(defaults.error, "defaults")} />}
     {selectedTotal > 9999 && split && <Alert type="warning" message="本次超过 9999 箱，请返回列表减少所选箱数。" />}

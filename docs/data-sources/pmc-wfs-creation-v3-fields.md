@@ -27,4 +27,18 @@ PMC 负责，范围为确认单、票和子货件。原始来源键和请求摘�
 
 按 [Walmart 分仓预览](https://developer.walmart.com/us-marketplace/docs/fetch-inbound-preview) 的 shipToAddress.fcName 识别仓码，领星历史取 fc_code。保留原始显示值。规则在 destination_rules.py 中集中维护。仓码为空时不判异常。非默认仓与大件仓相互独立，不使用州、货件类型或仓码后缀推算仓型。
 
-isSortable / isNonSortable 仅是本次方案的分拣属性。按业务展示约定，严格布尔 true / false 提示标准仓，false / true 提示大件仓；其他组合为待核实。这是推定，不是永久仓库档案。已核实映射优先，暂未取得仓型对照表，不把示例或本次预览写回历史。无新增落库字段。
+isSortable / isNonSortable 仅是本次方案的分拣属性。按业务展示约定，严格布尔 true / false 提示标准仓，false / true 提示大件仓；其他组合为待核实。这是推定，不是永久仓库档案。已核实映射优先，对照表如下，不把示例或本次预览写回历史。无新增落库字段。
+
+### 货件管理仓码对照
+
+依据业务方 2026-12-30 提供的 WFS 仓库分布图，按图中标签和颜色录入。图片没有生效日期，标准、大件的汇总为 13、9，逐码计数为 14、10，以下按逐码识别，后续以业务核实为准。
+
+| 仓型 | 仓码 |
+| --- | --- |
+| 标准仓 | LAX1S LAX2S PHX1S DFW5S DFW6S ORD1S IND3S KY1S MEM1S ATL1S MCO1S PHL1S PHL5S NJ3S |
+| 大件仓 | SMF1N SLC1N LAX2N DFW2N IND2N CVG1N BNA1N ATL2N MCO2N PHL2N |
+| 中转仓 | SMF1T LAX2T IND2T NJ3T |
+| 混合仓 | MCI1 ATL3 PHL4 |
+| 退货仓 | KY1R PHL2R |
+
+仅 LAX2T 正常。未列出的非空仓码也提示异常。仓型提醒不改变创建、计费或取消规则。

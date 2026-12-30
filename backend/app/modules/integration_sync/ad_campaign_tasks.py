@@ -81,6 +81,12 @@ def enabled(db):
 def needs_day(db, day):
     db.execute(text("SET LOCAL statement_timeout='25s'"))
     db.execute(text("SET LOCAL lock_timeout='3s'"))
+    from .ad_store import validate_day
+
+    try:
+        validate_day(db, day)
+    except InvalidReport:
+        return True
     return db.scalar(text(MISSING), dict(source=SOURCE, day=day))
 
 
@@ -179,7 +185,7 @@ def reconcile():
         from .ad_store_revisions import catch_up
 
         with factory.begin() as db:
-            catch_up(db, slot)
+            catch_up(db, int(utc_now().timestamp()) // 900)
     except SoftTimeLimitExceeded:
         raise
     except Exception as exc:

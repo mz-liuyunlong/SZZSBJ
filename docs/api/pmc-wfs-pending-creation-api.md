@@ -116,7 +116,7 @@ walmart / wfsCreationResultPoll 沿用执行族 wfs_creation。确认和重试�
 POST inbound-preview 的每个方案按目的仓返回 destination_info。GET rows 在 created_only=true 时支持以下两个筛选，并在分组计数和分页前生效。未创建的记录不参与筛选。
 
 - route_status 对应 destination_info.status。normal 为去除首尾空白且转大写后等于 LAX2T，exception 为其他非空仓码，pending 为缺失。
-- warehouse_kind 对应 kind，取 standard、bulky 或 unknown。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
+- warehouse_kind 对应 kind，取 standard、bulky、transfer、hybrid、returns 或 unknown（[仓码表](../data-sources/pmc-wfs-creation-v3-fields.md#货件管理仓码对照)）。basis 为 verified、preview 或 unknown。预览按本次目的仓的可分拣属性推定，只有一项为真且另一项为假才推断。已创建和看板只用已核实的仓码资料，未确认时均为 unknown。
 - 沿用原店铺与账号范围、查看和预览权限。无需新权限。筛选参数不合法返回 422。创建请求、费用计算、地址、任务和审计不变。
 
 ### 整票回查
@@ -124,3 +124,7 @@ POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_i
 
 ### 取消整张入仓单
 POST `/api/pmc/wfs/pending-packing/creation-operations/{ident}/tickets/{ticket_id}/cancel`。需查看和 action:pmc:wfs-pending-packing:cancel，沿用账号店铺范围。提交 inbound_order_id、完整 shipment_ids、reason、confirmed=true，返回 ticket_id 和 state。requested 待任务回查审批条件，verifying 已进入发送阶段，cancelled 已取消。列表 cancellation=blocked 表示状态不允许。403 权限不足，409 单号、占箱或范围已变化，422 参数无效，503 任务或网关不可用。
+
+### 货件管理
+
+GET pending-packing/rows 使用 created_only=true 时返回 distribution（按筛选后全部页的 fc、destination_info、total、active 统计，active 排除关闭和取消）。具备原作业和看板查看权限时，支持 hide_tests、status_group、tracking_type、arrival_source、in_transit，并在 items[].tracking 返回当前发布的到仓、可售、签收日期及收货、上架数量等。未发布、来源账号或店铺或货件号不匹配、无看板权限时 tracking 为空。仅看板权限继续使用原只读接口。产品视角沿用原产品接口。动作权限不变。

@@ -1,4 +1,5 @@
-import type { DestinationFilters } from "./destinationTypes";
+import type { DestinationCount, DestinationFilters } from "./destinationTypes";
+import { warehouseNames } from "./destinationTypes";
 import * as xlsx from "xlsx";
 import { backendDownload, backendRequest } from "@/api/backendApi";
 import { pendingPrefix, type BoardRow, type BoardRowList } from "./pendingCreationApi";
@@ -6,12 +7,13 @@ import { pendingPrefix, type BoardRow, type BoardRowList } from "./pendingCreati
 export type Dispatch = "unlinked" | "linked" | "shipped";
 export type Summary = "all" | Dispatch | "attention";
 export type Filters = DestinationFilters & {
-  cancelled_only?: boolean;
+  cancelled_only?: boolean; hide_tests?: boolean; in_transit?: boolean;
+  status_group?: string; arrival_source?: string; tracking_type?: string;
   store_id?: string; shipment_type?: "normal" | "its"; destination?: string;
   dispatch_filter?: Dispatch; label_filter?: "attention" | "ready" | "printed";
   created_from?: string; created_to?: string; keyword?: string;
 };
-type Result = BoardRowList & { created_counts: Record<Summary, number>; destinations: string[] };
+type Result = BoardRowList & { distribution?: DestinationCount[]; created_counts: Record<Summary, number>; destinations: string[] };
 
 export async function createdList(filters: Filters, page: number, size: number, signal: AbortSignal) {
   const params = new URLSearchParams({ created_only: "true", page: String(page), page_size: String(size) });
@@ -57,6 +59,10 @@ export const typeName = (r: BoardRow) => r.shipment_type === "its" ? "ITS 中转
 export async function exportRows(rows: BoardRow[]) {
   const book = xlsx.utils.book_new();
   const sheet = xlsx.utils.json_to_sheet(rows.map(r => ({
+    仓型: r.destination_info ? warehouseNames[r.destination_info.kind] : "待核实",
+    分仓状态: r.destination_info?.status === "exception" ? "分仓异常" : r.destination_info?.status === "normal" ? "正常" : "待返回",
+    到仓日: cancelled(r) ? undefined : r.tracking?.arrival_date, 预计可售: cancelled(r) ? undefined : r.tracking?.listing_unknown ? "上架未知" : r.tracking?.earliest_saleable_date,
+    已收: r.tracking?.received_qty_missing ? null : r.tracking?.received_qty, 已上架: r.tracking?.listing_unknown ? null : r.tracking?.listed_qty,
     来源: r.source === "lingxing" ? "领星历史" : "本系统", 平台状态: platformStatus(r),
     系统打包单: r.pk, MSKU: r.msku, 店铺: r.store_name, 店铺编号: r.store_id, SKU: r.sku, 品名: r.product_name,
     货件类型: typeName(r), 货件号: r.shipment_id, 目的仓: r.fc, 箱数: r.shipment_boxes, 件数: r.shipment_units,

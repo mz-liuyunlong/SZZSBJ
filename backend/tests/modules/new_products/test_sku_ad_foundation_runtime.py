@@ -80,6 +80,9 @@ class SimulatedSession:
                 if self.fact
                 else []
             )
+        if "FROM dim_walmart_advertisers a LEFT JOIN" in sql:
+            assert params["account"] == self.account
+            return Result([("A", None, None, None)])
         if "from dim_walmart_advertisers" in sql:
             assert params["account"] == self.account
             return Result(

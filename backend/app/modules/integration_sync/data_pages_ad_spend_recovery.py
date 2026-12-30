@@ -54,6 +54,9 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
     if not source_count:
         raise ValueError("DATA_PAGES_SP_RECOVERY_SOURCE_MISSING")
 
+    if unallocated_spend(session, account, day):
+        raise ValueError("DATA_PAGES_SP_RECOVERY_PENDING_ALLOCATION")
+
     # Source facts and their normalized keys are authoritative. Mismatched or
     # no-sale ads stay in the fact table, never redistributed to other items.
     session.execute(
@@ -197,3 +200,27 @@ def recover_standard_ad_spend(session: Session, account: str, day) -> Decimal:
     if Decimal(str(daily_spend)) != Decimal(str(profit_spend)):
         raise ValueError("DATA_PAGES_SP_RECOVERY_PROFIT_ROLLUP_MISMATCH")
     return Decimal(str(daily_spend))
+
+
+def unallocated_spend(session, account, day):
+    """One disjoint partition per charge. No campaign or SEM amounts enter this sum."""
+    rows = session.execute(
+        text("""
+        SELECT nullif(trim(store_id),'') sid,nullif(trim(item_id),'') iid,
+          nullif(trim(msku),'') IS NOT NULL has_sku,sum(ad_spend_amount) amount
+        FROM fact_walmart_ad_item_sp_daily
+        WHERE source_account_ref=:account AND business_date_la=:day AND ad_spend_amount<>0
+        GROUP BY 1,2,3
+    """),
+        dict(account=account, day=day),
+    ).all()
+    pending = {}
+    allocated = 0
+    for sid, iid, sku, amount in rows:
+        if sid and iid and sku:
+            allocated += amount
+        elif amount:
+            pending[sid, iid] = pending.get((sid, iid), 0) + amount
+    if allocated + sum(pending.values()) != sum(row.amount for row in rows):
+        raise ValueError("DATA_PAGES_AD_SPEND_PARTITION")
+    return pending

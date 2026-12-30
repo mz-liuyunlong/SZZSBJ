@@ -54,6 +54,32 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
         if not rows:
             return 0
 
+        from .ad_campaign_data import InvalidReport
+        from .ad_store import check_history
+
+        confirmed = dict(
+            self.session.execute(
+                text("""
+            SELECT m.advertiser_id,m.store_id FROM biz_walmart_ad_account_store_mapping m
+            JOIN dim_walmart_advertisers a USING(source_account_ref,advertiser_id)
+            WHERE m.source_account_ref=:account AND m.mapping_status='confirmed'
+            AND (a.store_id IS NULL OR a.store_id=m.store_id)
+        """),
+                dict(account=self.source_account_ref),
+            ).all()
+        )
+        for aid in {r.advertiser_id for r in rows} & confirmed.keys():
+            try:
+                check_history(
+                    self.session,
+                    aid,
+                    self.business_date,
+                    confirmed[aid],
+                    account=self.source_account_ref,
+                    require=True,
+                )
+            except InvalidReport:
+                del confirmed[aid]
         resolved = 0
         unresolved_positive = Decimal("0")
         now = _now()
@@ -64,7 +90,7 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
             item_id = row.get("item_id")
             pair: tuple[str, str] | None = None
 
-            if advertiser_id and ad_item_id and item_id:
+            if advertiser_id in confirmed and ad_item_id and item_id:
                 historical = (
                     self.session.execute(
                         text(
@@ -74,7 +100,7 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
                             "and advertiser_id=:advertiser_id "
                             "and ad_item_id=:ad_item_id "
                             "and item_id=:item_id "
-                            "and store_id is not null "
+                            "and store_id=:owner and business_date_la<:day "
                             "and msku is not null and trim(msku)<>''"
                         ),
                         {
@@ -82,6 +108,8 @@ class DataPagesRealSyncRunner(PageCompletenessRunner):
                             "advertiser_id": advertiser_id,
                             "ad_item_id": ad_item_id,
                             "item_id": item_id,
+                            "owner": confirmed[advertiser_id],
+                            "day": self.business_date,
                         },
                     )
                     .mappings()

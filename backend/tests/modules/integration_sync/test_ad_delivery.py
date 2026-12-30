@@ -545,7 +545,8 @@ def test_turn_resume_and_reservation(db, monkeypatch):
     )
 
 
-def test_auto_replay_sequence(db, monkeypatch):
+@pytest.mark.parametrize("mixed", [True, False])
+def test_auto_replay_sequence(db, monkeypatch, mixed):
     from app.modules.integration_sync.execution import SyncRunExecutionService
     from app.modules.integration_sync.models import IntegrationSyncRun
 
@@ -562,6 +563,16 @@ def test_auto_replay_sequence(db, monkeypatch):
                 suggestedBid="0.33",
             )
         )
+        if mixed and i == 1:
+            payload["data"]["list"].append(
+                row(
+                    adItemId=777,
+                    itemId=555,
+                    campaignAndTargetingType="sponsoredProducts+auto",
+                    bid="bad",
+                )
+            )
+            payload["data"]["total"] = 2
         blob = db.scalar(
             text("""
            INSERT INTO ods_api_raw_blobs(id,response_hash,payload_json,payload_bytes,
@@ -588,6 +599,12 @@ def test_auto_replay_sequence(db, monkeypatch):
         where object_key='888/111/222/444/555' order by version""")
     ).all() == ["0.2", "0.4", "0.2"]
     assert not job.replay_auto(service, rid)
+    assert db.scalar(
+        text("select count(*) from gov_ads_reconciliation where purpose='auto_retry'")
+    ) == int(mixed)
+    assert not db.scalar(
+        text("select count(*) from hist_ads_config_version where object_key='888/111/222/777/555'")
+    )
 
 
 def test_rejected_metrics_keep_evidence(db, monkeypatch):

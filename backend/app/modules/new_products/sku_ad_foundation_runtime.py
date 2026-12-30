@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.integrations.lingxing.security import canonical_json, redact_json
-from app.modules.integration_sync.ad_store import directory, resolve
+from app.modules.integration_sync.ad_store import directory, item_owners, resolve
 
 from . import sku_ad_foundation_models as m
 from . import sku_ad_foundation_projection as p
@@ -289,17 +289,21 @@ def _write_ad_day(session, *, account, day, pages, selected, complete, now, comm
         if parser in _ITEM_REPORTS:
             for item in raw_rows:
                 grouped[p.source_text(item.get("advertiserId"), 128)].append(item)
+    source_rows = [
+        r
+        for parser, _, _, rows in pages
+        if parser in _ITEM_REPORTS or parser == "walmart_advertiser_list"
+        for r in rows
+    ]
+    owners = item_owners(session, account, source_rows, store_names, store_ids)
     resolved = {}
     for aid, (blob, seen, raw) in ad_pages.items():
         if aid not in advertisers:
             continue
-        explicit = p.source_text(raw.get("storeId") or raw.get("store_id"), 128)
-        known = advertisers[aid]["store_id"]
-        sellers = sorted({str(x["mpSellerName"]) for x in grouped[aid] if x.get("mpSellerName")})
-        direct = {p.source_text(x.get("storeId") or x.get("store_id"), 128) for x in grouped[aid]}
-        sid, state = resolve(store_names, sellers, [explicit, known, *direct])
-        if sid and sid not in store_ids:
-            sid, state = None, "ambiguous"
+        sellers = sorted(
+            {str(x["mpSellerName"]) for x in [raw, *grouped[aid]] if x.get("mpSellerName")}
+        )
+        sid, state = owners[aid]
         raw_status = p.source_text(raw.get("status"), 128)
 
         _upsert(

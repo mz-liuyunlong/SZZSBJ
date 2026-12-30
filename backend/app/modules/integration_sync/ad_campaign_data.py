@@ -109,8 +109,16 @@ def read_pages(fetch, aid, day, size=SIZE, limit=200):
 
 
 def publish(db, aid, day, seen, pages, campaigns):
-    if not campaigns:
-        return
+    if not pages:
+        raise InvalidReport("empty campaign response")
+    if not campaigns and db.scalar(
+        text("""
+        SELECT EXISTS(SELECT FROM biz_ads_campaign_config WHERE source_account_ref='primary'
+        AND advertiser_id=:aid AND ad_type='SP' AND config_source='queryCampaignSpList')
+    """),
+        dict(aid=aid),
+    ):
+        raise InvalidReport("unexpected empty campaign snapshot")
     db.execute(text("SET LOCAL lock_timeout='2s'"))
     db.execute(text("SET LOCAL statement_timeout='20s'"))
     policy = db.execute(
@@ -171,11 +179,18 @@ def publish(db, aid, day, seen, pages, campaigns):
     """),
         params,
     ).scalar_one_or_none()
+    from .ad_store import check_history, check_shared
+
+    if store:
+        check_history(db, aid, day, store)
+        check_shared(db, aid, store)
     previous = {
-        cid: (kind, daily, total)
-        for cid, kind, daily, total in db.execute(
+        record.campaign_id: record
+        for record in db.execute(
             text("""
-            SELECT campaign_id,budget_type,daily_budget,total_budget
+            SELECT campaign_id,budget_type,daily_budget,total_budget,start_date_la,
+                   bidding_strategy,target_roas,settings->'sp_config' AS prior_config,rollover,
+                   is_apply_time,targeting_type
             FROM biz_ads_campaign_config
             WHERE source_account_ref=:source AND advertiser_id=:aid AND ad_type='SP'
               AND currency_code='USD' AND config_source='queryCampaignSpList'
@@ -207,9 +222,43 @@ def publish(db, aid, day, seen, pages, campaigns):
         if not all(str(config[k] or "").strip() for k in ("campaignName", "campaignStatus")):
             raise InvalidReport("missing campaign identity")
         # Keep the raw response unchanged. Only carry forward compatible limits.
-        old_type, daily, total = previous.get(cid, (None, None, None))
+        old = previous.get(cid)
+        old_type, daily, total = old[1:4] if old else (None, None, None)
         kind = str(config["budgetType"] or "").strip().lower()
         partial = not kind
+        prior_config = (old.prior_config or {}) if old else {}
+        if not config["startDate"]:
+            partial = True
+            if old and old.start_date_la:
+                config["startDate"] = old.start_date_la.isoformat()
+        if not str(strategy.get("strategy") or "").strip():
+            partial = True
+            strategy = dict(prior_config.get("biddingStrategy") or {})
+            if old and old.bidding_strategy:
+                strategy["strategy"] = old.bidding_strategy
+        if old and strategy.get("strategy") == old.bidding_strategy:
+            if "troas" not in strategy and old.target_roas is not None:
+                strategy["troas"] = str(old.target_roas)
+                partial = True
+            strategy = {**(prior_config.get("biddingStrategy") or {}), **strategy}
+        config["biddingStrategy"] = strategy
+        for key in ("rollover", "isApplyTime", "targetingType"):
+            if config[key] in (None, "") and prior_config.get(key) not in (None, ""):
+                config[key] = prior_config[key]
+                partial = True
+        for key in (
+            "bidMultipliers",
+            "placementMultipliers",
+            "platformMultipliers",
+            "campaignPlacements",
+            "timeSettings",
+            "placements",
+        ):
+            if key in row and row[key] is not None:
+                config[key] = row[key]
+            elif key in prior_config:
+                config[key] = prior_config[key]
+                partial = True
         if not kind:
             kind = old_type or ""
         config["budgetType"] = kind or None
@@ -301,6 +350,9 @@ def publish(db, aid, day, seen, pages, campaigns):
     """),
         {**params, "store": store},
     )
+    from .ad_delivery_history import link_groups
+
+    link_groups(db, aid)
 
 
 # Materialize one LA business day per transaction. Never call Lingxing for history.
@@ -429,7 +481,10 @@ def rollup(db, day, aid=None, apply=False):
     db.execute(text("SET LOCAL statement_timeout='90s'"))
     db.execute(text("SET LOCAL lock_timeout='3s'"))
     db.execute(text("SET LOCAL jit=off"))
+    from .ad_store import validate_day
+
     if not apply:
+        validate_day(db, day, aid)
         return db.execute(
             text("SELECT count(*),sum(lines),sum(spend) FROM (" + DAY_SQL + ") preview"), p
         ).one()
@@ -443,6 +498,7 @@ def rollup(db, day, aid=None, apply=False):
     """),
         p,
     )
+    validate_day(db, day, aid)
     db.execute(text("CREATE TEMP TABLE ads_day ON COMMIT DROP AS " + DAY_SQL), p)
     invalid = db.scalar(
         text("""
@@ -463,6 +519,16 @@ def rollup(db, day, aid=None, apply=False):
     )
     if invalid:
         raise InvalidReport("scope, currency, count or spend mismatch")
+    from .ad_store import check_shared
+
+    for advertiser, sid in db.execute(
+        text("""
+        SELECT DISTINCT d.advertiser_id,d.store_id FROM pg_temp.ads_day d
+        JOIN biz_ads_campaign_config c USING(source_account_ref,advertiser_id,campaign_id)
+        WHERE c.store_id IS NULL AND d.store_id IS NOT NULL
+    """)
+    ):
+        check_shared(db, advertiser, sid)
     # Ownership is independent of the most recent item_day. Replaying an older
     # day may fill a missing store, never replace newer settings or move an account.
     db.execute(

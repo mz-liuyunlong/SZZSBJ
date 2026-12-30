@@ -105,32 +105,97 @@ def mark_conflicts(db, account, day, owners):
     )
 
 
-def check_history(db, aid, day, store):
+def check_history(db, aid, day, store, *, account="primary", require=False):
+    """Current published blob references win over obsolete observations."""
     from .ad_campaign_data import InvalidReport
 
-    params = dict(aid=aid, day=day)
-    if db.scalar(
+    p = dict(account=account, aid=aid, day=day)
+    refs = db.execute(
         text("""
-        SELECT EXISTS (SELECT 1 FROM gov_walmart_ad_daily_coverage
-          WHERE source_account_ref='primary' AND business_date_la=:day
-          AND advertiser_id=:aid AND pages#>>'{0,store_conflict}'='true')
+        SELECT ad_type,pages,row_count,ad_spend_amount FROM gov_walmart_ad_daily_coverage
+        WHERE source_account_ref=:account AND business_date_la=:day AND advertiser_id=:aid
+        AND published_at IS NOT NULL AND ad_type IN ('sp','sb','sv')
     """),
-        params,
-    ):
-        raise InvalidReport("historical seller conflict")
-    evidence = db.execute(
+        p,
+    ).all()
+    active = set()
+    required = set()
+    for kind, pages, count, spend in refs:
+        parser = f"walmart_ad_item_{kind}_list"
+        for page in pages or []:
+            if isinstance(page, dict) and page.get("store_conflict"):
+                raise InvalidReport("historical seller conflict")
+            if isinstance(page, dict) and page.get("id"):
+                active.add((parser, str(page["id"])))
+        if count and (require or spend):
+            required.add(parser)
+    witnesses = set()
+    witnessed_pages = set()
+    names = None
+    rows = db.execute(
         text("""
-        SELECT DISTINCT payload_json->>'mpSellerName',payload_json->>'storeId',
-                        payload_json->>'store_id'
+        SELECT DISTINCT source_interface,source_blob_id,payload_json->>'mpSellerName',
+                        payload_json->>'storeId',payload_json->>'store_id'
         FROM dwd_walmart_ad_source_observations
-        WHERE source_account_ref='primary' AND business_date_la=:day
+        WHERE source_account_ref=:account AND business_date_la=:day
         AND (btrim(payload_json->>'advertiserId')=:aid
           OR btrim(payload_json->>'advertiser_id')=:aid)
     """),
-        params,
+        p,
+    )
+    for parser, blob, seller, first, second in rows:
+        if active and (parser, str(blob)) not in active:
+            continue
+        if not any(normalize(x) for x in (seller, first, second)):
+            continue
+        if names is None:
+            names, _ = directory(db, account)
+        if resolve(names, [seller], [first, second]) != (store, "confirmed"):
+            raise InvalidReport("historical seller conflict")
+        if (parser, str(blob)) in active:
+            witnesses.add(parser)
+            witnessed_pages.add((parser, str(blob)))
+    for parser, _ in active - witnessed_pages:
+        witnesses.discard(parser)
+    if required - witnesses and db.scalar(
+        text("""
+        SELECT EXISTS(SELECT FROM fact_walmart_ad_item_sp_daily
+        WHERE source_account_ref=:account AND business_date_la=:day AND advertiser_id=:aid
+          AND ('walmart_ad_item_'||ad_type||'_list')=ANY(:missing)
+          AND store_id IS DISTINCT FROM :store AND ad_spend_amount IS DISTINCT FROM 0)
+    """),
+        dict(p, missing=list(required - witnesses), store=store),
+    ):
+        raise InvalidReport("missing historical seller evidence")
+
+
+def validate_day(db, day, aid=None):
+    for advertiser, store in db.execute(
+        text("""
+        SELECT DISTINCT g.advertiser_id,m.store_id FROM gov_walmart_ad_daily_coverage g
+        JOIN biz_walmart_ad_account_store_mapping m USING(source_account_ref,advertiser_id)
+        WHERE g.source_account_ref='primary' AND g.business_date_la=:day
+        AND (CAST(:aid AS text) IS NULL OR g.advertiser_id=:aid)
+        AND g.published_at IS NOT NULL AND m.mapping_status='confirmed'
+    """),
+        dict(day=day, aid=aid),
+    ):
+        check_history(db, advertiser, day, store)
+
+
+def shared_dates(db, aid):
+    return db.scalars(
+        text("""
+        SELECT DISTINCT m.business_date_la FROM mart_ads_campaign_daily m
+        JOIN biz_ads_campaign_config c ON m.campaign_ref=c.id
+        WHERE c.source_account_ref='primary' AND c.advertiser_id=:aid
+        AND c.store_id IS NULL AND m.metric_source='adItems'
+        ORDER BY 1
+    """),
+        dict(aid=aid),
     ).all()
-    if evidence:
-        names, _ = directory(db, "primary")
-        for seller, first, second in evidence:
-            if resolve(names, [seller], [store, first, second]) != (store, "confirmed"):
-                raise InvalidReport("historical seller conflict")
+
+
+def check_shared(db, aid, store):
+    for other in shared_dates(db, aid):
+        check_history(db, aid, other, store, require=True)
