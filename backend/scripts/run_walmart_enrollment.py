@@ -29,13 +29,29 @@ def probe(code):
         actor=Actor.system("enrollment", operations=["wfs_inventory"], store_codes=[code]),
         params={"limit": 1},
     )
-    if (
-        result.status_code != 200
-        or not isinstance(result.data["elements"]["inventory"], list)
-        or result.data.get("verification_required")
-        or gateway.pending_audit
-    ):
+    if result.status_code != 200 or gateway.pending_audit:
         raise ValueError
+    validate_inventory(result.data, code)
+
+
+def validate_inventory(data, code):
+    mapping = json.loads(os.environ[MAPPING])
+    if len(mapping) != 1 or list(mapping.values()) != [code] or not isinstance(data, dict):
+        raise ValueError
+    number = next(iter(mapping))
+    payload = data.get("payload", data.get("elements"))
+    if not isinstance(payload, dict) or data.get("verification_required") or data.get("errors"):
+        raise ValueError
+    rows = payload.get("inventory")
+    if not isinstance(rows, list) or len(rows) > 1:
+        raise ValueError
+    for row in [data, payload, *rows]:
+        if (
+            not isinstance(row, dict)
+            or row.get("storeCode", code) != code
+            or str(row.get("storeId", number)) != number
+        ):
+            raise ValueError
 
 
 def run_probe(number, code, version):

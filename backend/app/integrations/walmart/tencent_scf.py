@@ -84,14 +84,14 @@ class TencentScfInvoker:
             import os
 
             expected = os.environ.get("SZZSBJ_WALMART_PROBE_VERSION")
-            if expected and str(result.get("FunctionVersion")) != expected:
-                raise ScfInvokeRejected("SCF_PROBE_VERSION_MISMATCH")
             ret = result.get("RetMsg")
             if not isinstance(ret, str) or len(ret.encode("utf-8")) > self._result_limit:
                 raise ScfInvokeRejected("SCF_RESULT_INVALID")
             parsed = json.loads(ret)
             if not isinstance(parsed, dict):
                 raise ScfInvokeRejected("SCF_RESULT_INVALID")
+            if expected and parsed.get("executor_version") != expected:
+                raise ScfInvokeRejected("SCF_PROBE_VERSION_MISMATCH")
             return parsed
         except ScfInvokeRejected:
             raise

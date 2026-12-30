@@ -7,8 +7,8 @@
 1. 在隔离环境备份规则、摘要、已登记版本、ACL 和控制表。确认现有已审批集合和映射彼此对应，逐店对比网关、审批端与 SCF 契约，检查审批版本和独立限流。为历史报表保留 submission_ref、request_id、分页游标和审计。先验证 SEM 报表申请、回查和下载。旧请求状态不明时只读核查，禁止补发。
 2. 使用受审 ZIP，核对 Redis CA、共享签名公钥、正式编号版本、protected-shared 别名、固定 VPC 出口、共享控制和防重放。主服务只允许 Invoke 指定别名。现有店铺保留原防重放命名空间，不在切换时改前缀。新店用独立前缀。旧执行器仍支持其他协议时，必须在单独批准的窗口更新才能保证云端也拒绝旧请求。
 3. Redis 须支持哈希字段过期并使用独立 ACL 文件。已有内嵌 user 的实例须先离线准备等价 ACL 文件，在副本验证权限和重启持久性。维护窗口内排空调用，备份配置后切换到 aclfile，核实 TLS、AOF、控制表、原有账号和逐店隔离。切换失败恢复原配置，禁止清库。文件暂存实例独立保留。审批发布器要能只读访问完整名单对应的限流键。站外固定八店的发布器必须替换或适配。
-4. 管理员创建受保护目录，所有上级目录归 root 且业务用户不可写。初始 active.json 含 mapping（领星数字 ID 到店号，允许已映射未审批项）、active（已批准店号数组）、rules（已固定摘要的 schema 2 原始 JSON）、advertisers（新店已复核广告 ID 映射，可为空）。禁止存入密码、令牌、私钥。使用只读目录挂载，不能仅挂载文件，原子更名需要对读取方可见。各业务容器、独立审批程序、发布程序统一设置 SZZSBJ_WALMART_ACTIVE_SNAPSHOT，发布站点配置 active_snapshot 指向宿主机对应文件，保留 stores 原始基线。审批进程启用 --follow-deployment。同步更新独立审批代码和发布工具，校验原始 OWNER_RULES 和 PINNED_DIGEST。发布、接入使用同一个 OWNER_RULES 文件锁，部署期间暂停接入定时器。
-5. 独立接入程序运行受审代码，严禁在业务容器内运行管理端。专用服务配置 OWNER_RULES、上述快照路径、SZZSBJ_WALMART_FILE_STAGE_APPROVED=1，以及以下 SZZSBJ_WALMART_ENROLL_ 前缀的变量。程序拥有 Docker 执行和 ACL 管理能力，按主机管理员保护，禁止传给业务进程或加载业务可写代码。当前设计不能抵御宿主机 root 失陷。
+4. 管理员创建受保护目录，所有上级目录归 root 且业务用户不可写。初始 active.json 含 mapping（领星数字 ID 到店号，允许已映射未审批项）、active（已批准店号数组）、rules（已固定摘要的 schema 2 原始 JSON）、advertisers（新店已复核广告 ID 映射，可为空）。禁止存入密码、令牌、私钥。使用只读目录挂载，不能仅挂载文件，原子更名需要对读取方可见。各业务容器、独立审批程序、发布程序统一设置 <项目前缀>_WALMART_ACTIVE_SNAPSHOT，发布站点配置 active_snapshot 指向宿主机对应文件，保留 stores 原始基线。审批进程启用 --follow-deployment。同步更新独立审批代码和发布工具，校验原始 OWNER_RULES 和 PINNED_DIGEST。发布、接入使用同一个 OWNER_RULES 文件锁，部署期间暂停接入定时器。
+5. 独立接入程序运行受审代码，严禁在业务容器内运行管理端。专用服务配置 OWNER_RULES、上述快照路径、<项目前缀>_WALMART_FILE_STAGE_APPROVED=1，以及以下 <项目前缀>_WALMART_ENROLL_ 前缀的变量。程序拥有 Docker 执行和 ACL 管理能力，按主机管理员保护，禁止传给业务进程或加载业务可写代码。当前设计不能抵御宿主机 root 失陷。
 
 | 后缀 | 配置 |
 | --- | --- |
@@ -22,14 +22,14 @@
 ## 每家新店的云端操作
 
 1. 核对数据库已同步、来源账号正确、平台为 walmart、名称格式为店号加短横线和名称。店号为 CN 或 HK 加四位数字。ID 和店号必须唯一。CN2502 与其他候选遵守同一规则。
-2. 配置独立卖家密钥、函数角色和专属 SCF，函数名为 szzsbj-walmart-小写店号-executor。绑定本店、公钥、共享保护模式、文件暂存权限、固定出口、TLS CA。使用独立随机 Redis 密码，用户名为 wmt-小写店号-gate 和 wmt-小写店号-replay，新店设置 SZZSBJ_WALMART_STORE_REPLAY=1。核实 Invoke 权限、正式版本和别名。SCF 不得获得管理凭据。
+2. 配置独立卖家密钥、函数角色和专属 SCF，函数名为 <项目小写前缀>-walmart-小写店号-executor。绑定本店、公钥、共享保护模式、文件暂存权限、固定出口、TLS CA。使用独立随机 Redis 密码，用户名为 wmt-小写店号-gate 和 wmt-小写店号-replay，新店设置 <项目前缀>_WALMART_STORE_REPLAY=1。核实 Invoke 权限、正式版本和别名。SCF 不得获得管理凭据。
 3. 独立审核人使用与登记版本相同的 reviewed_registry，审核全量操作后用 build_policy_manifest 生成本店初始清单，revision 为 1，previous_sha256 为空字符串，operation_keys 为该注册表全部键，release 为已登记 SHA。用 contracts.sha256_hex 计算规范摘要。不能批准全部操作的店铺保持未接入。
 4. 在独立授权命名空间配置 walmart-enrollment-大写店号 的 v1 版本。以下仅说明字段，示例无效。gate、replay 是两个不同随机密码的 SHA256 小写十六进制摘要。expires 为未来 24 小时内的 Unix 秒，限制新增授权使用时间。version 为正式函数版本数字字符串。advertiser 仅在另行核对后添加。
 
 ```json
 {
   "store_id":"123456","store":"HK2701",
-  "function":"szzsbj-walmart-hk2701-executor","alias":"protected-shared",
+  "function":"<项目小写前缀>-walmart-hk2701-executor","alias":"protected-shared",
   "version":"2","expires":0,"gate":"替换摘要","replay":"替换摘要",
   "rule":{"kid":"替换公钥编号","mode":"all-authorized-v3","manifest_sha256":"替换清单摘要"}
 }

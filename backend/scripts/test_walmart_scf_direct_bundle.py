@@ -119,7 +119,7 @@ def event_for(key, params, body=None, approval_ref=None):
         store_code=STORE, function_name=FUNCTION, contract=req.contract,
         method=req.method, path=req.path, params=req.params or {},
         body=req.body, response_kind=req.response_kind,
-        actor={"kind": "system", "uid": "scf-ci"},
+        actor={"kind": "system", "uid": "enrollment"},
         approval_ref=approval_ref, ttl_seconds=120,
         issued_at=int(time.time()), request_id=uuid4().hex,
     )
@@ -129,7 +129,7 @@ def event_for(key, params, body=None, approval_ref=None):
         "method": req.method, "path": req.path, "params": dict(req.params or {}),
         "body": req.body, "accept": req.response_kind,
         "risk": risk_for(req.method, key), "approval_ref": approval_ref,
-        "actor": {"kind": "system", "uid": "scf-ci"}, "auth": auth,
+        "actor": {"kind": "system", "uid": "enrollment"}, "auth": auth,
     }
 
 samples = {
@@ -143,8 +143,10 @@ samples = {
 }
 for key, params in samples.items():
     signed = event_for(key, params)
-    result = main_handler(signed, None)
+    result = main_handler(signed, {"function_version":"12"})
     assert result.get("success") is True, (key, result)
+    if key=="wfs_inventory":
+        assert result["executor_version"]=="12"
     assert result["protocol"] == 3
     assert result["api_key"] == key
     assert main_handler(signed, None)["status"] == "WALMART_SIGNATURE_REPLAYED"

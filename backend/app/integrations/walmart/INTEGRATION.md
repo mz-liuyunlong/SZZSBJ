@@ -11,6 +11,7 @@ from app.db.session import get_session_factory
 from app.integrations.walmart.gateway import Actor, active_store_id_map
 from app.modules.walmart_scf.persistence import build_production_gateway
 
+
 def inventory(store_id):
     store = active_store_id_map()[store_id]
     actor = Actor.system("inventory-sync", store_codes=[store], operations=["wfs_inventory"])

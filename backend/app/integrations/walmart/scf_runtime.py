@@ -252,6 +252,19 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
             authorize_signed=authorize_signed,
             shared_contract_policy=True,
         )
-        return executor.handle(event)
+        reply = executor.handle(event)
+        if (
+            reply.get("success") is True
+            and reply.get("api_key") == "wfs_inventory"
+            and event.get("actor") == {"kind": "system", "uid": "enrollment"}
+        ):
+            version = (
+                context.get("function_version")
+                if isinstance(context, dict)
+                else getattr(context, "function_version", None)
+            )
+            if re.fullmatch("[1-9][0-9]*", str(version)):
+                reply["executor_version"] = str(version)
+        return reply
     except Exception:
         return {"success": False, "status": "WALMART_RUNTIME_UNAVAILABLE"}

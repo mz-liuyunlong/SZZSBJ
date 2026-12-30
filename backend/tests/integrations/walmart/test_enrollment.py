@@ -175,3 +175,31 @@ def test_untrusted_grant_rejected(change):
     with pytest.raises(OwnerApprovalError):
         e.candidate(state, ("101", "HK2701"), {**g, **change}, reg, release, kid)
     assert state["active"] == []
+
+
+def test_probe_inventory_and_runtime_version(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.integrations.walmart import cohort
+    from app.integrations.walmart.tencent_scf import ScfInvokeRejected, TencentScfInvoker
+    from scripts.run_walmart_enrollment import validate_inventory
+
+    monkeypatch.setenv(cohort.MAPPING, '{"123":"CN2502"}')
+    for name in ["payload", "elements"]:
+        validate_inventory({name: {"inventory": []}}, "CN2502")
+        with pytest.raises(ValueError):
+            validate_inventory({name: {"inventory": [{"storeId": "999"}]}}, "CN2502")
+    with pytest.raises(ValueError):
+        validate_inventory({"verification_required": True}, "CN2502")
+    client = Mock()
+    invoker = TencentScfInvoker(client, function_name="szzsbj-walmart-cn2502-executor")
+    monkeypatch.setenv("SZZSBJ_WALMART_PROBE_VERSION", "12")
+    for version in ["$LATEST", "1", None, "12"]:
+        client.request.return_value = {
+            "Result": {"InvokeResult": 0, "RetMsg": json.dumps({"executor_version": version})}
+        }
+        if version == "12":
+            assert invoker.invoke({})["executor_version"] == "12"
+        else:
+            with pytest.raises(ScfInvokeRejected, match="VERSION_MISMATCH"):
+                invoker.invoke({})
