@@ -227,6 +227,9 @@ def _send_extensions(guard, timeout):
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
 
+    class EnrollmentNotConfigured(TencentApiRejected):
+        """Only an explicit missing enrollment record may enter the waiting state."""
+
     def __init__(
         self,
         identity: TemporaryTencentIdentity,
@@ -295,6 +298,17 @@ class TencentApiClient:
                         content.extend(chunk)
                     response_data = json.loads(content)
             item = response_data["Response"]
+            if (
+                service == "ssm"
+                and isinstance(item, dict)
+                and isinstance(item.get("Error"), dict)
+                and item["Error"].get("Code") == "ResourceNotFound"
+                and re.fullmatch(
+                    r"walmart-enrollment-(?:HK|CN)[0-9]{4}", payload.get("SecretName", "")
+                )
+                and payload.get("VersionId") == "v1"
+            ):
+                raise self.EnrollmentNotConfigured("WALMART_ENROLLMENT_WAITING")
             if not isinstance(item, dict) or "Error" in item:
                 raise TencentApiRejected("TC_REMOTE_REJECTED")
             return item

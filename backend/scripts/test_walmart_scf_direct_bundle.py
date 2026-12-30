@@ -95,7 +95,7 @@ for old in (1,2,4):
     assert not main_handler({"version":old,"operation":"marketplace_call"},None)["success"]
 assert not requests
 import hashlib
-os.environ["SZZSBJ_WALMART_STORE_REPLAY"]="1"
+
 class ReadGate:
     def seller_pin(self, store):
         return hashlib.sha256(b"test-only").hexdigest().encode()
@@ -175,10 +175,21 @@ class SmokeStage:
 def staged(*, role, bound_store):
     yield file_stage.RedisFileStage(SmokeStage(), role=role, bound_store=bound_store)
 with patch.object(file_stage, "required_stage", staged):
-    signed = event_for("wfs_inventory", samples["wfs_inventory"], uid="enrollment")
+    signed = event_for("wfs_inventory", samples["wfs_inventory"], uid="enrollment",
+                       approval_ref="enrollment:"+"a"*32)
     rid = signed["auth"]["request_id"]
     file_stage.probe_upload(STORE, rid, executor=False)
-    result = main_handler(signed, {"function_version":"12"})
+    with patch.dict(os.environ, {
+        "SZZSBJ_WALMART_STORE_REPLAY":"1",
+        "SZZSBJ_WALMART_FILE_STAGE_APPROVED":"1",
+        "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL":"rediss://wmt-hk2613-files:test@localhost:6383/0",
+        "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL":"rediss://wmt-hk2613-gate:test@localhost:6382/0",
+        scf_runtime.REPLAY_REDIS_ENV:"rediss://wmt-hk2613-replay:test@localhost:6382/0",
+    }), patch.object(scf_runtime,"_REPLAY_CACHE",{}), patch("redis.Redis.from_url",
+        return_value=SmokeStage()):
+        assert not main_handler(signed, {"function_version":"12"})["success"]
+        del os.environ[scf_runtime.REPLAY_DIR_ENV]
+        result = main_handler(signed, {"function_version":"12"})
     assert result.get("success"), result
     assert result["executor_version"] == "12"
     assert result["seller_client_sha256"]==hashlib.sha256(b"test-only").hexdigest()

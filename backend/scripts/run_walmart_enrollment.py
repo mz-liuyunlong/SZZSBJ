@@ -127,15 +127,18 @@ def enroll(db, registry, path, state, identity, grant, release, kid, files):
     print(code, "FILES_ACL", flush=True)
     files.provision(code, grant)
     pin = target["seller_clients"][code]
-    staged = e.prepare(db, state, registry, release, code, encoded, pin)
+    staged = e.prepare(db, state, registry, release, code, encoded, pin, kid)
     try:
         field = "group:provider_wfs_inventory"
-        prior = db.hget(e._RATE_PREFIX + code, field)
+        rate = e._RATE_PREFIX + code
+        prior = db.hget(rate, field), db.hget(rate, "last_approved")
         print(code, "INVENTORY_AND_FILES_PROBE", flush=True)
         run_probe(number, code, grant["version"], pin)
+        counter, receipt = db.hget(rate, field), db.hget(rate, "last_approved")
+        e._require(counter not in (None, prior[0]) and receipt not in (None, prior[1]))
+        _, manifest, scope = json.loads(receipt)
         e._require(
-            time.time() < grant["expires"]
-            and db.hget(e._RATE_PREFIX + code, field) not in (None, prior)
+            manifest == grant["rule"]["manifest_sha256"] and scope in json.loads(staged)["scopes"]
         )
         proof = files.proof(code, grant["files"])
         e._require(time.time() < grant["expires"])
@@ -208,9 +211,13 @@ def process(stores, db, registry, path, state, env, files):
         step = "AUTHORIZATION"
         try:
             client = TencentApiClient(provider.get_identity())
-            value = client.request(
-                "ssm", {"SecretName": "walmart-enrollment-" + code, "VersionId": "v1"}
-            )
+            try:
+                value = client.request(
+                    "ssm", {"SecretName": "walmart-enrollment-" + code, "VersionId": "v1"}
+                )
+            except TencentApiClient.EnrollmentNotConfigured:
+                print(code, "WAITING_FOR_AUTHORIZATION", flush=True)
+                continue
             grant = json.loads(value["SecretString"])
             step = "ENROLLMENT"
             state = enroll(

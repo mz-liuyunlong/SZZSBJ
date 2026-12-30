@@ -174,7 +174,9 @@ def main() -> int:
         with mailbox_client(os.environ[_OWNER]) as client:
             if args.follow_deployment:
                 rules = deployed_rules(client, registry, rules)
-            worker = OwnerWorker(rules, registry, public)
+            worker = OwnerWorker(
+                rules, registry, public, allow_enrollment=bool(path and args.follow_deployment)
+            )
             refresh = 0.0
             loaded = None
             while True:
@@ -186,7 +188,10 @@ def main() -> int:
                         if stamp != loaded:
                             updated = owner_scope(baseline, path)
                             worker = OwnerWorker(
-                                deployed_rules(client, registry, updated), registry, public
+                                deployed_rules(client, registry, updated),
+                                registry,
+                                public,
+                                allow_enrollment=True,
                             )
                             loaded = stamp
                     except Exception:

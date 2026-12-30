@@ -47,7 +47,7 @@ def grant(reg, code, number):
     os.getenv("WALMART_ENROLLMENT_TESTS") != "1",
     reason="requires dedicated empty Redis & PostgreSQL",
 )
-def test_real_store_activation(monkeypatch, tmp_path):
+def test_real_store_activation(monkeypatch, tmp_path, request):
     monkeypatch.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", "1")
     url = os.environ["TEST_DATABASE_URL"]
     assert sa.engine.make_url(url).database == "walmart_ledger_test"
@@ -117,7 +117,7 @@ def test_real_store_activation(monkeypatch, tmp_path):
         pytest.raises(redis.exceptions.NoPermissionError),
     ):
         gate.hset(_RATE_PREFIX + "CN2501", "a", "b")
-    staged = e.prepare(db, state, reg, release, code, encoded, g["seller_client_sha256"])
+    staged = e.prepare(db, state, reg, release, code, encoded, g["seller_client_sha256"], kid)
     assert len(json.loads(staged)["scopes"]) == 1
     assert len(deployed_rules(db, reg, e.rules_for(state))) == 8
     db.hset(_KEYS[0], "seller-client:" + code, "c" * 64)
@@ -227,10 +227,20 @@ def test_real_store_activation(monkeypatch, tmp_path):
         job.enroll(db, reg, path, target, ("103", other), fresh, release, kid, roles)
     assert not db.hexists(_KEYS[0], "policy:" + other)
 
+    def counter_without_approval(*args):
+        db.hset(_RATE_PREFIX + other, "group:provider_wfs_inventory", "1")
+
+    monkeypatch.setattr(job, "run_probe", counter_without_approval)
+    with pytest.raises(OwnerApprovalError):
+        job.enroll(db, reg, path, target, ("103", other), fresh, release, kid, roles)
+    db.hdel(_RATE_PREFIX + other, "group:provider_wfs_inventory")
+    assert not db.hexists(_KEYS[0], "policy:" + other) and json.loads(path.read_text()) == target
     assert all(files.acl_getuser(u) == v for u, v in before.items())
     monkeypatch.undo()
     monkeypatch.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", "1")
-    exercise_probe(monkeypatch, tmp_path, db, reg, job, path, target, fresh, candidates, roles)
+    exercise_probe(
+        request, monkeypatch, tmp_path, db, reg, job, path, target, fresh, candidates, roles
+    )
 
 
 @pytest.mark.parametrize("count", [8, 9, 11, 50, 100, 200])
@@ -331,7 +341,9 @@ def test_probe_inventory_and_runtime_version(monkeypatch):
                 validate_inventory({"payload": {"inventory": [{"storeId": "999"}]}}, "CN2502")
 
 
-def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, candidates, roles):
+def exercise_probe(
+    request, monkeypatch, tmp_path, db, reg, job, path, state, fresh, candidates, roles
+):
     import subprocess
     from unittest.mock import patch
 
@@ -407,12 +419,14 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     seller = "direct-CN2601"
     calls = []
     replies = []
+    events = []
 
     def external(req):
         if req.url.host == "scf.tencentcloudapi.com":
             args = json.loads(req.content)
             assert args["Qualifier"] == "protected-shared"
             with patch.dict(os.environ, cloud, clear=True):
+                events.append(json.loads(args["ClientContext"]))
                 reply = runtime.main_handler(
                     json.loads(args["ClientContext"]), {"function_version": "2"}
                 )
@@ -421,6 +435,10 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
                 200, json={"Response": {"Result": {"InvokeResult": 0, "RetMsg": json.dumps(reply)}}}
             )
         if req.url.host == "ssm.tencentcloudapi.com":
+            if json.loads(req.content)["SecretName"] == "walmart-enrollment-HK2702":
+                if error == "timeout":
+                    raise httpx.ReadTimeout("fixture")
+                return httpx.Response(200, json={"Response": {"Error": {"Code": error}}})
             if json.loads(req.content)["SecretName"] == "walmart-enrollment-" + code:
                 return httpx.Response(200, json={"Response": {"SecretString": json.dumps(fresh)}})
             assert json.loads(req.content)["SecretName"] == "walmart-" + code
@@ -459,8 +477,79 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     def enroll():
         return job.enroll(db, reg, path, state, ("103", code), fresh, release, kid, roles)
 
+    import sys
+
+    from app.integrations.walmart.cloud_safety import _CONSUMED
+
+    db.hset(_CONSUMED, "initialized", "1")
+
     with pytest.raises(GatewayError):
         enroll()
+    assert not calls and not replies and not db.hexists(_KEYS[0], "policy:" + code)
+    db.execute_command(
+        "ACL",
+        "SETUSER",
+        "relay",
+        "(+set ~{walmart-read-approval}:request:*)",
+        "(+get ~{walmart-read-approval}:reply:*)",
+        "(+lpush +ltrim ~{walmart-read-approval}:queue)",
+    )
+    db.execute_command(
+        "ACL",
+        "SETUSER",
+        "owner",
+        "on",
+        ">ownersecret",
+        "+ping",
+        "+time",
+        "+eval",
+        "+pttl",
+        *["~" + k for k in (*_KEYS, _CONSUMED)],
+        "(+get ~{walmart-read-approval}:request:*)",
+        "(+set ~{walmart-read-approval}:reply:*)",
+        "(+rpop ~{walmart-read-approval}:queue)",
+        "(+hget +hexists +hsetnx +hpexpireat ~{walmart-cloud-safety}:control)",
+        "(+hexists ~{walmart-cloud-safety}:consumed-approvals)",
+        "(+xadd ~{walmart-cloud-safety}:audit)",
+    )
+    db.acl_save()
+    rule_path = tmp_path / "owner.json"
+    rule_path.write_text(json.dumps(state["rules"]))
+    rule_path.chmod(0o600)
+    # Test uid owns the snapshot. Worker receives no signing key or admin credentials.
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-B",
+            "-u",
+            "-c",
+            "import os;from app.integrations.walmart import cohort;"
+            "cohort.read_snapshot=lambda p:cohort._read_owned_snapshot(p,os.geteuid());"
+            "from scripts.run_walmart_auto_approval import main;raise SystemExit(main())",
+            "--rules",
+            str(rule_path),
+            "--reviewed-digest",
+            sha256_hex(state["rules"]),
+            "--follow-deployment",
+        ],
+        env={
+            "SZZSBJ_WALMART_AUTO_OWNER_REDIS_URL": account("owner", "ownersecret"),
+            "SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS": cloud["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"],
+            "SZZSBJ_WALMART_FILE_STAGE_APPROVED": "1",
+            "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://owner:fixtureowner@127.0.0.1:16484/0",
+            "SZZSBJ_WALMART_ACTIVE_SNAPSHOT": str(path),
+            "SSL_CERT_FILE": os.environ["SSL_CERT_FILE"],
+        },
+    )
+
+    def stop():
+        proc.terminate()
+        proc.wait(timeout=10)
+
+    request.addfinalizer(stop)
+    with pytest.raises(GatewayError):
+        enroll()
+    assert proc.poll() is None
     assert not calls and replies and not replies[-1]["success"], replies
     assert not db.hexists(_KEYS[0], "policy:" + code) and json.loads(path.read_text()) == state
     seller = "direct-" + code
@@ -473,6 +562,12 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
 
     for key, value in [
         ("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only"),
+        (runtime.REPLAY_DIR_ENV, str(tmp_path)),
+        (runtime.REPLAY_REDIS_ENV, None),
+        (runtime.REPLAY_REDIS_ENV, account("wmt-cn2601-replay", "fixture")),
+        (runtime.REPLAY_REDIS_ENV, cloud[runtime.REPLAY_REDIS_ENV].replace("rediss:", "redis:")),
+        ("SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL", account("wmt-cn2601-gate", "fixture")),
+        ("SZZSBJ_WALMART_STORE_REPLAY", None),
         (runtime.MAX_RISK_ENV, None),
         (runtime.MAX_RISK_ENV, "read"),
         ("SZZSBJ_WALMART_FILE_STAGE_REDIS_URL", None),
@@ -496,7 +591,7 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
         {"SZZSBJ_WALMART_FILE_STAGE_REDIS_URL": "rediss://owner:fixtureowner@127.0.0.1:16484/0"},
     ):
         blocked()
-    assert calls == [("POST", "/v3/token"), ("GET", "/v3/wfs/inventory")] * 2, replies
+    assert not calls, replies
     calls.clear()
     from app.integrations.walmart.cohort import _read_owned_snapshot
 
@@ -510,6 +605,17 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     assert job.process(candidates, db, reg, path, state, env, roles) == 1
     assert not calls and json.loads(path.read_text()) == state
     image_sha = release
+    for code_from_ssm, status in [
+        ("ResourceNotFound", 0),
+        ("UnauthorizedOperation", 1),
+        ("InternalError", 1),
+        ("timeout", 1),
+    ]:
+        error = code_from_ssm
+        assert job.process({"104": "HK2702"}, db, reg, path, state, env, roles) == status
+        assert not db.hexists(_KEYS[0], "policy:HK2702") and json.loads(path.read_text()) == state
+    error = "ResourceNotFound"
+    candidates = {"101": "HK2702", **candidates}
     # Prior enrollment attempts used a fixture store. Start this timer pass
     # with no file executor at all and the original shared rights.
     files.acl_deluser("wmt-hk2701-files")
@@ -534,6 +640,12 @@ def exercise_probe(monkeypatch, tmp_path, db, reg, job, path, state, fresh, cand
     updated = _read_owned_snapshot(path, os.geteuid())
     assert all(files.acl_getuser(user) == value for user, value in original_roles.items())
     assert all(files.acl_getuser(user)["selectors"] == value for user, value in selectors.items())
+    assert events[-1]["approval_ref"].startswith("enrollment:")
+    assert db.hexists(_CONSUMED, sha256_hex(events[-1]))
+    with patch.dict(os.environ, cloud, clear=True):
+        runtime._REPLAY_CACHE.clear()
+        again = runtime.main_handler(events[-1], {"function_version": "2"})
+        assert again["status"] == "WALMART_SIGNATURE_REPLAYED", again
     rid = replies[-1]["probe_id"]
     for direction in ("upload", "download"):
         assert 0 < files.ttl(f"{scope}{direction}:{rid}:0") <= 900

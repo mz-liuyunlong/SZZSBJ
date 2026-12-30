@@ -81,7 +81,7 @@ local policy_sha = ''
 local policy_revision = ''
 if contract_scope ~= '' then
     local policy = lookup_policy(KEYS[1], contract_scope)
-    if not policy then return 5 end
+    if not policy or (policy.probe_kid and #KEYS ~= 4) then return 5 end
     policy_sha = policy.manifest_sha256
     policy_revision = tostring(policy.revision)
 end

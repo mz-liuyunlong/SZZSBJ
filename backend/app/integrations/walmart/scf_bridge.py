@@ -108,6 +108,11 @@ class ProtectedScfBridge:
             raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.is_write and not approval_ref:
             raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
+        probe = actor == {"kind": "system", "uid": "enrollment"} and request.key == "wfs_inventory"
+        if probe:
+            if self._owner_approval is None or request.method != "GET":
+                raise GatewayNotDispatched("WALMART_SHARED_APPROVAL_REQUIRED")
+            approval_ref = "enrollment:" + uuid4().hex
         event = self._signed_event(
             store_code=store_code, request=request, approval_ref=approval_ref, actor=actor
         )
@@ -123,7 +128,9 @@ class ProtectedScfBridge:
         ):
             raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
         write_options(actor, request.method, write_guard)
-        if self._owner_approval is not None and (request.is_write or request.method != "GET"):
+        if self._owner_approval is not None and (
+            probe or request.is_write or request.method != "GET"
+        ):
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
             try:

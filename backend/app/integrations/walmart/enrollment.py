@@ -207,12 +207,13 @@ def preflight(db, state, registry, release, code):
     )
 
 
-def prepare(db, state, registry, release, code, encoded, pin):
+def prepare(db, state, registry, release, code, encoded, pin, kid):
     """Stage a single inventory-only grant. Never activate a new signing key."""
     preflight(db, state, registry, release, code)
     policy = _snapshot(encoded.encode(), code)
     scope = next(iter(_inventory_scope(registry, code)))
     policy["scopes"] = {scope: 1}
+    policy["probe_kid"] = kid
     staged = canonical_json(policy)
     rate = _RATE_PREFIX + code
     control = _KEYS[0]

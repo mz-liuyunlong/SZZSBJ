@@ -238,6 +238,7 @@ class OwnerWorker:
     rules: Mapping[str, OwnerRules]
     registry: ContractRegistry
     public_keys_json: str
+    allow_enrollment: bool = False
 
     def _approve(self, client: Any, raw: bytes, digest: str) -> bytes:
         if not isinstance(raw, bytes) or len(raw) > INLINE_EVENT_MAX:
@@ -245,9 +246,25 @@ class OwnerWorker:
         event = json.loads(raw, object_pairs_hook=_unique)
         _require(sha256_hex(event) == digest)
         store = event["store_code"]
-        rule = self.rules[store]
         actor = event["actor"]
         key = event["contract"]["key"]
+        probe = actor == {"kind": "system", "uid": "enrollment"} and key == "wfs_inventory"
+        if probe:
+            from app.integrations.walmart.cloud_safety import _KEYS, shared_contract_scope
+
+            _require(self.allow_enrollment and store not in self.rules and _STORE.fullmatch(store))
+            staged = json.loads(client.hget(_KEYS[0], "policy:" + store))
+            scope = shared_contract_scope(store, self.registry.contract_for(key))
+            _require(staged["store"] == store and staged["scopes"] == {scope: 1})
+            rule = OwnerRules.delegated_store(
+                {
+                    "manifest_sha256": staged["manifest_sha256"],
+                    "kid": staged["probe_kid"],
+                    "mode": "all-authorized-v3",
+                }
+            )
+        else:
+            rule = self.rules[store]
         _require(event["auth"]["kid"] == rule.kid)
         if rule.delegated:
             # Only the gateway signer identified by this independently pinned
@@ -270,6 +287,7 @@ class OwnerWorker:
             trusted_registry=self.registry,
             automatic_manifest=rule.manifest,
             delegated=rule.delegated,
+            inventory_probe=probe,
         )
         return canonical_json(receipt)
 

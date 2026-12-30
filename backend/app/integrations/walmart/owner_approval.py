@@ -293,16 +293,31 @@ def _grant_exact_event(
     operation_key: str,
     automatic_manifest: str | None,
     delegated: bool = False,
+    inventory_probe: bool = False,
     shared_policy: bool,
     trusted_registry: ContractRegistry | None = None,
 ) -> dict[str, Any]:
+    if inventory_probe and not (
+        delegated
+        and shared_policy
+        and automatic_manifest
+        and operation_key == "wfs_inventory"
+        and event.get("actor") == {"kind": "system", "uid": "enrollment"}
+        and event.get("method") == "GET"
+        and event.get("body") is None
+        and event.get("params") == {"limit": 1}
+        and type(event["params"]["limit"]) is int
+        and event.get("risk") == "read"
+        and re.fullmatch(r"enrollment:[0-9a-f]{32}", event.get("approval_ref") or "")
+    ):
+        raise OwnerApprovalError("WALMART_CLOUD_APPROVAL_DENIED")
     try:
         if (
             not isinstance(event, dict)
             or set(event) != _EVENT_FIELDS
             or event["version"] != 3
             or event["operation"] != "marketplace_call"
-            or event["method"] == "GET"
+            or (event["method"] == "GET" and not inventory_probe)
             or not event["approval_ref"]
             or not _DIGEST.fullmatch(reviewed_digest)
             or len(canonical_json(event)) > _event_limit(event)
@@ -327,7 +342,7 @@ def _grant_exact_event(
                 not operation.enabled
                 or not operation.family
                 or not operation.permission
-                or operation.method == "GET"
+                or (operation.method == "GET" and not inventory_probe)
                 or operation.is_write != (verified.risk == RISK_WRITE)
                 or shared_contract_scope(store, trusted_registry.contract_for(operation_key))
                 != shared_contract_scope(store, event["contract"])

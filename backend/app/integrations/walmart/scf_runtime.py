@@ -63,12 +63,55 @@ _MEMORY_REPLAY = MemoryReplayStore()
 _REPLAY_CACHE: dict[str, ReplayStore] = {}
 
 
+def _validate_store_redis(store: str) -> None:
+    from urllib.parse import urlsplit
+
+    invalid = ContractError("WALMART_REPLAY_CONFIGURATION_INVALID")
+    if (
+        os.environ.get(REPLAY_DIR_ENV)
+        or os.environ.get("SZZSBJ_WALMART_FILE_STAGE_APPROVED") != "1"
+    ):
+        raise invalid
+    targets = {}
+    for role, name in (
+        ("gate", "SZZSBJ_WALMART_CLOUD_SECURITY_REDIS_URL"),
+        ("replay", REPLAY_REDIS_ENV),
+        ("files", "SZZSBJ_WALMART_FILE_STAGE_REDIS_URL"),
+    ):
+        value = os.environ.get(name, "")
+        url = urlsplit(value)
+        if (
+            url.scheme != "rediss"
+            or not value.startswith("rediss://")
+            or not url.hostname
+            or not url.port
+            or not url.password
+            or url.username != f"wmt-{store.lower()}-{role}"
+            or url.query
+            or url.fragment
+            or url.path not in ("", "/", "/0")
+        ):
+            raise invalid
+        targets[role] = (url.hostname, url.port)
+    if targets["gate"] != targets["replay"] or targets["gate"] == targets["files"]:
+        raise invalid
+
+
 def _replay_store_from_env() -> ReplayStore:
     directory = os.environ.get(REPLAY_DIR_ENV, "").strip()
     redis_url = os.environ.get(REPLAY_REDIS_ENV, "").strip()
     if directory and redis_url:
         raise ContractError("WALMART_REPLAY_CONFIGURATION_INVALID")
-    cache_key = hashlib.sha256(json.dumps([directory, redis_url]).encode()).hexdigest()
+    cache_key = hashlib.sha256(
+        json.dumps(
+            [
+                directory,
+                redis_url,
+                os.environ.get("SZZSBJ_WALMART_STORE_REPLAY"),
+                os.environ.get("SZZSBJ_WALMART_BOUND_STORE"),
+            ]
+        ).encode()
+    ).hexdigest()
     if any(key != cache_key for key in _REPLAY_CACHE):
         raise ContractError("WALMART_REPLAY_CONFIGURATION_CHANGED")
     store = _REPLAY_CACHE.get(cache_key)
@@ -79,10 +122,14 @@ def _replay_store_from_env() -> ReplayStore:
     elif redis_url:
         import redis  # optional dependency of the cloud bundle only
 
+        options = {}
         prefix = "szzsbj:walmart:replay:"
         if os.environ.get("SZZSBJ_WALMART_STORE_REPLAY") == "1":
+            options = {"ssl_check_hostname": True, "ssl_cert_reqs": "required"}
             prefix += os.environ["SZZSBJ_WALMART_BOUND_STORE"] + ":"
-        store = RedisReplayStore(redis.Redis.from_url(redis_url, socket_timeout=2.0), prefix=prefix)
+        store = RedisReplayStore(
+            redis.Redis.from_url(redis_url, socket_timeout=2.0, **options), prefix=prefix
+        )
     else:
         store = _MEMORY_REPLAY
     _REPLAY_CACHE[cache_key] = store
@@ -164,7 +211,14 @@ def _shared_contract_policy(
         else:
             validate_path(request.path)
         write = request.is_write
-        needs_approval = write or request.method != "GET"
+        needs_approval = (
+            write
+            or request.method != "GET"
+            or (
+                event.get("actor") == {"kind": "system", "uid": "enrollment"}
+                and request.key == "wfs_inventory"
+            )
+        )
         approval = event.get("approval_ref")
         if (
             (request.method == "GET" and (write or request.body is not None))
@@ -247,6 +301,8 @@ def main_handler(event: object, context: object) -> dict[str, Any]:
     ):
         return {"success": False, "status": "WALMART_CLOUD_POLICY_CONFIG_INVALID"}
     try:
+        if os.environ.get("SZZSBJ_WALMART_STORE_REPLAY") == "1":
+            _validate_store_redis(store)
         verifier = _verifier_from_env(store)
         if verifier is None:
             return {"success": False, "status": "WALMART_PROTOCOL_NOT_ENABLED"}
