@@ -35,11 +35,12 @@ import {
 import { fetchSalesFilterOptions, emptySalesFilterOptions, type SalesFilterOptions } from "@/pages/sales/salesFilterOptionsApi";
 import { mergeSelectedFilterOptions } from "@/shared/report-filters";
 import { previousComparableDateRange } from "@/pages/sales/summaryComparison";
+import { loadColumns, saveColumns } from "./dailySalesColumnPreferences";
+import { DailySalesTemplates } from "./DailySalesTemplates";
 import "@/pages/sales/DailySalesPage.css";
 
 const EXPORT_PENDING = "导出";
 
-const TEMPLATE_PENDING = "列模板接口待接入";
 
 const createInitialFilters = (): DailySalesFilters => ({
   platforms: [],
@@ -72,9 +73,10 @@ const columnGroups = [{ title: "每日销售字段", fields: dailySalesColumnFie
 
 interface DailySalesPageProps {
   page: NavigationPage;
+  preferenceScope?: string;
 }
 
-function DailySalesPage({ page }: DailySalesPageProps) {
+function DailySalesPage({ page, preferenceScope = "anonymous" }: DailySalesPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
   const dailySalesPageRootRef = useRef<HTMLDivElement | null>(null);
   const [filters, setFilters] = useState(createInitialFilters);
@@ -89,7 +91,8 @@ function DailySalesPage({ page }: DailySalesPageProps) {
   const [chartsVisible, setChartsVisible] = useState(false);
   const [columnConfigOpen, setColumnConfigOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [appliedColumnKeys, setAppliedColumnKeys] = useState(defaultColumnKeys);
+  const [columns, setColumns] = useState(() => loadColumns(preferenceScope, defaultColumnKeys));
+  const appliedColumnKeys = columns.applied;
   const [columnWidths, setColumnWidths] = useState(defaultColumnWidths);
   const [currentPage, setCurrentPage] = useState(1);
   const [sort, setSort] = useState<SalesReportSort | null>(null);
@@ -481,9 +484,25 @@ function DailySalesPage({ page }: DailySalesPageProps) {
         fixedKeys={fixedDailySalesColumnKeys}
         defaultKeys={defaultColumnKeys}
         appliedKeys={appliedColumnKeys}
-        onApply={setAppliedColumnKeys}
+        onApply={(applied) => {
+          const next = { ...columns, applied };
+          setColumns(next);
+          if (!saveColumns(preferenceScope, next)) void messageApi.error("已应用，但浏览器无法保存，刷新后可能丢失");
+        }}
         onClose={() => setColumnConfigOpen(false)}
-        onSaveTemplate={() => void messageApi.info(TEMPLATE_PENDING)}
+        renderTemplateTools={(keys, select) => (
+          <DailySalesTemplates keys={keys} select={select} templates={columns.templates}
+            onChange={(templates) => {
+              const next = { ...columns, templates };
+              if (!saveColumns(preferenceScope, next)) {
+                void messageApi.error("浏览器无法保存模板，请检查存储设置或可用空间");
+                return false;
+              }
+              setColumns(next);
+              return true;
+            }}
+          />
+        )}
       />
       <DailySalesExportModal
         sort={sort}

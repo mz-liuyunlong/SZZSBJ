@@ -189,6 +189,7 @@ vi.mock("antd", async (importOriginal) => {
     options = [],
     popupRender,
     placeholder,
+    notFoundContent,
     popupMatchSelectWidth,
     showSearch,
     styles,
@@ -205,6 +206,7 @@ vi.mock("antd", async (importOriginal) => {
       option: { label: ReactNode; value: string },
       info: { index: number },
     ) => ReactNode;
+    notFoundContent?: ReactNode;
     placeholder?: string;
     popupRender?: (menu: ReactNode) => ReactNode;
     value?: string | string[];
@@ -218,6 +220,7 @@ vi.mock("antd", async (importOriginal) => {
     void open;
     void menuItemSelectedIcon;
     void optionFilterProp;
+    void notFoundContent;
     void popupMatchSelectWidth;
     void showSearch;
     void styles;
@@ -628,6 +631,34 @@ describe("DailySalesPage", () => {
       expect(within(drawer).getByRole("checkbox", { name: `显示列：${title}` })).toBeDisabled();
     }
   });
+
+  it("restores applied columns and named templates after remount, ignoring cancelled edits", async () => {
+    const view = await renderPage();
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "列配置" }));
+    const platform = () => screen.getByLabelText("显示列：平台");
+    open();
+    fireEvent.click(platform());
+    fireEvent.click(screen.getByText("保存为新模板"));
+    fireEvent.change(screen.getByLabelText("模板名称"), { target: { value: " 销售 " } });
+    fireEvent.click(screen.getByText("保存模板"));
+    fireEvent.click(screen.getByText("保存并应用"));
+    view.unmount();
+
+    const restored = await renderPage();
+    open();
+    expect(platform()).toBeChecked();
+    expect(screen.getByLabelText("选择模板")).toHaveValue("销售");
+    fireEvent.click(screen.getByText("恢复默认"));
+    expect(platform()).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText("选择模板"), { target: { value: "销售" } });
+    expect(platform()).toBeChecked();
+    fireEvent.click(platform());
+    fireEvent.click(within(screen.getByRole("dialog", { name: "列配置" })).getByText(/^取\s*消$/));
+    restored.unmount();
+    await renderPage();
+    open();
+    expect(platform()).toBeChecked();
+  }, 20000);
 
   it("defaults dates to the previous completed day, links shortcuts, and exposes the three multi-select filters", async () => {
     await renderPage();

@@ -199,7 +199,7 @@ function BusinessRoute({
         ) : page.key === "products_clearance_center" ? (
           <ClearanceCenterPage page={page} permissions={activeUser.permissions} />
         ) : page.key === "sales_daily_sales" ? (
-          <DailySalesPage page={page} />
+          <DailySalesPage key={activeUser.username} page={page} preferenceScope={activeUser.username} />
         ) : page.key === "sales_order_profit" ? (
           <OrderProfitPage page={page} />
         ) : page.key === "sales_performance_report" ? (

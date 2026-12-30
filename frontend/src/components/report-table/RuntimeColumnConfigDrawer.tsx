@@ -7,7 +7,7 @@ import {
   SearchOutlined,
 } from "@ant-design/icons";
 import { Button, Checkbox, Drawer, Input, Select, Space, Tag, Typography } from "antd";
-import { useMemo, useState, type DragEvent } from "react";
+import { useMemo, useState, type ReactNode, type DragEvent } from "react";
 import "@/components/report-table/reportTable.css";
 
 export interface RuntimeColumnField {
@@ -28,7 +28,8 @@ interface RuntimeColumnConfigDrawerProps {
   appliedKeys: string[];
   onApply: (keys: string[]) => void;
   onClose: () => void;
-  onSaveTemplate: () => void;
+  onSaveTemplate?: () => void;
+  renderTemplateTools?: (keys: string[], select: (keys: string[]) => void) => ReactNode;
 }
 
 const withFixedColumns = (keys: string[], fixedKeys: string[]) => [
@@ -45,6 +46,7 @@ function RuntimeColumnConfigDrawer({
   onApply,
   onClose,
   onSaveTemplate,
+  renderTemplateTools,
 }: RuntimeColumnConfigDrawerProps) {
   const [search, setSearch] = useState("");
   const [draftKeys, setDraftKeys] = useState(() => withFixedColumns(appliedKeys, fixedKeys));
@@ -136,8 +138,12 @@ function RuntimeColumnConfigDrawer({
       </Typography.Paragraph>
       <div className="runtime-column-config__tools">
         <Typography.Text strong>选择模板</Typography.Text>
-        <Select aria-label="选择模板" disabled placeholder="选择模板" options={[]} />
-        <Button onClick={onSaveTemplate}>保存为新模板</Button>
+        {renderTemplateTools?.(draftKeys, (keys) => setDraftKeys(withFixedColumns(keys, fixedKeys))) ?? (
+          <>
+            <Select aria-label="选择模板" disabled placeholder="选择模板" options={[]} />
+            <Button onClick={onSaveTemplate}>保存为新模板</Button>
+          </>
+        )}
       </div>
       <Input
         allowClear
