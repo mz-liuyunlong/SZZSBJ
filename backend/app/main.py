@@ -19,6 +19,7 @@ from app.modules.business_connectors.router import router as business_connectors
 from app.modules.business_rules.router import router as business_rules_router
 from app.modules.clearance.router import router as clearance_router
 from app.modules.data_pages.router import router as data_pages_router
+from app.modules.data_pages.table_views import router as sales_table_views_router
 from app.modules.decodo.router import (
     research_router as decodo_research_router,
 )
@@ -118,6 +119,7 @@ def create_app() -> FastAPI:
     application.include_router(decodo_settings_router)
     application.include_router(decodo_research_router)
     application.include_router(data_pages_router)
+    application.include_router(sales_table_views_router)
     application.include_router(performance_report_router)
     application.include_router(iam_router)
     application.include_router(rbac_router)

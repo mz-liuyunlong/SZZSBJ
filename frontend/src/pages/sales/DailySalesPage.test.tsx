@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.setConfig({ testTimeout: 30_000 });
 import { navigation } from "@/config/navigation";
+import { backendRequest } from "@/api/backendApi";
 import DailySalesPage from "@/pages/sales/DailySalesPage";
 import { dailySalesMockData } from "@/pages/sales/dailySalesMockData";
 import { dailySalesColumnFields } from "@/pages/sales/dailySalesTypes";
@@ -16,6 +17,23 @@ const messageInfo = vi.fn();
 const messageSuccess = vi.fn();
 const messageError = vi.fn();
 
+
+const account = vi.hoisted(() => ({
+  applied: null as string[] | null,
+  templates: [] as { name: string; keys: string[] }[],
+}));
+vi.mock("@/api/backendApi", async (original) => ({
+  ...await original<typeof import("@/api/backendApi")>(),
+  backendRequest: vi.fn(async (url: string, init: RequestInit) => {
+    if (url !== "/api/sales/daily-sales/table-views") throw new Error(url);
+    if (init.body) {
+      const change = JSON.parse(String(init.body));
+      if (change.name) account.templates = [...account.templates, change];
+      else account.applied = change.keys;
+    }
+    return { data: { ...account } };
+  }),
+}));
 
 vi.mock("@/pages/sales/dailySalesApi", async () => {
   const { dailySalesMockData } = await import("@/pages/sales/dailySalesMockData");
@@ -189,6 +207,7 @@ vi.mock("antd", async (importOriginal) => {
     options = [],
     popupRender,
     placeholder,
+    notFoundContent,
     popupMatchSelectWidth,
     showSearch,
     styles,
@@ -205,6 +224,7 @@ vi.mock("antd", async (importOriginal) => {
       option: { label: ReactNode; value: string },
       info: { index: number },
     ) => ReactNode;
+    notFoundContent?: ReactNode;
     placeholder?: string;
     popupRender?: (menu: ReactNode) => ReactNode;
     value?: string | string[];
@@ -218,6 +238,7 @@ vi.mock("antd", async (importOriginal) => {
     void open;
     void menuItemSelectedIcon;
     void optionFilterProp;
+    void notFoundContent;
     void popupMatchSelectWidth;
     void showSearch;
     void styles;
@@ -510,6 +531,8 @@ const dailySalesPage = navigation
 
 beforeEach(() => {
   if (!dailySalesPage) throw new Error("daily-sales navigation metadata is required");
+  account.applied = null;
+  account.templates = [];
   messageInfo.mockReset();
   messageSuccess.mockReset();
   messageError.mockReset();
@@ -627,6 +650,50 @@ describe("DailySalesPage", () => {
       expect(within(drawer).getByRole("checkbox", { name: `显示列：${title}` })).toBeChecked();
       expect(within(drawer).getByRole("checkbox", { name: `显示列：${title}` })).toBeDisabled();
     }
+  });
+
+  it("restores applied columns and named templates after remount, ignoring cancelled edits", async () => {
+    const view = await renderPage();
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "列配置" }));
+    const platform = () => screen.getByLabelText("显示列：平台");
+    open();
+    fireEvent.click(platform());
+    fireEvent.click(screen.getByText("保存为新模板"));
+    fireEvent.change(screen.getByLabelText("模板名称"), { target: { value: " 销售 " } });
+    fireEvent.click(screen.getByText("保存模板"));
+    await waitFor(() => expect(screen.getByLabelText("选择模板")).toHaveValue("销售"));
+    fireEvent.click(screen.getByText("保存并应用"));
+    await waitFor(() => expect(screen.queryByLabelText("显示列：平台")).toBeNull());
+    view.unmount();
+
+    const restored = await renderPage();
+    open();
+    expect(platform()).toBeChecked();
+    expect(screen.getByLabelText("选择模板")).toHaveValue("销售");
+    fireEvent.click(screen.getByText("恢复默认"));
+    expect(platform()).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText("选择模板"), { target: { value: "销售" } });
+    expect(platform()).toBeChecked();
+    fireEvent.click(platform());
+    fireEvent.click(within(screen.getByRole("dialog", { name: "列配置" })).getByText(/^取\s*消$/));
+    restored.unmount();
+    await renderPage();
+    open();
+    expect(platform()).toBeChecked();
+  }, 20000);
+
+  it("retries a failed read before editing and keeps the draft on a rejected save", async () => {
+    vi.mocked(backendRequest).mockRejectedValueOnce(new Error("offline"));
+    await renderPage();
+    expect(messageError).toHaveBeenCalledWith(expect.stringContaining("未能读取"));
+    expect(screen.queryByLabelText("显示列：平台")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "列配置" }));
+    fireEvent.click(await screen.findByLabelText("显示列：平台"));
+    vi.mocked(backendRequest).mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByText("保存并应用"));
+    await waitFor(() => expect(messageError).toHaveBeenCalledWith(expect.stringContaining("未能同步")));
+    expect(screen.getByLabelText("显示列：平台")).toBeChecked();
+    expect(account.applied).toBeNull();
   });
 
   it("defaults dates to the previous completed day, links shortcuts, and exposes the three multi-select filters", async () => {

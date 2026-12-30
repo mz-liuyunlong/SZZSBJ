@@ -322,6 +322,40 @@ export const apiDocModules: ApiDocModule[] = [
     desc: "每日销售、订单利润、Review和补货建议相关接口",
     levels: [
       {
+        name: "每日销售列配置",
+        desc: "当前账号的列顺序和个人模板",
+        apis: (["GET", "PUT", "DELETE"] as const).map((method) => {
+          const path = "/api/sales/daily-sales/table-views";
+          const keys = ["image", "mskuProductId", "skuProductName", "date"];
+          const name = "我的销售";
+          const title = { GET: "读取列配置", PUT: "应用列或新建模板", DELETE: "删除指定模板" }[method];
+          return {
+            ...makeApi({
+              id: "daily-sales-table-views-" + method.toLowerCase(), method, title, path,
+              moduleKey: "sales", moduleName: "销售", levelName: "每日销售列配置",
+              levelDesc: "个人列模板", scenario: "销售 → 每日销售 → 列配置",
+              purpose: "仅操作本人配置。PUT 不传名称时应用列，传名称时新建模板。删除模板保留当前列。",
+              requestMode: method === "GET" ? "无参数" : "JSON",
+              successReturn: "更新后的列配置及模板", authScope: "page:sales:daily-sales:view",
+              queryParams: [],
+              bodyParams: [
+                ...(method === "PUT" ? [{ name: "keys", type: "string[]", required: true, description: "固定列在前，不重复" }] : []),
+                ...(method !== "GET" ? [{ name: "name", type: "string", required: method === "DELETE", description: "模板名称，1–40 字符" }] : []),
+              ],
+              returnFields: [
+                { name: "applied", type: "string[] | null", required: true, description: "已应用列，未设置时为 null" },
+                { name: "templates", type: "array", required: true, description: "每项包含 name 和 keys" },
+              ],
+            }),
+            requestExample: { method, url: path, body: method === "GET" ? null : method === "PUT" ? { name, keys } : { name } },
+            responseExample: {
+              success: true, error: null, request_id: "example", meta: { page: "sales_daily_sales" },
+              data: { applied: keys, templates: method === "DELETE" ? [] : [{ name, keys }] },
+            },
+          };
+        }),
+      },
+      {
         name: "订单利润",
         desc: "商品ID维度利润、成本、广告费和退款",
         apis: [

@@ -974,3 +974,7 @@ PMC 国内仓复审 | GET orders/{id}/targets、POST return 和 reapprove | ops_
 ## ADS-GROUP-1230
 
 [SP 广告组商品查询](../api/ads-group-items.md) GET /api/ads/ad-groups/items，读取同步配置及日报归属，不写业务数据。
+
+## 每日销售个人列模板 #646
+
+GET / PUT / DELETE `/api/sales/daily-sales/table-views`，使用 `page:sales:daily-sales:view` 和登录主体本人范围。应用状态 NEW_SYSTEM_OWNED，复用 user_table_views，页面 sales_daily_sales。仅保存列键顺序、模板名称及必要元数据。无业务数据、外部同步、浏览器双写或迁移。参见[接口与接入说明](../api/account-table-views.md)和[来源决策](../data-sources/decisions/sales-daily-table-views-decision.md)。
