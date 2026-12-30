@@ -125,6 +125,9 @@ _RULES: tuple[RequestPermissionRule, ...] = (
         "action:products:listing-management:manage-followups",
         True,
     ),
+    RequestPermissionRule(
+        None, "/api/listings/cross-sell/", "action:products:listing-management:cross-sell"
+    ),
     RequestPermissionRule(None, "/api/listings/", "page:products:listing-management:view"),
     RequestPermissionRule(
         "GET",

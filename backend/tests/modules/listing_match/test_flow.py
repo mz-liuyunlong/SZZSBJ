@@ -1,0 +1,311 @@
+import base64
+import json
+from decimal import Decimal
+from types import SimpleNamespace as N
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from app.core.api import ApiError
+from app.core.auth import Principal
+from app.core.permission_policy_v2 import permission_for_request
+from app.integrations.walmart.unified_api import reviewed_registry
+from app.modules.listing_match import service as svc
+from app.modules.listing_match.models import Match, now
+from app.modules.listing_match.provider import Exists, Later, Remote, Stop, Unknown
+from app.modules.listing_match.tasks import step
+
+
+def make():
+    return Match(
+        id=uuid4(),
+        source_code="CN2602",
+        target_code="HK2615",
+        actor_id="7",
+        item_id="12345",
+        gtin="00450367602490",
+        msku="X-1U",
+        sku="X",
+        price=Decimal("41.38"),
+        phase="match",
+        status="running",
+        attempt=1,
+        history=[],
+        quantity=15,
+        snapshot=dict(
+            gtin="00450367602490",
+            source_msku="X-1B",
+            title="15 Pack Jars",
+            brand="Example",
+            image="https://i5.walmartimages.com/asr/x.jpeg",
+            measures=["945", "55", "14", "13"],
+        ),
+    )
+
+
+class Gateway:
+    def __init__(self, job, monkeypatch):
+        monkeypatch.setenv("SZZSBJ_WALMART_FILE_STAGE_APPROVED", "1")
+        self.registry = reviewed_registry()
+        self.ledger = N(status=lambda k: None, pending_attempt=lambda k: None)
+        self.writes = []
+        self.j = job
+        self.stock = 0
+        self.itemid = job.item_id
+        self.fail = False
+        self.exists = False
+        self.ready = True
+
+    def call(self, store, op, *, actor, params, body=None, idempotency_key=None):
+        j = self.j
+        assert store in actor.store_codes and op in actor.operations
+        self.registry.prepare(op, params=params, body=body, allow_writes=body is not None)
+        if body:
+            assert store == j.target_code
+            self.writes.append(
+                (op, json.loads(base64.b64decode(body["file"]["data_base64"])), idempotency_key)
+            )
+            result = {"feedId": "test@" + j.phase}
+        elif op == "item_get":
+            src = store == j.source_code
+            if not src and not self.writes and not self.exists:
+                return N(status_code=404, ok=False)
+            result = dict(
+                ItemResponse=[
+                    dict(
+                        mart="WALMART_US",
+                        sku=j.snapshot["source_msku"] if src else j.msku,
+                        lifecycleStatus="ACTIVE",
+                        itemId=j.item_id if src else self.itemid,
+                        gtin=j.gtin,
+                        wpid="ABC",
+                        productName="15 Pack Jars",
+                        productType="Food Storage Jars & Containers",
+                        condition="New",
+                        price=dict(currency="USD", amount=41.38),
+                        availability="Out_of_stock",
+                        variantGroupId="A",
+                        variantGroupInfo=dict(
+                            groupingAttributes=[dict(name="count_per_pack", value="15")]
+                        ),
+                    )
+                ]
+            )
+        elif op == "shipping_shipnodes_list":
+            result = [dict(shipNode="123", nodeType="PHYSICAL", status="ACTIVE")]
+        elif op == "wfs_inventory":
+            rows = (
+                [
+                    dict(
+                        itemInformation=dict(
+                            itemID=j.item_id, sku=j.msku, gtin=j.gtin, brand="Example"
+                        ),
+                        inventoryData=dict(
+                            availableUnits=0, reservedUnits=0, onhandUnits=0, inboundUnits=0
+                        ),
+                    )
+                ]
+                if len(self.writes) == 2
+                else []
+            )
+            result = dict(headers=dict(totalCount=len(rows)), payload=dict(inventory=rows))
+        elif op == "inventory_by_sku_nodes":
+            result = dict(
+                sku=j.msku,
+                nodes=[dict(shipNode="123", inputQty=dict(amount=self.stock), availToSellQty=0)],
+            )
+        elif op == "feed_item_status":
+            result = dict(
+                feedId=j.feed_id,
+                feedStatus="PROCESSED" if self.ready else "RECEIVED",
+                itemsSucceeded=int(not self.fail),
+                itemsFailed=int(self.fail),
+                itemDetails=dict(
+                    itemIngestionStatus=[
+                        dict(
+                            sku=j.msku,
+                            itemid="",
+                            ingestionStatus="ERROR" if self.fail else "SUCCESS",
+                        )
+                    ]
+                ),
+            )
+        else:
+            raise AssertionError(op)
+        return N(ok=True, http_ok=True, status_code=200, data=result)
+
+
+def test_success(monkeypatch):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    for _ in range(4):
+        step(g, j, Remote(g, j))
+    assert j.status == "success"
+    (a, fb, k1), (b, wfs, k2) = g.writes
+    assert k1 != k2 and (a, b) == ("feed_submit_mp_item_match", "feed_submit_omni_wfs")
+    row = fb["MPItem"][0]["Item"]
+    assert row["ShippingWeight"] == 2.083 and row["inventory"] == [
+        dict(fulfillmentCenterID="123", quantity=0)
+    ]
+    item = wfs["SupplierItem"][0]
+    assert item["Orderable"]["price"] == 41.38
+    assert next(iter(item["Visible"].values()))["netContent"]["productNetContentMeasure"] == 15
+
+
+@pytest.mark.parametrize(
+    "attr,value,error", [("stock", 3, Stop), ("itemid", "222", Stop), ("ready", False, Later)]
+)
+def test_block_conversion(monkeypatch, attr, value, error):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    step(g, j, Remote(g, j))
+    setattr(g, attr, value)
+    with pytest.raises(error):
+        step(g, j, Remote(g, j))
+    assert j.phase == "match" and j.feed_id and len(g.writes) == 1
+
+
+def test_wfs_retry(monkeypatch):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    for _ in range(3):
+        step(g, j, Remote(g, j))
+    g.fail = True
+    step(g, j, Remote(g, j))
+    assert j.status == "failed" and j.phase == "convert" and j.attempt == 2 and not j.feed_id
+    g.writes.pop()
+    g.fail = False
+    j.status = "running"
+    step(g, j, Remote(g, j))
+    assert g.writes[-1][0] == "feed_submit_omni_wfs"
+
+
+def test_guard(monkeypatch):
+    j = make()
+    g = Gateway(j, monkeypatch)
+    g.exists = True
+    with pytest.raises(Exists):
+        step(g, j, Remote(g, j))
+    j.quantity = 10
+    with pytest.raises(Stop):
+        step(g, j, Remote(g, j))
+    g.ledger.status = lambda k: "unknown"
+    with pytest.raises(Unknown):
+        step(g, j, Remote(g, j))
+    assert not g.writes
+    with pytest.raises(ApiError):
+        svc.Access(None, Principal("8", frozenset({svc.PAGE})), {"acct"})
+    for suffix in ("preview", "submit", "retry", "records"):
+        assert (
+            permission_for_request(
+                "GET" if suffix == "records" else "POST",
+                "/api/listings/cross-sell/" + suffix,
+                svc.PAGE,
+            )
+            == svc.ACTION
+        )
+
+
+def test_pg_dedup_and_scope(monkeypatch):
+    from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
+    from tests.db.test_domestic_chain_postgresql import _alembic
+
+    url = admin_url()
+    name = create_database(url, "match")
+    engine = create_engine(url.set(database=name))
+    try:
+        migration = _alembic(url, name, "head")
+        assert migration.returncode == 0, migration.stderr[-800:]
+        with Session(engine, expire_on_commit=False) as db:
+            monkeypatch.setattr(
+                svc, "reviewed_store_id_map", lambda: {"1": "CN2602", "2": "HK2615", "3": "HK2614"}
+            )
+            monkeypatch.setattr(
+                svc.RbacRepository,
+                "get_user",
+                lambda *a: dict(is_active=True, display_name="fixture"),
+            )
+            monkeypatch.setattr(svc, "snapshot", lambda db, row: make().snapshot)
+            a = svc.Access(db, Principal("7", frozenset({"*"})), {"acct"})
+            for sid in ("1", "2", "3"):
+                db.add(
+                    svc.Store(
+                        source_account_ref="acct",
+                        store_id=sid,
+                        platform_code="walmart",
+                        platform_code_raw="10008",
+                        is_sync=True,
+                        synced_at=now(),
+                    )
+                )
+            x = svc.Listing(
+                source_account_ref="acct",
+                store_id="1",
+                item_id="12345",
+                local_sku="X",
+                gtin=make().gtin,
+                calculated_at=now(),
+            )
+            db.add(x)
+            db.commit()
+            payload = svc.Submit(
+                batch_id=uuid4(),
+                confirmed=True,
+                targets=["1", "2", "3"],
+                lines=[
+                    svc.Line(
+                        listing_id=x.id,
+                        sku="X",
+                        source_id="1",
+                        item_id="12345",
+                        msku="X-1U",
+                        price=Decimal("41.38"),
+                        quantity=15,
+                        overrides={"3": Decimal("39.99")},
+                        destinations={"2": "HK2615", "3": "HK2614"},
+                    )
+                ],
+            )
+            assert svc.submit(a, payload)["queued"] == 2
+            assert svc.submit(a, payload)["queued"] == 0
+            payload.batch_id = uuid4()
+            assert svc.submit(a, payload)["queued"] == 0
+            assert dict(
+                db.execute(
+                    select(Match.target_id, Match.price).where(Match.status == "running")
+                ).all()
+            ) == {"2": Decimal("41.38"), "3": Decimal("39.99")}
+            # Closing the browser between steps must not prevent a fresh worker resuming.
+            from sqlalchemy.orm import sessionmaker
+
+            from app.modules.listing_match import tasks
+
+            factory = sessionmaker(engine, expire_on_commit=False)
+            item = db.scalar(select(Match).where(Match.target_id == "2", Match.status == "running"))
+            item_id = item.id
+            gw = Gateway(item, monkeypatch)
+            gw.delegated_stores = {"HK2615"}
+            monkeypatch.setattr(tasks, "build_production_gateway", lambda factory: gw)
+            monkeypatch.setattr(tasks, "public_execution_mode", lambda env: "protected-shared")
+            monkeypatch.setattr(
+                tasks, "check_scope", lambda current, j: svc.Access(current, a.user, a.accounts)
+            )
+            monkeypatch.setattr(tasks, "snapshot", svc.snapshot)
+            db.commit()
+            for _ in range(4):
+                with factory.begin() as other:
+                    current = other.get(Match, item_id)
+                    gw.j = current
+                    tasks.process(other, current, factory)
+            db.expire_all()
+            assert db.get(Match, item_id).status == "success"
+            assert len(gw.writes) == 2
+            a.stores = {"1", "2"}
+            assert all(r.target_id != "3" for r in db.scalars(a.scope(select(Match))))
+            with pytest.raises(ApiError):
+                svc.submit(a, payload)
+    finally:
+        engine.dispose()
+        drop_database(url, name)

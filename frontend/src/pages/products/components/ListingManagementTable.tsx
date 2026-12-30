@@ -139,6 +139,7 @@ interface ListingManagementTableProps {
   onCurrentPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   onSelectionChange: (keys: Key[]) => void;
+  onCrossSell?: (row?: ListingManagementRow) => void;
   onOpenDetail: (row: ListingManagementRow) => void;
   onLoadExplanation?: (row: ListingManagementRow) => void;
   onOpenGptAnalysis?: (row: ListingManagementRow) => void;
@@ -283,6 +284,7 @@ function ListingManagementTable({
   onCurrentPageChange,
   onPageSizeChange,
   onSelectionChange,
+  onCrossSell,
   onOpenDetail,
   onLoadExplanation,
   onOpenGptAnalysis,
@@ -886,7 +888,7 @@ function ListingManagementTable({
     .concat({
       key: "actions",
       title: title("actions", "操作"),
-      width: columnWidths.actions,
+      width: onCrossSell ? Math.max(194, columnWidths.actions ?? 0) : columnWidths.actions,
       fixed: "right",
       onHeaderCell: headerCell,
       render: (_, row) => (
@@ -894,6 +896,8 @@ function ListingManagementTable({
           <Tooltip title="打开 Listing 详情">
             <Button type="link" onClick={() => onOpenDetail(row)}>详情</Button>
           </Tooltip>
+          {onCrossSell && <Button type="link" size="small" disabled={row.isArchived}
+            onClick={() => onCrossSell(row)}>跟卖</Button>}
           <Popconfirm
             disabled={row.isArchived ? !onRestoreListing : !onArchiveListing}
             title={row.isArchived ? "确认恢复该 Listing？" : "确认归档该 Listing？"}
@@ -1008,6 +1012,7 @@ function ListingManagementTable({
           },
         }}
         footer={() => (
+          <Space size={8}>
           <ReportTableSelectionBar
             selectedCount={selectedRowKeys.length}
             actions={[
@@ -1042,6 +1047,10 @@ function ListingManagementTable({
               },
             ]}
           />
+          {onCrossSell && selectedRowKeys.length > 0 && (
+            <Button type="primary" size="small" onClick={() => onCrossSell()}>批量跟卖</Button>
+          )}
+          </Space>
         )}
       />
     </ReportTableShell>
