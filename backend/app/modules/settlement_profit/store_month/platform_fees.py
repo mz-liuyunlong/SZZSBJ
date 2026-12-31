@@ -35,7 +35,14 @@ def _packing_usd(amounts: list[Decimal], rate: Decimal) -> list[Decimal]:
     return result
 
 
-def attach_platform(session: Session, inputs: DisplayInputs, out: StoreMonthOut) -> None:
+def attach_platform(
+    session: Session,
+    inputs: DisplayInputs,
+    out: StoreMonthOut,
+    *,
+    promotion_only: bool = False,
+    booked: dict | None = None,
+) -> None:
     dates = inputs.settlement_days
     data: dict[str, dict[str, Any]] = {
         r.period_key: {"items": {}, "issues": [], "sources": []} for r in out.reconcile
@@ -54,8 +61,14 @@ def attach_platform(session: Session, inputs: DisplayInputs, out: StoreMonthOut)
     for w in inputs.settlement_wfs:
         if w.fee_type == "InventoryDisposalOrder" and w.period_key in data:
             issue(w.period_key, "disposal")
-    promos, missing = platform_sources.promotions(session, inputs.store_id, days)
-    packs, unchecked = platform_sources.packing(session, inputs.store_id, days)
+    promos, missing = (
+        platform_sources.promotions(session, inputs.store_id, days)
+        if booked is None
+        else ([], set())
+    )
+    packs, unchecked = (
+        ([], set()) if promotion_only else platform_sources.packing(session, inputs.store_id, days)
+    )
     for d in sorted(missing):
         issue(next(iter(dates[d])), "promotion")
     for d in sorted(unchecked):
@@ -119,11 +132,20 @@ def attach_platform(session: Session, inputs: DisplayInputs, out: StoreMonthOut)
     unassigned = ZERO
     for day, order, m, sku, value, uid in promos:
         pk = next(iter(dates[day]))
-        data[pk]["sources"].append([PROMO, uid, money(value)])
+        data[pk]["sources"].append([PROMO, uid, money(value), day.isoformat(), order, m])
         if order:
             match = resolve(order, m, sku)
             if match:
                 add(pk, match, PROMO, value)
+                data[pk]["items"][match].setdefault("trace", []).append(
+                    {
+                        "order": order,
+                        "msku": m,
+                        "day": day.isoformat(),
+                        "usd": money(value),
+                        "captured": getattr(promos, "captured", {}).get(uid, ""),
+                    }
+                )
             else:
                 issue(pk, "match")
         else:
@@ -136,6 +158,16 @@ def attach_platform(session: Session, inputs: DisplayInputs, out: StoreMonthOut)
         for product, portion in shares(unassigned, weights).items():
             for period, part in shares(portion, sales[product]).items():
                 add(period, product, PROMO, part)
+                if part:
+                    data[period]["items"][product].setdefault("trace", []).append(
+                        {
+                            "order": "",
+                            "msku": products[product][1] or "",
+                            "day": "",
+                            "usd": money(part),
+                            "captured": "",
+                        }
+                    )
 
     for (day, currency, code), shipment in groupby(packs, key=lambda p: (p[0], p[4], p[5])):
         pk = next(iter(dates[day]))
@@ -152,6 +184,17 @@ def attach_platform(session: Session, inputs: DisplayInputs, out: StoreMonthOut)
             add(pk, product, PACK, portion)
     for rec in out.reconcile:
         payload = data[rec.period_key]
+        if booked is not None:
+            saved = booked.get(rec.period_key)
+            if saved is None:
+                issue(rec.period_key, "legacy")
+            else:
+                for code in saved["issues"]:
+                    issue(rec.period_key, code)
+                for product, entry in saved["items"].items():
+                    target = payload["items"].setdefault(product, {**entry, "parts": {}})
+                    target["parts"].update(entry["parts"])
+                    target["trace"] = entry.get("trace", [])
         payload["issues"].sort()
         payload["sources"].sort()
         rec.values["detail"][VERSION] = payload
@@ -166,7 +209,8 @@ def merge(details: list[dict[str, Any]]) -> dict[str, Any] | None:
         snapshot = d[VERSION]
         issues.update(snapshot["issues"])
         for product, item in snapshot["items"].items():
-            merged = items.setdefault(product, {**item, "parts": {}})
+            merged = items.setdefault(product, {**item, "parts": {}, "trace": []})
+            merged["trace"].extend(item.get("trace", []))
             for label, value in item["parts"].items():
                 parts = merged["parts"]
                 parts[label] = money(Decimal(parts.get(label, "0")) + Decimal(value))

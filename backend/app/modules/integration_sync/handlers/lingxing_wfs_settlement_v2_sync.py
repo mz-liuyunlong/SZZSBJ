@@ -23,6 +23,7 @@ from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
     LingxingWfsSettlementSyncHandler,
     WfsSettlementPageClient,
     WfsSettlementSyncError,
+    WfsSettlementSyncResult,
     _require_wfs_runtime,
 )
 from app.modules.integration_sync.models import (
@@ -63,6 +64,36 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
     spec = WFS_SETTLEMENT_V2_SPEC
     handler_key = WFS_SETTLEMENT_V2_SPEC.handler_key
 
+    def execute(self, run: IntegrationSyncRun, interface: Any) -> WfsSettlementSyncResult:
+        from .. import offsite_backfill as offsite
+
+        if not run.idempotency_key.startswith(offsite.PREFIX):
+            return super().execute(run, interface)
+        config, policy = self._preflight(run, interface)
+        saved = offsite.recheck(self.session, run, run.requested_by or "")
+        assert run.window_start is not None and run.window_end is not None
+        try:
+            with self._client_context() as client:
+                self._collect_store(
+                    run,
+                    client,
+                    policy,
+                    store_id=saved["offsite_store"],
+                    start_date=run.window_start.date(),
+                    end_date=run.window_end.date(),
+                    page_size=config.page_size or 20,
+                    max_pages=config.max_pages or 500,
+                    collection=None,
+                )
+        except Exception as exc:
+            self.session.rollback()
+            self._terminalize_store_work_items(
+                run, saved["offsite_store"], self._safe_error_code(exc)
+            )
+            self.session.commit()
+            raise
+        return WfsSettlementSyncResult(run.id, "completed", 1, 1, 0, run.records_seen, 0)
+
     def _select_stores(
         self, run: IntegrationSyncRun, stores: tuple[WfsSettlementStore, ...]
     ) -> tuple[WfsSettlementStore, ...]:
@@ -96,7 +127,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
         end_date: date,
         page_size: int,
         max_pages: int,
-        collection: WfsSettlementCollection,
+        collection: WfsSettlementCollection | None,
     ) -> None:
         if not 1 <= page_size <= 20 or not 1 <= max_pages <= 500:
             raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_PAGINATION")
@@ -104,7 +135,7 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             raise WfsSettlementSyncError("SYNC_WFS_V2_INVALID_WINDOW")
 
         refs: dict[str, tuple[ApiRawRequestRef, int]] = {}
-        ancestors = wfs_retry_chain(self.session, run)
+        ancestors = wfs_retry_chain(self.session, run) if collection is not None else []
 
         def collect(
             start: date,
@@ -242,6 +273,11 @@ class LingxingWfsSettlementV2SyncHandler(LingxingWfsSettlementSyncHandler):
             raise WfsSettlementSyncError("SYNC_WFS_V2_MAX_PAGES")
 
         rows = collect(start_date, end_date)
+        if collection is None:
+            from ..offsite_backfill import publish
+
+            publish(self.session, run, rows, self.repository)
+            return
         self._failure_stage = "normalization"
         collection.expected_total = len(rows)
         collection.captured_count = len(rows)

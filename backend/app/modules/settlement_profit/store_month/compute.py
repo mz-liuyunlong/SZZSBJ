@@ -100,6 +100,7 @@ class OrderLineIn:
     last_leg_cny: Decimal | None
     cost_total_cny: Decimal | None
     cost_total_usd: Decimal | None
+    line_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +163,7 @@ class StoreMonthInputs:
     fee_periods: FeePeriods | None = None
     ad_store_only: list[StoreSpend] = field(default_factory=list)
     wfs_snapshots: dict[str, str] = field(default_factory=dict)
+    offsite: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- 输出
@@ -221,6 +223,7 @@ class _Acc:
     cost_seen: bool = False
     incomplete: int = 0
     active: bool = False
+    offsite: Decimal = ZERO
 
 
 def _item_key(
@@ -246,6 +249,7 @@ def _store_profit(
     destinations: Mapping[str, Decimal],
     failed: bool,
     unknown: bool,
+    offsite: Decimal = ZERO,
 ) -> dict[str, Any]:
     """店铺实扣独立于商品归属。先核原始应付，再排除公司项和已含在头程的入仓费。"""
     ads = destinations.get("ad_diff", ZERO)
@@ -260,6 +264,7 @@ def _store_profit(
         "line_count": len(rows),
         "ads_charged_usd": str(-ads),
         "net_usd": str(net),
+        "offsite_promotion_usd": str(offsite),
         "excluded_rc_disposal_usd": str(rc),
     }
     if not rows or period.line_count != len(rows):
@@ -299,8 +304,8 @@ def _store_profit(
         "cost_usd": str(usd),
         "cost_cny": str(cny),
         "rate": str(period.rate),
-        "profit_usd": str(net - usd),
-        "profit_cny": str(net * period.rate - cny),
+        "profit_usd": str(net - usd + offsite),
+        "profit_cny": str((net + offsite) * period.rate - cny),
     }
 
 
@@ -832,6 +837,21 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 covered_by_period[period.key].add(channel)
                 ad_totals[period.key].setdefault(channel, ZERO)
 
+    # 独立费用只调整利润，不改变沃尔玛打款、销售占比或货本。
+    offsite_total: Counter[str] = Counter()
+    for pk, saved in inputs.offsite.items():
+        for entry in saved["items"].values():
+            value = Decimal(entry["parts"]["customPromotionFee"])
+            key = _item_key(entry["item_id"], entry["msku"], entry["sku"])
+            part = acc[key][pk]
+            part.active = True
+            part.offsite += value
+            offsite_total[pk] += value
+            for counts in (meta[key], period_meta[pk, key]):
+                for field_name in ("msku", "sku"):
+                    if not counts[field_name] and entry[field_name]:
+                        counts[field_name][entry[field_name]] += 1
+
     # 6. 商品行
     gaps_base = [GAP_DISPOSAL_VALUE, GAP_PACKING, GAP_LAYER2]
     if any(missing_days.values()) or unresolved:
@@ -872,6 +892,7 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
             # 保留各期元数据的票数和已投放渠道，单期更新后按相同规则合并。
             rollup_meta[pk].append(
                 {
+                    "offsite_usd": str(part.offsite),
                     "counts": {
                         k: list(v.items()) for k, v in period_meta.get((pk, key), {}).items()
                     },
@@ -937,7 +958,9 @@ def compute(inputs: StoreMonthInputs) -> StoreMonthOut:
                 dests,
                 status == "reconcile_failed",
                 period.key in unknown_types,
+                offsite_total[period.key],
             ),
+            "offsite_v1": inputs.offsite.get(period.key),
             "pending_count": pending_count[period.key],
             "by_destination": {k: str(v) for k, v in sorted(dests.items())},
             # 沃尔玛实际打款额：另用于店铺实扣核验，不改变原商品对平（方案 §9 第 4 条，做法乙）
@@ -1077,10 +1100,12 @@ def _item_out(
         incomplete += a.incomplete
         signed = sum((a.amounts.get(c, ZERO) for c in SIGNED_COLUMNS), ZERO)
         spend = sum((a.amounts.get(c, ZERO) for c in SPEND_COLUMNS), ZERO)
-        profit_usd += signed - spend - a.cost_total_usd
+        profit_usd += signed - spend - a.cost_total_usd + a.offsite
         if profit_cny is not None:
             profit_cny = (
-                None if rate is None else profit_cny + (signed - spend) * rate - a.cost_total_cny
+                None
+                if rate is None
+                else profit_cny + (signed - spend + a.offsite) * rate - a.cost_total_cny
             )
     real_rates = {r for r in rates if r is not None}
     if None in rates or not real_rates:
@@ -1160,6 +1185,7 @@ def merge_period_items(
             by_item[key][pk] = _Acc(
                 active=True,
                 amounts={c: Decimal(row[c]) for c in (*SIGNED_COLUMNS, *SPEND_COLUMNS)},
+                offsite=Decimal(info.get("offsite_usd", "0")),
                 quantity=Decimal(row["quantity"]),
                 purchase_cny=Decimal(row["purchase_cny"] or 0),
                 head_cny=Decimal(row["head_cny"] or 0),

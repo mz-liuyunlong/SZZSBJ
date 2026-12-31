@@ -1,7 +1,7 @@
 import WfsReportBackfillModal from "./components/WfsReportBackfillModal";
 import { CalendarOutlined } from "@ant-design/icons";
 import { adBackfillWindow, adReportTasks } from "@/pages/data-center/adReportTasks";
-import { Button, DatePicker, Input, Modal, Select, Spin, Typography, message } from "antd";
+import { Button, Checkbox, DatePicker, Input, Modal, Select, Spin, Typography, message } from "antd";
 import { useEffect, useMemo, useRef, useState, type Key } from "react";
 import PageShell from "@/components/page/PageShell";
 import type { NavigationPage } from "@/config/navigation";
@@ -311,7 +311,15 @@ function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
     }
     let reason = `手动触发同步：${task.taskName}`;
     let dates: [string, string] | undefined;
-    modalApi.confirm({
+    const isOffsite = task.interfaceKey === "wfsProfitOrder";
+    let store = "";
+    let revisit = false;
+    let mode = isOffsite ? "" : "normal";
+    const validScope = () => mode === "promotion" ? Boolean(store && dates)
+      : mode === "normal" && !store && !dates && !revisit;
+    const refreshScope = () => confirm.update({ okButtonProps: { disabled: !validScope() } });
+    const confirm = modalApi.confirm({
+      okButtonProps: { disabled: isOffsite },
       title: operationGuard.confirmTitle,
       content: (
         <div>
@@ -321,6 +329,14 @@ function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
           <Typography.Paragraph type="secondary">
             任务：{task.taskName}；接口：{task.interfaceName}
           </Typography.Paragraph>
+          {isOffsite && <div>
+            <Select style={{ width: "100%" }} placeholder="选择任务范围" onChange={v => { mode = v; refreshScope(); }}
+              options={[{value:"promotion",label:"单店补采站外推广费（按完整账期）"},{value:"normal",label:"常规同步（所有配置店铺）"}]} />
+            <Input placeholder="补采店铺代码，如 CN2501" onChange={e => { store = e.target.value.trim(); refreshScope(); }} />
+            <DatePicker.RangePicker onChange={(value, labels) => { dates = value ? labels : undefined; refreshScope(); }} />
+            <Checkbox onChange={e => { revisit = e.target.checked; refreshScope(); }}>随原定时任务回查至关账</Checkbox>
+            <Typography.Paragraph type="secondary">补采只查所选店铺的完整结算日期，费用变化将触发未关账月份重算。常规同步请留空。</Typography.Paragraph>
+          </div>}
           {adReportTasks.has(task.interfaceKey) && (
             <Typography.Paragraph>
               补数日期（洛杉矶，最多 31 天）。留空按配置同步，选择日期只补当前广告类型。
@@ -344,7 +360,11 @@ function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
       cancelText: "取消",
       onOk: async () => {
         try {
-          if (dates) {
+          if (isOffsite && !validScope()) {
+            void messageApi.warning("请选择任务范围。单店补采须填店铺和完整账期，常规同步请清空补采条件。");
+            return;
+          }
+          if (dates && !isOffsite) {
             try {
               adBackfillWindow(dates);
             } catch (error) {
@@ -356,6 +376,7 @@ function SyncTaskPage({ page, permissions = [] }: SyncTaskPageProps) {
             configId: task.configId!,
             reason,
             ...(dates ? { dates } : {}),
+            ...(mode === "promotion" ? { offsite: { store, revisit } } : {}),
           });
           void messageApi.success("已创建同步任务");
         } catch (reason_) {

@@ -169,7 +169,12 @@ def build(
     if income_view:
         income.attach_income(inputs, scratch)
     if platform_view:
-        platform_fees.attach_platform(session, inputs, scratch)
+        platform_fees.attach_platform(
+            session,
+            inputs,
+            scratch,
+            booked={k: r.detail.get("offsite_v1") for k, r in records.items() if r is not None},
+        )
         for detail in details.values():
             recorded = {fee_parts.key(r["item_id"], r["msku"]) for r in detail["period_items_v1"]}
             reference = detail[platform_fees.VERSION]

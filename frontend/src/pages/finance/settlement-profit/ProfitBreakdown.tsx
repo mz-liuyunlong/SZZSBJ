@@ -45,7 +45,7 @@ const profitNames: Record<string, string> = {
   mcf_fee_usd: "多渠道配送费", storage_fee_usd: "仓储费", transfer_fee_usd: "ITS调拨费",
   review_accelerator_usd: "评价加速器", other_wfs_service_usd: "其他 WFS 服务费",
   disposal_loss_usd: "弃置/移除费用", other_platform_fees_usd: "其他平台费用",
-  offsite: "站外广告", sem_usd: "站内 SEM", cost: "货本",
+  customPromotionFee: "站外推广费", offsite: "站外广告", sem_usd: "站内 SEM", cost: "货本",
 };
 
 export function ProfitDetails({ row, cur, net = false }: { row: ApiProfitRow; cur: Currency; net?: boolean }) {

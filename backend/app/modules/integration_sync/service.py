@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Mapping
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
@@ -305,6 +305,20 @@ class IntegrationSyncService:
                 retry_of=source.id,
                 idempotency_key=payload.idempotency_key,
             )
+        from . import offsite_backfill as offsite
+
+        saved = None
+        if source.idempotency_key.startswith(offsite.PREFIX):
+            saved = offsite.recheck(self.session, source, actor_ref)
+            payload = payload.model_copy(
+                update={
+                    "idempotency_key": offsite.key(
+                        source.config_id,
+                        actor_ref,
+                        f"{source.id}/{payload.idempotency_key or uuid4()}",
+                    )
+                }
+            )
         retry_window_start = source.window_start
         retry_window_end = source.window_end
         if source.provider == "lingxing" and source.interface_key == "walmartReturnOrderList":
@@ -324,7 +338,9 @@ class IntegrationSyncService:
             window_start=retry_window_start,
             window_end=retry_window_end,
         )
-        return self._persist_queued_run(run, actor_ref)
+        if saved:
+            offsite.bind(run, saved, self.session, actor_ref, retry_window_start, retry_window_end)
+        return self._persist_queued_run(run, actor_ref, offsite_scope=saved)
 
     def create_wfs_backfill(
         self,
@@ -975,6 +991,38 @@ class IntegrationSyncService:
         # 成本计价流水每次必须带窗口：手动同步也按最近 60 天，入队前定死，重试不漂移
         if trigger is TriggerType.MANUAL and is_wfs_settlement:
             window_start, window_end = wfs_settlement_rolling_window(utc_now(), get_settings())
+        from . import offsite_backfill as offsite
+
+        saved = None
+        if isinstance(payload, BackfillRequest) and (
+            payload.offsite_store is not None or payload.revisit or is_wfs_settlement
+        ):
+            if (
+                not is_wfs_settlement
+                or interface.handler_key != WFS_SETTLEMENT_V2_SPEC.handler_key
+                or not payload.offsite_store
+                or not window_start
+                or not window_end
+            ):
+                raise ApiError(code="OFFSITE_SCOPE_REQUIRED", status_code=422)
+            window_start = window_start.astimezone(UTC)
+            window_end = window_end.astimezone(UTC)
+            saved = offsite.plan(
+                self.session,
+                config.source_account_ref,
+                actor_ref,
+                payload.offsite_store,
+                window_start,
+                window_end,
+                payload.revisit,
+            )
+            payload = payload.model_copy(
+                update={
+                    "idempotency_key": offsite.key(
+                        config.id, actor_ref, payload.idempotency_key or uuid4()
+                    )
+                }
+            )
         if trigger is TriggerType.MANUAL and is_wfs_cost_flow:
             window_start, window_end = wfs_cost_valuation_rolling_window(utc_now())
         run = self._new_run(
@@ -990,7 +1038,11 @@ class IntegrationSyncService:
             window_start=window_start,
             window_end=window_end,
         )
-        return self._persist_queued_run(run, actor_ref, record_event=not is_productlist)
+        if saved:
+            offsite.bind(run, saved, self.session, actor_ref, window_start, window_end)
+        return self._persist_queued_run(
+            run, actor_ref, record_event=not is_productlist, offsite_scope=saved
+        )
 
     def _new_run(
         self,
@@ -1046,6 +1098,7 @@ class IntegrationSyncService:
         *,
         record_event: bool = True,
         wfs_targets: list["Target"] | None = None,
+        offsite_scope: dict | None = None,
     ) -> SyncRunCreated:
         if (
             run.id is not None
@@ -1083,7 +1136,7 @@ class IntegrationSyncService:
                         from_status=None,
                         to_status=RunStatus.QUEUED.value,
                         message_code="SYNC_RUN_QUEUED",
-                        safe_details=None,
+                        safe_details=offsite_scope,
                         occurred_at=utc_now(),
                         actor_ref=actor_ref,
                     )

@@ -107,8 +107,9 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await page.getByRole("columnheader", { name: /^其他平台费用/ }).first().hover();
   await expect(page.getByRole("tooltip").filter({ hasText: "customPromotionFee" })).toBeVisible();
   await first.getByText(/12\.00/).first().click();
-  const platform = page.locator(".ant-popover .sp-detail:visible").filter({ hasText: "其他平台费用（仅展示，不扣费）" });
+  const platform = page.locator(".ant-popover .sp-detail:visible").filter({ hasText: "其他平台费用明细" });
   await expect(platform).toContainText("75.00%");
+  await expect(platform).toContainText("站外推广费（已计入）");
   await expect(platform).toContainText("规则未定");
   await expect(page.getByText(/所选账期有库存弃置/)).toBeVisible();
   await expect(platform).toContainText("账期待核");

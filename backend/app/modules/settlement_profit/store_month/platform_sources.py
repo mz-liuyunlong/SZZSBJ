@@ -1,8 +1,9 @@
 """只读取已有领星 V2 结算采集。配送费事实表不会保留全部零销量交易。"""
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -44,6 +45,14 @@ order by scope_key,offset_value
 """)
 
 
+class PromotionRows(list[tuple]):
+    """Provenance used only for booked entries, without exposing the original payload."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.captured: dict[str, str] = {}
+
+
 def promotions(session: Session, store: str, days: set[date]) -> tuple[list[tuple], set[date]]:
     """每个结算日选一次最新完整采集。缺页、字段缺失不回退到过期金额。"""
     if not days:
@@ -73,21 +82,51 @@ def promotions(session: Session, store: str, days: set[date]) -> tuple[list[tupl
         )
         .order_by(Collection.finished_at.desc(), Collection.id.desc())
     )
+    from app.modules.integration_sync.models import IntegrationSyncRunEvent as Event
+
+    run = IntegrationSyncRun
+    proof = (
+        select(run)
+        .join(Event, Event.run_id == run.id)
+        .where(
+            run.source_account_ref == SOURCE_REF,
+            run.provider == "lingxing",
+            run.interface_key == "wfsProfitOrder",
+            run.status == "succeeded",
+            run.finished_at.is_not(None),
+            Event.event_type == "offsite_verified",
+            Event.safe_details["offsite_store"].astext == store,
+            run.window_start < max(days) + timedelta(days=1),
+            run.window_end >= min(days),
+        )
+    )
+    batches = list(session.scalars(query))
+    for row in session.scalars(proof):
+        batches.append(
+            SimpleNamespace(
+                run_id=row.id,
+                finished_at=row.finished_at,
+                window_start=row.window_start.date(),
+                window_end=row.window_end.date(),
+                captured_count=row.records_seen,
+                collection_status="verified",
+            )
+        )
+    rows = PromotionRows()
     remaining = set(days)
     missing = set()
     result: dict[str, tuple] = {}
     seen: dict[str, date] = {}
     conflicts = set()
-    for batch in session.scalars(query):
+    for batch in sorted(batches, key=lambda b: b.finished_at, reverse=True):
         selected = {day for day in remaining if batch.window_start <= day <= batch.window_end}
         if not remaining:
             break
         if not selected:
             continue
-        remaining -= selected
         if batch.collection_status != "verified":
-            missing.update(selected)
             continue
+        remaining -= selected
         records = session.execute(
             PAGES,
             {
@@ -128,8 +167,10 @@ def promotions(session: Session, store: str, days: set[date]) -> tuple[list[tupl
                 continue
             seen[uid] = day
             if value:
+                rows.captured[uid] = batch.finished_at.isoformat()
                 result[uid] = (day, (order or "").strip(), (msku or "").strip(), sku, value, uid)
-    return [result[k] for k in sorted(result.keys() - conflicts)], missing | remaining
+    rows.extend(result[k] for k in sorted(result.keys() - conflicts) if result[k][0] not in missing)
+    return rows, missing | remaining
 
 
 def packing(session: Session, store: str, days: set[date]) -> tuple[list[tuple], set[date]]:

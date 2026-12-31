@@ -9,6 +9,11 @@ const isOperationErrorLike = (value: unknown): value is OperationErrorLike => (
 );
 
 const operationCodeMessages: Record<string, string> = {
+  OFFSITE_SCOPE_REQUIRED: "请选择一个可访问的店铺和结算日期。",
+  OFFSITE_MONTH_LOCKED: "账单月份已关账或冻结，未执行补采。",
+  OFFSITE_WINDOW_INVALID: "请填写已结束的结算日期，单次最多 62 天。",
+  OFFSITE_FULL_PERIOD_REQUIRED: "请选择完整、连续的结算账期，检查起止日和账单是否已收齐。",
+  OFFSITE_SCOPE_CHANGED: "账期归属有变化，请重新选择店铺和日期。",
   WFS_REPORT_SELECTION_REQUIRED: "该运行缺少定向范围，请从 WFS 任务行重新选择店铺、报表和期间。",
   WFS_REPORT_RANGE_BLOCKED: "所选范围与在途任务冲突或需要人工复核，请重新预览。",
   SYNC_HANDLER_NOT_EXECUTABLE: "该接口暂未接入后台执行器，目前不能从前端直接执行真实同步。请使用服务器定时脚本或查看同步日志。",

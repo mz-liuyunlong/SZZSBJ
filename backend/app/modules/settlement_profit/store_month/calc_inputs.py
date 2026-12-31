@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-30.archive.1"  # 预留金只核对应付，不计入利润
+CALC_VERSION: Final = "2026-12-31.offsite.1"  # 站外推广费按结算日有符号入账

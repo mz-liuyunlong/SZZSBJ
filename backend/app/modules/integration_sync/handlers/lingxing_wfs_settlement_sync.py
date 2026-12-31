@@ -140,6 +140,8 @@ class LingxingWfsSettlementSyncHandler:
         run: IntegrationSyncRun,
         interface: IntegrationInterface,
     ) -> WfsSettlementSyncResult:
+        if run.idempotency_key.startswith("offsite-v1:"):
+            raise WfsSettlementSyncError("OFFSITE_V2_REQUIRED")
         config, policy = self._preflight(run, interface)
         if self._client is None:
             _require_wfs_runtime(self.settings)

@@ -1,6 +1,6 @@
 import { adBackfillWindow } from "@/pages/data-center/adReportTasks";
 import { describe, expect, it, vi } from "vitest";
-import { foldProductDetailDependencyRows, integrationRunDisplayStatus, listIntegrationSyncTasks, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
+import { createIntegrationSyncManualRun, foldProductDetailDependencyRows, integrationRunDisplayStatus, listIntegrationSyncTasks, moduleForInterface, taskNameForInterface, wooTaskDisplayName } from "@/pages/data-center/integrationSyncTaskApi";
 import { buildSyncScheduleViews } from "@/pages/data-center/syncTaskScheduleViews";
 import type { SyncTaskRow } from "@/pages/data-center/syncTaskTypes";
 
@@ -219,5 +219,20 @@ describe("独立广告任务", () => {
       window_end: "2026-03-08T23:59:59-07:00",
     });
     expect(() => adBackfillWindow(["2026-01-01", "2026-02-01"])).toThrow();
+  });
+});
+
+
+it("keeps finance replay scoped to one store and literal settlement dates", async () => {
+  request.mockClear();
+  const target = { store: "TEST01", revisit: true };
+  await expect(createIntegrationSyncManualRun("cfg", "test", undefined, target)).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce({ data: { id: "one" } });
+  await createIntegrationSyncManualRun("cfg", "test", ["2026-11-01", "2026-11-14"], target);
+  expect(request.mock.calls[0][0]).toBe("/api/integrations/sync-configs/cfg/backfill");
+  expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({
+    offsite_store: "TEST01", revisit: true, window_start: "2026-11-01T00:00:00Z",
+    window_end: "2026-11-14T23:59:59Z",
   });
 });
