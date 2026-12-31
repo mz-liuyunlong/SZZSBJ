@@ -1,11 +1,20 @@
 from datetime import UTC, date, datetime, timedelta
 
-from app.modules.new_products.ad_speed import _start, load_speed, speed_facts
+from app.modules.new_products.ad_speed import _start, campaign_day, load_speed, speed_facts
 from app.modules.new_products.evaluation_workflow import _ready
 from app.modules.new_products.testing_profit_projection import attach_testing_profit_facts
 
 START = date(2026, 11, 27)
 CUTOFF = date(2026, 12, 10)
+
+
+def test_name_suffix_year_rollover_and_invalid_dates():
+    cutoff = date(2027, 1, 3)
+    assert campaign_day("SKU-12.31", cutoff, cutoff) == date(2026, 12, 31)
+    assert campaign_day("SKU-1.2 ", date(2026, 12, 31), cutoff) == date(2027, 1, 2)
+    assert campaign_day("SKU-2025.12.11", cutoff, cutoff) == date(2025, 12, 11)
+    for name in ("SKU-2.29", "SKU-1.4", "SKU-12.11-copy", "SKU-123.11", "SKU", None):
+        assert campaign_day(name, cutoff, cutoff) is None
 
 
 def test_explicit_enabled_timestamp_or_first_detection_la():

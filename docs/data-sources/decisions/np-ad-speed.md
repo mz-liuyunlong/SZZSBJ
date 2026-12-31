@@ -6,9 +6,9 @@
 只调整出单速度及其对总分的贡献。保留首次可售、上架天数、其他分项、人工修正及已确认记录。沿用现有权限和数据范围。
 
 ## 数据源决策 · 负责人已确认
-核对基线 origin/main 68ed4db2。已用隔离测试数据核对。线上历史覆盖待验证。广告商品报文若含带时区的 firstEnabledAt，按首次开启时间换算。按账号、店铺、商品复用广告日报与扩展表，严格匹配广告主、业务日和来源行。订单来自 mart_daily_sales_item_day。
+核对基线 origin/main fe9fc87a。运营已确认优先使用广告活动名称末尾的月.日或年.月.日。按广告主、店铺、活动和账号关联 biz_ads_campaign_config，兼容商品报文 campaignName。缺年时取距离活动开始日最近的年份，缺少开始日时参考首次检测日。多个活动取最早有效名称日期。已用隔离测试数据核对。线上历史覆盖待验证。广告商品报文若含带时区的 firstEnabledAt，按首次开启时间换算。按账号、店铺、商品复用广告日报与扩展表，严格匹配广告主、业务日和来源行。订单来自 mart_daily_sales_item_day。
 - backend/app/modules/new_products/ad_catalog_models.py 中 biz_walmart_ad_item_history 记录广告商品、加入及观察时间。按广告主与店铺的确认映射、Item ID、活动、广告组、广告商品核实生效证据。加入、创建、首次同步均不能独立证明启用。
-- backend/app/modules/integration_sync/ad_campaign_data.py 的 start_date_la 属于活动。商品中途加入时不能直接套用。优先使用平台明确记录的商品实际启用时间。缺失时可选用历史首次观测到活动、组和商品同时开启且处于有效期的业务日，标明估算，可能偏晚。负责人已确认此替代方案，补充读取按账号、店铺、商品隔离的 mart_listing_ad_status_current 首次开启证据，并沿用历史快照。
+- backend/app/modules/integration_sync/ad_campaign_data.py 的 start_date_la 属于活动。商品中途加入时不能直接套用。无有效名称日期时优先使用平台明确记录的商品实际启用时间。缺失时可选用历史首次观测到活动、组和商品同时开启且处于有效期的业务日，标明估算，可能偏晚。负责人已确认此替代方案，补充读取按账号、店铺、商品隔离的 mart_listing_ad_status_current 首次开启证据，并沿用历史快照。
 - 无可靠记录显示待核实，明确未开显示待开广告，不按零分或到货日处理。不可用曝光或花费自行推算。
 - 订单沿用授权范围内的经营日数据。evaluation_workflow.py、mart_only_v4.py 和 mart_trust_finalize_v6.py 存在共用订单证据，需单独提供速度窗口，禁止整体替换首次可售日。scoring.py 使用 first_order_day 与 effective_orders_14d。需核实新窗口覆盖和测评可确认时间，避免提前定分。
 - 不引入页面实时外调。若需新增同步或字段，先按分层和字段标准核准来源、时区、唯一性和缺失语义。

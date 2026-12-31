@@ -25,6 +25,7 @@ function render(source: string, start: string | null, count: number | null) {
 describe("新品出单速度", () => {
   it("标明开启时间来源并使用独立订单数", () => {
     const observed = render("observed", "2026-11-27", 1);
+    expect(render("campaign_name", "2026-12-11", 1)).toContain("广告名称日期");
     expect(observed).toContain("首次检测到广告开启");
     expect(observed).toContain("2026-11-27");
     expect(observed).toContain("第1天");

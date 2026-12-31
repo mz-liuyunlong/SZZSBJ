@@ -205,7 +205,8 @@ export default function NewProductDimensionEvidence({
       <div className="np-evidence-visual-content">
         {dimension === "speed" && adWindow && (
           <div className="np-evidence-visual-explanation">
-            {raw.speed_start_source === "exact" ? "广告开启" : "首次检测到广告开启"}
+            {raw.speed_start_source === "campaign_name" ? "广告名称日期" :
+              raw.speed_start_source === "exact" ? "广告开启" : "首次检测到广告开启"}
             {" "}{String(raw.speed_start_la)} 起算
             {(facts.elapsedDays ?? 0) < 14 ? "（观察中）" : ""}
           </div>

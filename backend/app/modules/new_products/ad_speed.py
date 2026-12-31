@@ -1,6 +1,7 @@
 """Independent, LA-calendar order-speed evidence for the existing scoring workflow."""
 
 import json
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -23,7 +24,7 @@ _STARTS = text(
     _WANTED
     + """
 , observations AS (
- SELECT w.*,h.source_observed_at AS seen,h.payload_json AS payload
+ SELECT w.*,h.advertiser_id,h.campaign_id,h.source_observed_at AS seen,h.payload_json AS payload
  FROM wanted w JOIN biz_walmart_ad_account_store_mapping m
  ON m.source_account_ref=w.account AND m.store_id=w.store AND m.mapping_status='confirmed'
  JOIN biz_walmart_ad_item_history h ON h.advertiser_id=m.advertiser_id AND h.item_id=w.item
@@ -31,7 +32,7 @@ _STARTS = text(
  AND NOT EXISTS (SELECT 1 FROM biz_walmart_ad_account_store_mapping other
      WHERE other.advertiser_id=m.advertiser_id AND other.source_account_ref<>w.account)
  UNION ALL
- SELECT w.*,e.source_observed_at,e.payload_json
+ SELECT w.*,d.advertiser_id,d.campaign_id,e.source_observed_at,e.payload_json
  FROM wanted w JOIN fact_walmart_ad_item_sp_daily d
  ON d.source_account_ref=w.account AND d.store_id=w.store AND d.item_id=w.item
  JOIN fact_walmart_ad_item_sp_daily_ext e
@@ -41,18 +42,24 @@ _STARTS = text(
  WHERE d.business_date_la<=:cutoff
 )
 SELECT account,store,item,min(seen) FILTER (WHERE enabled) AS seen,
-       payload->>'firstEnabledAt' AS exact_time, max(seen) AS reported_at
+       payload->>'firstEnabledAt' AS exact_time, max(seen) AS reported_at,
+       campaign_name, start_date_la, payload->>'campaignName' AS item_campaign_name
 FROM (
- SELECT *,lower(trim(payload->>'campaignStatus')) IN ('enabled','live')
+ SELECT o.*,c.campaign_name,c.start_date_la,
+ lower(trim(payload->>'campaignStatus')) IN ('enabled','live')
  AND lower(trim(payload->>'adGroupStatus'))='enabled'
  AND lower(trim(payload->>'adStatus'))='enabled'
  AND lower(trim(payload->>'reviewStatus'))='approved' AS enabled
- FROM observations WHERE seen < :until
+ FROM observations o LEFT JOIN biz_ads_campaign_config c
+ ON c.source_account_ref=o.account AND c.store_id=o.store AND c.advertiser_id=o.advertiser_id
+ AND c.campaign_id=o.campaign_id AND c.ad_type='SP' AND c.observed_at < :until
+ WHERE seen < :until
 ) scoped
-GROUP BY account,store,item,payload->>'firstEnabledAt'
+GROUP BY account,store,item,advertiser_id,campaign_id,payload->>'firstEnabledAt',
+         campaign_name,start_date_la,payload->>'campaignName'
 HAVING bool_or(enabled) OR payload->>'firstEnabledAt' IS NOT NULL
 UNION ALL
-SELECT w.*,e.seen,NULL,e.seen
+SELECT w.*,e.seen,NULL,e.seen,NULL,NULL,NULL
 FROM wanted w JOIN mart_listing_ad_status_current s
  ON s.source_account_ref=w.account AND s.store_id=w.store AND s.item_id=w.item
 CROSS JOIN LATERAL (SELECT coalesce(
@@ -83,6 +90,31 @@ FROM wanted w JOIN mart_daily_sales_item_day d
  ON d.source_account_ref=w.account AND d.store_id=w.store AND d.item_id=w.item
  AND d.business_date_la BETWEEN w.start_day AND least(w.start_day+13,:cutoff)
 """)
+
+
+_NAME_DATE = re.compile(r"(?<![\d.])(?:(20\d{2})\.)?(\d{1,2})\.(\d{1,2})$")
+
+
+def campaign_day(name, anchor: date, cutoff: date) -> date | None:
+    """Names encode a business date, not a UTC timestamp. Resolve Dec/Jan near launch."""
+    match = _NAME_DATE.search((name or "").strip())
+    if not match:
+        return None
+    year, month, day = match.groups()
+    if not year:
+        # Choose the year before calendar validation so an invalid Feb 29
+        # cannot silently jump to a nearby leap year.
+        try:
+            reference = date(2000, int(month), int(day))
+        except ValueError:
+            return None
+        gap = (reference - anchor.replace(year=2000)).days
+        year = anchor.year + (gap < -183) - (gap > 183)
+    try:
+        start = date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+    return start if start <= cutoff else None
 
 
 def _start(seen: datetime | None, exact_time: str | None, reported_at: datetime | None = None):
@@ -135,15 +167,22 @@ def load_speed(source, target, keys, cutoff, watermarks=None):
         until=datetime.combine(cutoff + timedelta(days=1), datetime.min.time(), LA),
     )
     starts = {}
+    named = {}
     for row in source.execute(_STARTS, params).mappings():
         key = row["account"], row["store"], row["item"]
         candidate = _start(row["seen"], row["exact_time"], row.get("reported_at"))
         if not candidate:
             continue
         starts[key] = min(starts.get(key, candidate), candidate)
+        anchor = row.get("start_date_la") or candidate[0]
+        for field in ("campaign_name", "item_campaign_name"):
+            day = campaign_day(row.get(field), anchor, cutoff)
+            if day:
+                named[key] = min(named.get(key, day), day)
+                break
     # Keep the original observation when a later refresh replaces current status.
     for row in target.execute(_PREVIOUS, params).mappings():
-        if row["origin"] not in ("exact", "observed"):
+        if row["origin"] not in ("exact", "observed", "campaign_name"):
             continue
         try:
             day = date.fromisoformat(row["day"])
@@ -151,8 +190,12 @@ def load_speed(source, target, keys, cutoff, watermarks=None):
             continue
         if day <= cutoff:
             key = row["account"], row["store"], row["item"]
+            if row["origin"] == "campaign_name":
+                named[key] = min(named.get(key, day), day)
+                continue
             candidate = day, row["origin"]
             starts[key] = min(starts.get(key, candidate), candidate)
+    starts.update({key: (day, "campaign_name") for key, day in named.items()})
     daily = defaultdict(list)
     if starts:
         params["wanted"] = json.dumps(
