@@ -15,6 +15,7 @@ from app.modules.product_management.models import (
     ProductManagementPricingCurrent,
     ProductPricingRecalculationRun,
     ProductPricingRuleVersion,
+    ProductSalesSpec,
     UserTableView,
 )
 from app.modules.products.models import Product, ProductPlatformListing
@@ -34,6 +35,7 @@ type ProductManagementProjection = tuple[
     ProductManagementPricingCurrent | None,
     ProductPricingRuleVersion | None,
     LingxingSkuProductImage | None,
+    str | None,
 ]
 
 
@@ -72,6 +74,19 @@ class ProductManagementRepository:
 
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    @staticmethod
+    def _with_spec(statement):
+        return statement.outerjoin(
+            ProductSalesSpec,
+            and_(
+                ProductSalesSpec.identity_id == LingxingSkuIdentity.id,
+                ProductSalesSpec.source_account_ref == LingxingSkuIdentity.source_account_ref,
+                ProductSalesSpec.sku
+                == func.coalesce(Product.sku, LingxingSkuIdentity.lingxing_sku_code),
+                ProductSalesSpec.revoked_at.is_(None),
+            ),
+        ).add_columns(ProductSalesSpec.value)
 
     def list_projections(
         self,
@@ -134,7 +149,8 @@ class ProductManagementRepository:
             sort_columns[sort_by].desc() if sort_order == "desc" else sort_columns[sort_by].asc()
         )
         rows = self.session.execute(
-            statement.order_by(nulls_last(direction), LingxingSkuIdentity.id)
+            self._with_spec(statement)
+            .order_by(nulls_last(direction), LingxingSkuIdentity.id)
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).all()
@@ -293,7 +309,7 @@ class ProductManagementRepository:
         self, sku_id: UUID, account_refs: frozenset[str]
     ) -> ProductManagementProjection | None:
         row = self.session.execute(
-            self._projection().where(
+            self._with_spec(self._projection()).where(
                 LingxingSkuIdentity.id == sku_id,
                 LingxingSkuIdentity.source_account_ref.in_(account_refs),
                 LingxingSkuIdentity.is_active.is_(True),
@@ -737,7 +753,7 @@ class ProductManagementRepository:
             select(func.count()).select_from(statement.order_by(None).subquery())
         )
         rows = self.session.execute(statement.order_by(LingxingSkuIdentity.id).limit(limit)).all()
-        return [tuple(row) for row in rows], int(total or 0)
+        return [(*row, None) for row in rows], int(total or 0)
 
     def get_recalculation_run(
         self,

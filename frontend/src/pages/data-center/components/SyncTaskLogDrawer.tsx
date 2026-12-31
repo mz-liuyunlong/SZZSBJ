@@ -884,7 +884,9 @@ function SyncTaskLogDrawer({
                           label: "数据量",
                           children: wfs
                             ? `新建 ${detailLog.total ?? 0} 份，投递 ${detailLog.recordsWritten ?? 0} 步`
-                            : `读取 ${detailLog.total ?? 0} 条，写入 ${detailLog.recordsWritten ?? "—"} 条`,
+                            : task?.interfaceKey === "productSalesSpec"
+                              ? `同步 ${detailLog.total ?? 0} 个 SKU，更新 ${detailLog.recordsWritten ?? 0} 个 SKU`
+                              : `读取 ${detailLog.total ?? 0} 条，写入 ${detailLog.recordsWritten ?? "—"} 条`,
                         },
                         {
                           key: "error",

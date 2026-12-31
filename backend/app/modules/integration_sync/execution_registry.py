@@ -53,6 +53,7 @@ EXECUTION_FAMILIES: dict[tuple[str, str], str] = {
     ("internal", "listingLifecycleGrade"): "listing_lifecycle_grade",
     ("internal", "baseDataOperatingLinkage"): "base_data_linkage",
     ("feishu", "financeApprovalInstances"): "feishu",
+    ("walmart", "productSalesSpec"): "sales_spec",
     ("walmart", "walmartAdsBilling"): "ads_billing",
     ("walmart", "walmartSemAds"): "walmart_sem",
     # 财务 · WFS 费用报表自动拉取（WF-1）：每 5 分钟排期 + 投步骤，本身不调沃尔玛

@@ -187,9 +187,10 @@ class ProductManagementService:
         items = [
             item.model_copy(
                 update={
+                    "sales_spec": row[7],
                     "development_date": development_dates.get(
                         (row[0].source_account_ref, row[0].id)
-                    )
+                    ),
                 }
             )
             for row, item in zip(rows, items, strict=True)
@@ -269,7 +270,7 @@ class ProductManagementService:
         include_costs: bool,
     ) -> ProductManagementDetailData:
         row = self._require_projection(sku_id, account_refs)
-        identity, product, current, profile, pricing, _, _ = row
+        identity, product, current, profile, pricing, _, _ = row[:7]
         tags = (
             self.repository.list_internal_tags([product.id], datetime.now(UTC)).get(product.id, [])
             if product is not None
@@ -292,6 +293,7 @@ class ProductManagementService:
             self.session, [(identity.source_account_ref, identity.id)]
         ).get((identity.source_account_ref, identity.id))
         return ProductManagementDetailData(
+            sales_spec=row[7],
             development_date=development_date,
             sku_id=identity.id,
             core=(
@@ -811,7 +813,7 @@ class ProductManagementService:
         include_costs: bool,
     ) -> PricingBreakdownRead:
         row = self._require_projection(sku_id, account_refs)
-        identity, _, current, profile, pricing, _, _ = row
+        identity, _, current, profile, pricing, _, _ = row[:7]
         images = [] if current is None else self.repository.list_images(current.source_snapshot_id)
         now = datetime.now(UTC)
         rule = self.repository.get_effective_rule(now, identity.source_account_ref)
@@ -887,7 +889,7 @@ class ProductManagementService:
         actor_ref: str,
         calculation_rule_override: PricingRule | None = None,
     ) -> int:
-        identity, product, current, profile, existing, _, _ = row
+        identity, product, current, profile, existing, _, _ = row[:7]
         assert product is not None
         calculation_rule = (
             calculation_rule_override
@@ -1154,7 +1156,7 @@ class ProductManagementService:
         calculation_rule_version: str = "sku-pricing-defaults-v1",
         image_urls: MediaImageUrls | None = None,
     ) -> ProductManagementListItem:
-        identity, product, current, profile, pricing, _, image = row
+        identity, product, current, profile, pricing, _, image = row[:7]
         calculation = calculation or ProductManagementService._sku_pricing_calculation(
             current, profile, image_count, SkuPricingRule()
         )

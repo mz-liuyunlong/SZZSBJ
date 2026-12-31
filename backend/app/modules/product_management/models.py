@@ -28,6 +28,27 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class ProductSalesSpec(Base):
+    """A retained row (including manual blanks and withdrawals) blocks re-import."""
+
+    __tablename__ = "manual_product_sales_specs"
+    identity_id: Mapped[UUID] = mapped_column(
+        ForeignKey("dwd_lingxing_sku_identity_index.id"), primary_key=True
+    )
+    source_account_ref: Mapped[str] = mapped_column(String(128))
+    sku: Mapped[str] = mapped_column(Text)
+    value: Mapped[str | None] = mapped_column(Text)
+    original_value: Mapped[str | None] = mapped_column(Text)
+    origin: Mapped[str] = mapped_column(String(16), default="manual")
+    evidence: Mapped[str] = mapped_column(String(64))
+    batch_id: Mapped[UUID] = mapped_column(index=True)
+    actor: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[str | None] = mapped_column(Text)
+
+
 class ManualProductTag(Base):
     __tablename__ = "manual_product_tags"
     __table_args__ = (UniqueConstraint("tag_key"),)

@@ -288,6 +288,7 @@ const chineseTaskNames: Record<string, string> = {
 };
 
 const chineseInterfaceNames: Record<string, string> = {
+  productSalesSpec: "沃尔玛商品规格补缺",
   getSellerList: "领星店铺列表接口",
   walmartListingList: "沃尔玛 Listing 列表接口",
   saleStatPageList: "沃尔玛销售统计接口",
@@ -312,6 +313,9 @@ const chineseInterfaceNames: Record<string, string> = {
 };
 
 const descriptionForInterface = (item: InterfaceDto) => {
+  if (item.interface_key === "productSalesSpec") {
+    return "只补缺失的销售规格，跳过已有值、人工修改和撤回记录。同步和更新均按本地 SKU 去重。";
+  }
   if (item.interface_key === "listingLifecycleGrade") {
     return "按 Listing 规则配置时间执行：先生命周期、再评级；数据证据不足不发布。";
   }

@@ -370,6 +370,15 @@ function ProductManagementTable({
       ),
     });
 
+  // Keep the new field visible for existing saved column layouts too.
+  const nameIndex = columns.findIndex((column) => column.key === "productName");
+  columns.splice(nameIndex + 1, 0, {
+    key: "salesSpec",
+    title: "销售规格",
+    width: 190,
+    render: (_, row) => <span>{row.salesSpec ?? empty}</span>,
+  });
+
   const scrollX = columns.reduce((sum, column) => sum + Number(column.width ?? 112), 56);
 
   const displayColumns = columns.map((column) => {

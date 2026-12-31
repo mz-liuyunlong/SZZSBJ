@@ -11,6 +11,7 @@ import type {
 interface BackendTag { key: string; label: string; color: string | null }
 interface BackendListItem {
   development_date?: string | null;
+  sales_spec?: string | null;
   sku_id: string;
   sku: string | null;
   product_name: string | null;
@@ -56,6 +57,7 @@ interface BackendListItem {
 }
 
 interface BackendDetail {
+  sales_spec?: string | null;
   development_date?: string | null;
   sku_id: string;
   core: {
@@ -302,6 +304,7 @@ export const toProductManagementRow = (item: BackendListItem): ProductManagement
   customsNameEn: null,
   packageSpec: null,
   cartonSpec: null,
+  salesSpec: item.sales_spec ?? null,
   productSpec: null,
   grossWeightKg: null,
   netWeightKg: null,
@@ -454,6 +457,7 @@ export async function getProductManagementSku(
       detail.box_width_cm,
       detail.box_height_cm,
     ) : null,
+    salesSpec: response.data.sales_spec === undefined ? row.salesSpec : response.data.sales_spec,
     productSpec: detail ? dimensions(
       detail.product_length_cm,
       detail.product_width_cm,

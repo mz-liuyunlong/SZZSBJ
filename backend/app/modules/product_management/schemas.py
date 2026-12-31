@@ -256,6 +256,7 @@ class SourceTagRead(StrictSchema):
 
 
 class ProductManagementListItem(StrictSchema):
+    sales_spec: str | None = None
     development_date: datetime | None = None
     # SZZSBJ_NP_PURCHASE_TABLE_IDENTITY_AMOUNT_V5: account-scoped identity
     source_account_ref: str | None = None
@@ -477,6 +478,7 @@ class PricingBreakdownRead(StrictSchema):
 
 
 class ProductManagementDetailData(StrictSchema):
+    sales_spec: str | None = None
     development_date: datetime | None = None
     sku_id: UUID
     core: ProductCoreRead | None
