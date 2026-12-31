@@ -15,7 +15,11 @@ from sqlalchemy import create_engine, text
 from app.db.base import Base
 from app.db.model_registry import register_productlist_sync_models
 from tests.db.domestic_postgresql_support import admin_url, create_database, drop_database
-from tests.db.test_domestic_chain_postgresql import _alembic, _version
+from tests.db.test_domestic_chain_postgresql import (
+    _alembic,
+    _version,
+    project_legacy_allocation_balance,
+)
 
 NEW = (
     "ops_domestic_packing_materials",
@@ -167,6 +171,7 @@ def test_downgrade_refuses_when_boxes_use_materials(monkeypatch):
         try:
             with Session(engine) as db:
                 account, order, _box, _lines = seed(db)
+                project_legacy_allocation_balance(db)
                 scope = frozenset({account})
                 carton = db.scalar(
                     sa.select(PackingMaterial).where(

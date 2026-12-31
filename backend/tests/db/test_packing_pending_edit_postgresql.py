@@ -19,6 +19,7 @@ from app.modules.pmc_domestic.packing_models import (
     PackingEvent,
     PackingOrder,
     PackingPendingEdit,
+    PackingRelease,
 )
 from app.modules.pmc_domestic.packing_rules import listing_version
 from app.modules.pmc_domestic.packing_schemas import (
@@ -82,6 +83,7 @@ def test_0062_preserves_data_and_supports_atomic_draft_approval(start):
             # test_domestic_chain_postgresql, later ones are listed here.
             assert tables == set(DOMESTIC_TABLES) | {
                 PackingPendingEdit.__tablename__,
+                PackingRelease.__tablename__,
                 PackingMaterial.__tablename__,
                 PackingMaterialPrice.__tablename__,
                 PackingLaborRate.__tablename__,
@@ -90,6 +92,9 @@ def test_0062_preserves_data_and_supports_atomic_draft_approval(start):
                 PackingFeeReviewEvent.__tablename__,
             }
             require_domestic_table(conn, PackingPendingEdit.__table__)
+            assert "reconciled_qty" in {
+                col["name"] for col in sa.inspect(conn).get_columns(PackingAllocation.__tablename__)
+            }
         _exercise_draft_decision(engine)
         _exercise_split_draft(engine)
         repeated = _alembic(url, database, "head")
