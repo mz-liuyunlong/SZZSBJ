@@ -112,7 +112,10 @@ def _manual(
     service.repository.find_run_by_idempotency.return_value = None
     captured: dict[str, Any] = {}
 
-    def persist(run: Any, actor_ref: str, record_event: bool = True) -> str:
+    def persist(
+        run: Any, actor_ref: str, record_event: bool = True, *, offsite_scope: dict | None = None
+    ) -> str:
+        assert offsite_scope is None
         captured["run"] = run
         return "queued"
 

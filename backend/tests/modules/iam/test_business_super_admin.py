@@ -276,4 +276,12 @@ def test_pending_wfs_mine_does_not_require_previous_reviewer(admin):
     for call in session.execute.call_args_list:
         sql = str(call.args[0])
         assert "c.archive_reviewed_by=:actor" not in sql
-        assert ("and c.archive_requested_by is distinct from :actor" in sql) is (not admin)
+        params = call.args[1]
+        assert params["actor"] == "17"
+        assert params["is_admin"] is admin
+        assert params["view_all"] is admin
+        assert params["wfs_reviewer"] is True
+        assert (
+            "(:view_all or (:is_admin or (:wfs_reviewer and c.archive_requested_by "
+            "is distinct from :actor)))" in " ".join(sql.split())
+        )
