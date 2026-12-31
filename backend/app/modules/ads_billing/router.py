@@ -1,4 +1,4 @@
-"""Bounded, single-device pilot. The job only targets the isolated CN2501 scope."""
+"""Bounded, single-device pilot. The job only targets the configured pilot scope."""
 
 import json
 import os

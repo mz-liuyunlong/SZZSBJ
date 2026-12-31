@@ -5,14 +5,15 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from .billing_config import ADVERTISER, STORE
+from .billing_config import ADVERTISERS as ADVERTISERS
+from .billing_config import REF as REF
 
 KEY = "walmartAdsBilling"
 HANDLER = "walmart.ads_billing.v1"
-REF = "pilot:CN2501"
 PATH = "/api/ads/billing/device/claim"
-STORE = "CN2501"
-ADVERTISER = "497124"
 
 Money = Annotated[Decimal, Field(max_digits=18, decimal_places=4, ge=0)]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
@@ -50,18 +51,6 @@ class Invoice(Header):
     lines: list[Line] = Field(min_length=1, max_length=5000)
 
 
-ADVERTISERS = {
-    "CN2501": "497124",
-    "CN2601": "571910",
-    "CN2602": "574861",
-    "CN2603": "583087",
-    "HK2612": "583324",
-    "HK2613": "584494",
-    "HK2614": "585251",
-    "HK2615": "585910",
-}
-
-
 class StoreBatch(Strict):
     store_code: str
     advertiser_id: Identifier
@@ -72,8 +61,8 @@ class StoreBatch(Strict):
 
 class Batch(Strict):
     source: Literal["live", "windows_export"] = "live"
-    advertiser_id: Literal["497124"]
-    store_code: Literal["CN2501"]
+    advertiser_id: Identifier
+    store_code: str
     currency_code: Literal["USD"]
     captured_at: AwareDatetime
     start: date
@@ -81,6 +70,20 @@ class Batch(Strict):
     # Independent subwindow reads detect a truncated full response even when total=0.
     verified_ids: list[Identifier] = Field(min_length=1, max_length=500)
     invoices: list[Invoice] = Field(min_length=1, max_length=500)
+
+    @field_validator("advertiser_id")
+    @classmethod
+    def assigned_account(cls, value: str) -> str:
+        if value != ADVERTISER:
+            raise ValueError("Unexpected pilot advertiser")
+        return value
+
+    @field_validator("store_code")
+    @classmethod
+    def assigned_store(cls, value: str) -> str:
+        if value != STORE:
+            raise ValueError("Unexpected pilot store")
+        return value
 
 
 class Receipt(Strict):

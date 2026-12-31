@@ -147,10 +147,70 @@ def test_production_store_mapping_rejects_ambiguity(
         loader, "get_settings", lambda: SimpleNamespace(app_env=loader.AppEnvironment.PRODUCTION)
     )
     db = MagicMock()
-    row = SimpleNamespace(store_id="123", currency_code=store_currency)
+    row = SimpleNamespace(store_id="123", confirmed_store="123", currency_code=store_currency)
     db.execute.return_value.all.return_value = [row]
     assert loader.resolve_store(db, "CN2501") == ("ads:CN2501", "123")
-    for rows in ([], [row, row], [SimpleNamespace(store_id="pilot:CN2501", currency_code="USD")]):
+    for rows in (
+        [],
+        [SimpleNamespace(store_id="123", confirmed_store=None)],
+        [SimpleNamespace(store_id="123", confirmed_store="999")],
+        [row, row],
+        [SimpleNamespace(store_id="pilot:CN2501", currency_code="USD")],
+    ):
         db.execute.return_value.all.return_value = rows
         with pytest.raises(ValueError, match="mapping"):
             loader.resolve_store(db, "CN2501")
+
+
+def test_dynamic_accounts(tmp_path, monkeypatch):
+    import json
+
+    from app.modules.ads_billing.billing_config import load_accounts
+
+    config = tmp_path / "accounts.json"
+    monkeypatch.setenv("SZZSBJ_ADS_BILLING_ACCOUNTS_FILE", str(config))
+    accounts = {"HK9901": "001", "CN9902": "002"}
+    config.write_text(json.dumps({"pilot": "HK9901", "accounts": accounts}))
+    assert load_accounts() == (accounts, "HK9901")
+    for invalid in (
+        {},
+        {"HK9901": 1},
+        {"CN9902": "001"},
+        {"HK9901": "001", "CN9902": "001"},
+        {"HK9901": "001", "CN2502": "002"},
+        {"HK9901": "abc"},
+    ):
+        config.write_text(json.dumps({"pilot": "HK9901", "accounts": invalid}))
+        with pytest.raises(ValueError, match="ADS_BILLING_CONFIG_INVALID"):
+            load_accounts()
+    config.write_text('{"pilot":"HK9901","accounts":{"HK9901":"1","HK9901":"2"}}')
+    with pytest.raises(ValueError, match="ADS_BILLING_CONFIG_INVALID"):
+        load_accounts()
+
+
+def test_custom_pilot_matches_windows_and_api(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    config = tmp_path / "accounts.json"
+    config.write_text('{"pilot":"HK9901","accounts":{"HK9901":"001","CN9902":"002"}}')
+    monkeypatch.setenv("SZZSBJ_ADS_BILLING_ACCOUNTS_FILE", str(config))
+    backend = Path(__file__).resolve().parents[1]
+    probe = """
+import sys
+from app.modules.ads_billing import schemas
+sys.path.insert(0, sys.argv[1])
+import ziniao
+assert schemas.REF == "pilot:HK9901"
+assert schemas.STORE == ziniao.STORE == "HK9901"
+assert schemas.ADVERTISER == ziniao.ADV == "001"
+assert schemas.Claim.model_fields["advertiser_id"].default == "001"
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", probe, str(backend.parent / "scripts/ads_billing")],
+        cwd=backend,
+        env=os.environ.copy(),
+        check=True,
+    )

@@ -57,16 +57,26 @@ def official_store(db: Session, code: str) -> tuple[str, str]:
         raise ValueError("store mapping")
     matches = db.execute(
         text("""
-        SELECT store_id FROM dim_lingxing_stores
+        SELECT store_id,
+            (SELECT m.store_id FROM biz_walmart_ad_account_store_mapping m
+             JOIN dim_walmart_advertisers a USING (source_account_ref, advertiser_id)
+             WHERE m.source_account_ref='primary' AND m.advertiser_id=:adv
+               AND m.mapping_status='confirmed'
+               AND (a.store_id IS NULL OR a.store_id=m.store_id)) AS confirmed_store
+        FROM dim_lingxing_stores
         WHERE source_account_ref='primary'
         AND (lower(platform_code)='walmart' OR lower(platform_code_raw)='walmart'
              OR lower(platform_name_raw) IN ('walmart','沃尔玛'))
         AND btrim(store_name) LIKE :prefix
     """),
-        {"prefix": code + "-%"},
+        {"prefix": code + "-%", "adv": ADVERTISERS[code]},
     ).all()
     # The dimension identifies the store. Billing currency belongs to the ad account.
-    if len(matches) != 1 or not matches[0].store_id.isdecimal():
+    if (
+        len(matches) != 1
+        or not matches[0].store_id.isdecimal()
+        or matches[0].confirmed_store != matches[0].store_id
+    ):
         raise ValueError("store mapping")
     return "ads:" + code, matches[0].store_id
 
