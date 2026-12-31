@@ -1,5 +1,7 @@
 """Offline V3 collection and artifact recovery, no token or real API."""
 
+import csv
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -215,3 +217,102 @@ def test_inventory_gtin_from_unique_item_only(case, monkeypatch, nested):
         "01234567890121",
         "01234567890123",
     ]
+
+
+def _stock_row(offer, sku, inbound):
+    return {
+        "itemInformation": {
+            "sku": sku,
+            "offerID": offer,
+            "itemID": "test-item",
+            "gtin": "01234567890123",
+        },
+        "inventoryData": {
+            "publishingStatus": "Published" if inbound else "WFS Ineligible",
+            "inboundUnits": inbound,
+            "availableUnits": 0,
+        },
+    }
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_distinct_offers_preserve_stock_without_repeating_movements(case, monkeypatch, resume):
+    gateway, args = case
+    args["operations"] = ("wfs_inventory", "inventory_log")
+    monkeypatch.setattr(pipeline, "_inputs", lambda *a: [("test-item", ""), ("test-item", "")])
+    rows = [_stock_row("offer-a", "shared", 20), _stock_row("offer-b", "shared", 0)]
+    gateway.call.side_effect = [
+        reply({"inventory": rows[:1]}, headers={"totalCount": 2}),
+        *([TimeoutError()] if resume else []),
+        reply({"inventory": rows[1:]}, headers={"totalCount": 2}),
+        reply({"inventoryLog": [{"id": 123, "changedUnits": 20}]}),
+    ]
+    if resume:
+        with pytest.raises(DispatchRejected, match="REQUEST_FAILED"):
+            pipeline.collect_store_read_only(**args)
+    pipeline.collect_store_read_only(**args, recover=resume)
+    root = args["archive_root"]
+    raw = root / args["store_code"] / args["run_id"] / "raw/wfs_inventory.jsonl"
+    assert [
+        json.loads(line)["body"]["payload"]["inventory"][0] for line in raw.read_text().splitlines()
+    ] == rows
+    (stock_file,) = (root / "daily").rglob("wfs_inventory.csv")
+    with stock_file.open(encoding="utf-8-sig", newline="") as fh:
+        stock = list(csv.DictReader(fh))
+    assert [(r["itemInformation.offerID"], r["inventoryData.inboundUnits"]) for r in stock] == [
+        ("offer-a", "20"),
+        ("offer-b", "0"),
+    ]
+    assert sum(int(r["inventoryData.inboundUnits"]) for r in stock) == 20
+    assert [
+        c.kwargs["params"]["gtin"]
+        for c in gateway.call.call_args_list
+        if c.args[1] == "inventory_log"
+    ] == ["01234567890123"]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "sku"),
+    [
+        ("offer-a", "offer-a", "different"),
+        ("offer-a", "offer-a", "shared"),
+        ("offer-a", None, "shared"),
+        ("", "offer-b", "shared"),
+    ],
+)
+def test_offer_overlap_or_ambiguous_sku_blocks_publication(case, first, second, sku, resume):
+    gateway, args = case
+    args["operations"] = ("wfs_inventory",)
+    gateway.call.side_effect = [
+        reply({"inventory": [_stock_row(first, "shared", 20)]}, headers={"totalCount": 2}),
+        *([TimeoutError()] if resume else []),
+        reply({"inventory": [{"offerId": second, "sku": sku}]}, headers={"totalCount": 2}),
+    ]
+    if resume:
+        with pytest.raises(DispatchRejected, match="REQUEST_FAILED"):
+            pipeline.collect_store_read_only(**args)
+    with pytest.raises(DispatchRejected, match="REMOTE_PAGE_IDENTITY_INVALID"):
+        pipeline.collect_store_read_only(**args, recover=resume)
+    assert not (args["archive_root"] / "daily").exists()
+    assert not (args["archive_root"] / args["store_code"] / args["run_id"]).exists()
+
+
+@pytest.mark.parametrize("invalid", [False, {}, ["offer"], 1.5])
+def test_invalid_offer_cannot_override_sku(invalid):
+    with pytest.raises(DispatchRejected, match="REMOTE_PAGE_IDENTITY_INVALID"):
+        pipeline._inventory_fields(_stock_row(invalid, "shared", 0))
+
+
+def test_inventory_fallbacks_and_offer_aliases():
+    keys = pipeline._InventoryKeys()
+    keys.add("", "", "legacy-item")
+    with pytest.raises(DispatchRejected):
+        keys.add("", "offer", "legacy-item")
+    keys = pipeline._InventoryKeys()
+    keys.add("", "123", "")
+    sku, offer, item, _ = pipeline._inventory_fields({"offerId": 123, "sku": "other"})
+    with pytest.raises(DispatchRejected):
+        keys.add(sku, offer, item)
+    with pytest.raises(DispatchRejected):
+        pipeline._inventory_fields({"offerId": "a", "itemInformation": {"offerID": "b"}})

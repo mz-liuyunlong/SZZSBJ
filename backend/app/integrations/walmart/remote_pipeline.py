@@ -96,6 +96,13 @@ def _inventory_fields(row):
     if not isinstance(info, dict):
         raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
 
+    # An object or boolean must not become a synthetic Offer ID via str().
+    for source in (info, row):
+        for key in ("offerID", "offerId"):
+            value = source.get(key)
+            if value is not None and type(value) not in (str, int):
+                raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+
     def field(*names):
         values = {
             str(source[name]).strip()
@@ -108,6 +115,31 @@ def _inventory_fields(row):
         return next(iter(values), "")
 
     return field("sku"), field("offerID", "offerId"), field("itemID", "itemId"), field("gtin")
+
+
+class _InventoryKeys:
+    """One store and one scan, including all previously saved pages."""
+
+    def __init__(self) -> None:
+        self.offers: set[str] = set()
+        self.fallback_has_offer: dict[tuple[str, str], bool] = {}
+
+    def add(self, sku: str, offer: str, item: str) -> None:
+        if offer:
+            if offer in self.offers:
+                raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+            self.offers.add(offer)
+        if not (sku or item):
+            if not offer:
+                raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+            return
+
+        # A shared SKU is safe only when both rows have distinct Offer IDs.
+        fallback = ("sku", sku) if sku else ("item", item)
+        previous = self.fallback_has_offer.get(fallback)
+        if previous is not None and not (previous and offer):
+            raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
+        self.fallback_has_offer[fallback] = bool(offer)
 
 
 def _queries(inputs, stock, day, start):
@@ -422,7 +454,7 @@ def _publish(folder, local, identity, inputs, gateway, actor):
     start = (day - timedelta(days=89)).isoformat()
     shipments = {}
     stock = {}
-    inventory_keys = set()
+    inventory_keys = _InventoryKeys()
     files = {}
     outcomes = {}
     with tempfile.TemporaryDirectory(dir=local.parent) as tmp:
@@ -452,16 +484,7 @@ def _publish(folder, local, identity, inputs, gateway, actor):
                             # Rebuild the same identity set from cached pages on resume.
                             # Movements can legitimately repeat a SKU, so only check stock.
                             sku, offer, item, gtin = _inventory_fields(row)
-                            identity_key = (
-                                ("sku", sku)
-                                if sku
-                                else ("offer", offer)
-                                if offer
-                                else ("item", item)
-                            )
-                            if not identity_key[1] or identity_key in inventory_keys:
-                                raise DispatchRejected("REMOTE_PAGE_IDENTITY_INVALID")
-                            inventory_keys.add(identity_key)
+                            inventory_keys.add(sku, offer, item)
                             if item and gtin:
                                 stock.setdefault(item, set()).add(gtin)
                         if key == "inbound_shipments":
