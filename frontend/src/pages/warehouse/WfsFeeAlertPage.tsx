@@ -7,8 +7,9 @@ import {
   SettingOutlined,
 } from "@ant-design/icons";
 import { Button, Card, Tabs, Tooltip, Typography, message } from "antd";
-import { useEffect, useMemo, useRef, useState, type Key } from "react";
+import { useEffect, useMemo, useState, type Key } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useWfsFeeDetail } from "./useWfsFeeDetail";
 import PageShell from "@/components/page/PageShell";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import {
@@ -84,13 +85,11 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(REPORT_TABLE_DEFAULT_PAGE_SIZE);
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
-  const [detailRow, setDetailRow] = useState<WfsFeeAlertRow>();
   const [abandonRow, setAbandonRow] = useState<WfsFeeAlertRow>();
   const [rows, setRows] = useState<WfsFeeAlertRow[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [settledRangeKey, setSettledRangeKey] = useState<string | null>(null);
   const deepLinkCaseId = searchParams.get("case_id");
-  const deepLinkOpenedRef = useRef("");
   const [rangeStart, rangeEnd] = filters.dateRange;
   const requestedRangeKey = JSON.stringify([rangeStart, rangeEnd]);
   const loading = settledRangeKey !== requestedRangeKey;
@@ -165,14 +164,7 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const reasons = useMemo(() => [...new Set(rows.map((row) => row.reason))], [rows]);
   const filteredRows = useMemo(() => filterWfsFeeAlertRows(rows, filters), [rows, filters]);
 
-  useEffect(() => {
-    if (!deepLinkCaseId || loading || deepLinkOpenedRef.current === deepLinkCaseId) return;
-    const matched = rows.find((row) => row.id === deepLinkCaseId);
-    if (matched) {
-      deepLinkOpenedRef.current = deepLinkCaseId;
-      setDetailRow(matched);
-    }
-  }, [deepLinkCaseId, loading, rows]);
+  const [detailRow, setDetailRow] = useWfsFeeDetail(rows, deepLinkCaseId, loading);
 
   const resetPageAndSelection = () => {
     setCurrentPage(1);
