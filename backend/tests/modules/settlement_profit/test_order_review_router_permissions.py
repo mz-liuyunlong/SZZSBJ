@@ -213,6 +213,7 @@ ENDPOINTS = [
     ("POST", f"{BASE}/cost-entries", COST_BODY),
     ("POST", f"{BASE}/cost-entries/batch", BATCH_BODY),
     ("PUT", LINE_PATH, CELL_BODY),
+    ("GET", f"{BASE}/lines/{REVIEW_ID}/missing-reference", None),
     ("GET", LINE_PATH.removesuffix("/cost") + "/cost-history", None),
     ("POST", f"{BASE}/cost-entries/{ENTRY_ID}/revoke", {"reason": "x", "expected_version": 1}),
     ("POST", f"{BASE}/review", REVIEW_BODY),

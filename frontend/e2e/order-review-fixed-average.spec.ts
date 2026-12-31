@@ -78,3 +78,51 @@ test("固定值显示整行参考额，财务核实每件单价后才能保存",
   await expect(page.getByText("¥38.00", { exact: true })).toBeVisible();
   expect(writes).toEqual([{ field: "purchase", value: "19.0000", expected_entry_id: null }]);
 });
+
+test("无来源点铅笔才查参考，取消不写入，手动输入不被迟到的结果覆盖", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", crypto.randomUUID()));
+  let reads = 0;
+  const writes: unknown[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (!path.startsWith("/api/")) return route.fallback();
+    let data: unknown = { items: [] };
+    if (path === "/api/auth/me") data = {
+      id: 1, username: "fixture", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [],
+    };
+    if (path.endsWith("/periods")) data = { items: PERIODS };
+    if (path.endsWith("/lines/query")) data = { items: ["900001", "900002"].map((id) => ({
+      ...line(id === "900001" ? "9001" : "9002", id), fulfillment_type: "wfs", reasons: ["cost_missing"],
+    })) };
+    if (path.endsWith("/missing-reference")) {
+      reads++;
+      if (path.includes("900002")) await blocked;
+      data = { source: "history", basis: "历史流水 · 发货单 SP-TEST", purchase: money("13.4567", "CNY"), head: money("2", "CNY") };
+    }
+    if (req.method() === "PUT") {
+      writes.push(req.postDataJSON());
+      data = { queued_periods: 1 };
+    }
+    await route.fulfill({ json: { success: true, data, error: null, meta: { total: 2 }, request_id: "mock" } });
+  });
+  await page.goto("/#/finance/order-review");
+  const pencil = page.getByRole("button", { name: "改采购价", exact: true });
+  await expect(pencil).toHaveCount(2);
+  expect(reads).toBe(0);
+  await pencil.first().click();
+  const input = page.getByRole("spinbutton", { name: "采购价" });
+  await expect(input).toHaveValue("13.4567");
+  await page.getByRole("button", { name: /取\s*消/ }).click();
+  expect(writes).toEqual([]);
+  await expect(input).toHaveCount(0);
+  await pencil.last().click();
+  await input.fill("17");
+  release();
+  await expect(page.getByText(/历史流水 · 发货单 SP-TEST/)).toBeVisible();
+  await expect(input).toHaveValue(/^17([.]0+)?$/);
+  await page.getByRole("button", { name: /确\s*定/ }).click();
+  await expect.poll(() => writes).toEqual([{ field: "purchase", value: "17.0000", expected_entry_id: null }]);
+});
