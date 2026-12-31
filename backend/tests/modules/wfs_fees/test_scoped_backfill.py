@@ -414,6 +414,12 @@ def test_simultaneous_planners_share_one_active_report(session, other_is_schedul
             )
         )
         conn.execute(
+            text(
+                f"create table {schema}.raw_walmart_wfs_fee_files "
+                "(like public.raw_walmart_wfs_fee_files)"
+            )
+        )
+        conn.execute(
             text(f"create table {schema}.gov_integration_interfaces (id uuid primary key)")
         )
         conn.execute(
@@ -597,12 +603,14 @@ def test_long_and_adjacent_storage_periods(session):  # noqa: F811
         (A, date(2026, 11, 28), date(2026, 12, 11)): "missing",
     }
     stores = {A: "CN2501", B: "HK2612"}
+    # The auto planner uses the remaining dates, including gaps in a partial payout.
+    _storage_file(session, B, "2026-10-31", "2026-11-13")
     planned = schedule(session, NOW, stores)
     assert [
         (p.store_id, p.period_start, p.period_end)
         for p in planned
         if p.report_type == "WFS_STORAGE_FEE"
-    ] == [(A, date(2026, 11, 14), date(2026, 11, 27)), (A, date(2026, 11, 28), date(2026, 12, 11))]
+    ] == [(A, date(2026, 11, 14), date(2026, 11, 20)), (B, date(2026, 11, 21), date(2026, 11, 27))]
     assert schedule(session, NOW, stores) == []
 
 

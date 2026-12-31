@@ -901,8 +901,17 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
         _finish(job, "pii_blocked", now, "WFS_REPORT_PII_BLOCKED")
         return "pii_blocked"
     if job.report_type == STORAGE:
-        from app.modules.wfs_fees.report_sync.storage_periods import check_boundary
+        from app.modules.wfs_fees.report_sync.storage_periods import check_boundary, loaded_state
+        from app.modules.wfs_fees.service import lock_store
 
+        lock_store(session, job.store_id)
+        state = loaded_state(session, job.store_id, job.period_start, job.period_end)
+        if state != "missing":
+            if state == "covered":
+                _finish(job, "imported", now)
+            else:
+                _finish(job, "failed", now, "WFS_STORAGE_PERIOD_OVERLAP")
+            return job.status
         mismatch: list[str] = []
         total = Decimal(0)
         parsed_files = 0
@@ -916,6 +925,8 @@ def import_report(session: Session, job: WalmartWfsReportJob, blob: bytes, ctx: 
                 )
             except ParseError:
                 continue  # 交给导入拒收，原因原样给财务
+            if (report.period_start, report.period_end) != (job.period_start, job.period_end):
+                mismatch.append("仓储原件起止日期与申请不符，未导入")
             mismatch.extend(storage_days_check(report))
             total += sum((line.amount_usd for line in report.lines), Decimal(0))
             parsed_files += 1

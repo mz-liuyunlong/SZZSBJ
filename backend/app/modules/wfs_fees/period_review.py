@@ -567,23 +567,24 @@ def match_late_bills(
     from app.modules.settlement_profit.order_review.calc import load_settings
     from app.modules.settlement_profit.order_review.rules import bill_month_of
     from app.modules.wfs_fees.inbound_period import reconcile_inbound
-    from app.modules.wfs_fees.parsing import FEE_SOURCE_INBOUND
+    from app.modules.wfs_fees.parsing import FEE_SOURCE_INBOUND, FEE_SOURCE_STORAGE
     from app.modules.wfs_fees.service import WfsFeeService, _BillIndex
 
     if recover_unassigned:
         lock_store(session, sid)
     rules = active_rules(session)
-    if not keys or (not rules and not recover_unassigned):
+    if not keys:
         return
+    storage_only = not rules and not recover_unassigned
     bills = _BillIndex(session, sid)
     valid = {(k, d) for k, d, _, _ in bills.periods}
     fee = WalmartWfsFeeLine
-    changed = set(keys)
+    changed = set() if storage_only else set(keys)
     from functools import cache
 
     @cache
     def eligible(rd: date | None) -> bool:
-        if not rd or (not rule_for(rules, rd) and (rules or not recover_unassigned)):
+        if not rd or (rules and not rule_for(rules, rd)):
             return False
         month = bill_month_of(rd, load_settings(session, bill_month=rd).bill_month_cutoff_day)
         return not month_is_closed(session, store_id=sid, bill_month=month)
@@ -594,11 +595,15 @@ def match_late_bills(
             fee.store_id == sid,
             fee.parent_line_id.is_(None),
             fee.missing_since.is_(None),
-            (fee.report_key.is_(None) | fee.report_key.in_(keys)),
+            (
+                (fee.report_key.is_(None) & (fee.fee_source == FEE_SOURCE_STORAGE))
+                if storage_only
+                else (fee.report_key.is_(None) | fee.report_key.in_(keys))
+            ),
         )
     )
     for row in rows:
-        if recover_unassigned and (
+        if (recover_unassigned or storage_only) and (
             row.report_key is not None
             or row.edit_conflict
             or row.override_usd is not None
@@ -610,7 +615,7 @@ def match_late_bills(
         rk, rd, reason = bills.locate(
             row.fee_type, row.date_charged, row.period_start, row.period_end
         )
-        if recover_unassigned and (
+        if (recover_unassigned or storage_only) and (
             rk not in keys
             or "待核" in reason
             or (rk, rd) not in valid
@@ -631,9 +636,12 @@ def match_late_bills(
         for part in [row, *session.scalars(select(fee).where(fee.parent_line_id == row.id))]:
             part.report_key, part.report_date, part.bill_match = rk, rd, reason
             part.updated_at = utc_now()
+    if not changed:
+        return
     session.flush()
     service = WfsFeeService(session, get_settings())
-    reconcile_inbound(session, sid, changed, eligible=eligible)
+    if not storage_only:
+        reconcile_inbound(session, sid, changed, eligible=eligible)
     service._supersede_summary_rows(sid, changed)
     session.flush()
     service.refresh_checks(sid, changed)

@@ -581,6 +581,8 @@ def test_prior_import_does_not_block_distinct_storage_period(
         "unverified",
         "covered_overlap",
         "changed_files",
+        "storage_after_import",
+        "storage_without_import",
     ],
 )
 def test_pending_settlement_isolation(session, settings, shared, monkeypatch, case):  # noqa: F811
@@ -607,7 +609,13 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
     )
     old.submission_ref = receipt.reference(old)
     old_key = old.submission_ref
-    if case in {"covered", "unverified", "covered_overlap", "changed_files"}:
+    if case in {
+        "covered",
+        "unverified",
+        "covered_overlap",
+        "changed_files",
+        "storage_after_import",
+    }:
         old.status = "imported"
         old.error_code = None
         old.finished_at = T0
@@ -636,12 +644,23 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
     )
     session.add(entry)
     session.commit()
+    from tests.modules.wfs_fees.test_scoped_backfill import _storage_file
+
+    if case.startswith("storage_"):
+        _job(session, store_code=CODE, period=(start, end), status="imported")
+        _storage_file(session, old.store_id, "2026-10-01", "2026-11-27")
+    else:
+        _storage_file(session, old.store_id, "2026-10-01", "2026-12-11")
     stores = {old.store_id: CODE}
     planned = schedule.schedule(session, T0, stores)
     if case in {"same", "overlap", "bad_hash", "recent"}:
         assert not planned
         return
-    assert len(planned) == 1 and planned[0].period_start == start
+    assert len(planned) == 1
+    if case.startswith("storage_"):
+        assert planned[0].report_type == "WFS_STORAGE_FEE"
+    else:
+        assert planned[0].period_start == start
     assert not schedule.preview(session, T0, stores)
     if case in {"unverified", "covered_overlap", "changed_files"}:
         shared.call.return_value = _Result(200, {"requests": []})
@@ -696,6 +715,10 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
 
     shared.call.side_effect = invoke
     result = _tick(session, _ctx(settings, store_route.production_call(), clock), clock)
-    assert result == (["submitted"] if case in {"separate", "covered"} else ["pending_review"])
+    assert result == (
+        ["submitted"]
+        if case in {"separate", "covered", "storage_after_import"}
+        else ["pending_review"]
+    )
     assert ledger.status(old_key) == "unknown"
     assert old.request_id is None and old.submit_attempts == 1

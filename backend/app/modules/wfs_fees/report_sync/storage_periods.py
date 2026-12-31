@@ -1,4 +1,4 @@
-"""WFS storage uses the payout window [start, end), never posting-date extrema."""
+"""Schedule completed storage weeks. Use official payout windows for reconciliation."""
 
 from collections import defaultdict
 from collections.abc import Iterable
@@ -17,6 +17,65 @@ from app.modules.wfs_fees.service import CHECK_TOLERANCE, SOURCE_REF
 Window = tuple[date, date]
 State = Literal["missing", "covered", "partial", "active", "review"]
 DAY = timedelta(days=1)
+
+
+def weekly_gaps(today: date, since: date, blocked: Iterable[Window]) -> list[Window]:
+    """Inclusive missing runs in Sat–Fri weeks ending in [since, today), LA dates."""
+    end = today - DAY
+    end -= (end.weekday() - 4) % 7 * DAY
+    spans = sorted(blocked)
+    gaps = []
+    while end >= since:
+        cursor = end - 6 * DAY
+        for left, right in spans:
+            if right < cursor:
+                continue
+            if left > end or cursor > end:
+                break
+            if cursor < left:
+                gaps.append((cursor, left - DAY))
+            cursor = max(cursor, right + DAY)
+        if cursor <= end:
+            gaps.append((cursor, end))
+        end -= 7 * DAY
+    return sorted(gaps)
+
+
+def automatic_windows(
+    session: Session, stores: list[str], today: date, since: date, run_day: date
+) -> list[tuple[str, date, date]]:
+    """At most one outstanding download per store. Leave manual period options intact."""
+    from zoneinfo import ZoneInfo
+
+    from app.modules.wfs_fees.report_models import ACTIVE_STATUSES
+    from app.modules.wfs_fees.report_sync.planner import DONE_OK, NEEDS_PERSON, STORAGE
+
+    blocked = files(session, stores)
+    busy: set[str] = set()
+    j = WalmartWfsReportJob
+    for row in session.scalars(
+        select(j).where(
+            j.source_account_ref == SOURCE_REF,
+            j.store_id.in_(stores),
+            j.report_type == STORAGE,
+            j.period_end >= since - 6 * DAY,
+        )
+    ):
+        if row.status in ACTIVE_STATUSES:
+            busy.add(row.store_id)
+        if (
+            row.status in (*DONE_OK, "pii_blocked")
+            or row.error_code in NEEDS_PERSON
+            or row.error_code in {"WFS_REPORT_LIST_INCOMPLETE", "WFS_REPORT_SUBMIT_PENDING_REVIEW"}
+            or row.walmart_status == "SUBMIT_UNKNOWN"
+            or row.created_at.astimezone(ZoneInfo("Asia/Shanghai")).date() == run_day
+        ):
+            blocked[row.store_id].append((row.period_start, row.period_end))
+    result = []
+    for store in stores:
+        if store not in busy and (gaps := weekly_gaps(today, since, blocked[store])):
+            result.append((store, *gaps[0]))
+    return result
 
 
 def actual(

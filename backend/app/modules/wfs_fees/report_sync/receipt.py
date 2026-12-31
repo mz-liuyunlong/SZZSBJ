@@ -43,7 +43,7 @@ def settlement_digest(job: WalmartWfsReportJob) -> str:
 
     prepared = reviewed_registry().prepare(
         "report_request_create",
-        params={"reportType": "SETTLEMENT", "reportVersion": "v1"},
+        params={"reportType": job.report_type, "reportVersion": "v1"},
         body=_range_body(job),
     )
     return sha256_hex(
@@ -118,7 +118,7 @@ def independent_settlement(
             select(WalmartWfsReportJob).where(
                 WalmartWfsReportJob.submission_ref == ref,
                 WalmartWfsReportJob.store_code == pending.store_code,
-                WalmartWfsReportJob.report_type == "SETTLEMENT",
+                WalmartWfsReportJob.report_type.in_(("SETTLEMENT", "WFS_STORAGE_FEE")),
             )
         ).one_or_none()
 
@@ -126,6 +126,7 @@ def independent_settlement(
     return bool(
         prior
         and current
+        and (current.report_type == "SETTLEMENT" or independently_imported(prior))
         and prior.store_id == current.store_id
         and prior.source_account_ref == current.source_account_ref
         and prior.period_end < current.period_start <= current.period_end

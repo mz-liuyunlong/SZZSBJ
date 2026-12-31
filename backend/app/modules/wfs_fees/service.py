@@ -282,6 +282,10 @@ class WfsFeeService:
                 request_id,
                 origin,
             )
+        if report.fee_source == FEE_SOURCE_STORAGE:
+            # Serialize manual uploads and automatic downloads before checking overlaps.
+            lock_store(self.session, resolved)
+            earlier = self._duplicate_file(sha256, resolved)
         duplicate = earlier if report.lines else self._duplicate_file(sha256, resolved)
         if duplicate is not None:
             # 同一份文件再传：按现在的规则重新解析刷新（归期、归属可能变了），不新增行
@@ -791,26 +795,24 @@ class WfsFeeService:
         """
         if not report_keys:
             return
-        covered: dict[str, UUID] = {}
-        latest: dict[str, datetime] = {}
-        for rk, file_id, seen_at in self.session.execute(
-            select(
-                WalmartWfsFeeLine.report_key,
-                WalmartWfsFeeLine.last_file_id,
-                WalmartWfsFeeLine.updated_at,
-            ).where(
-                WalmartWfsFeeLine.store_id == store_id,
-                WalmartWfsFeeLine.fee_source == FEE_SOURCE_STORAGE,
-                WalmartWfsFeeLine.source_account_ref == SOURCE_REF,
-                WalmartWfsFeeLine.report_key.in_(report_keys),
-                WalmartWfsFeeLine.parent_line_id.is_(None),
-                WalmartWfsFeeLine.missing_since.is_(None),
+        # A single payout may span several weekly item files. Suppress only the
+        # corresponding weekly settlement charges, not the entire payout.
+        fee = WalmartWfsFeeLine
+        windows: dict[str, list[tuple[date, date, UUID]]] = defaultdict(list)
+        for key, start, end, file_id in self.session.execute(
+            select(fee.report_key, fee.period_start, fee.period_end, fee.last_file_id)
+            .where(
+                fee.store_id == store_id,
+                fee.fee_source == FEE_SOURCE_STORAGE,
+                fee.source_account_ref == SOURCE_REF,
+                fee.report_key.in_(report_keys),
+                fee.parent_line_id.is_(None),
+                fee.missing_since.is_(None),
             )
+            .distinct()
         ):
-            # 同一账单期可能有多份报表行：记最近更新那份的文件 id
-            if rk not in latest or seen_at > latest[rk]:
-                latest[rk] = seen_at
-                covered[rk] = file_id
+            if start and end:
+                windows[key].append((start, end, file_id))
         for row in self.session.scalars(
             select(WalmartWfsFeeLine).where(
                 WalmartWfsFeeLine.store_id == store_id,
@@ -822,7 +824,14 @@ class WfsFeeService:
             )
         ):
             extra = dict(row.extra or {})
-            file_id = covered.get(row.report_key or "")
+            file_id = next(
+                (
+                    fid
+                    for left, right, fid in windows[row.report_key or ""]
+                    if left <= row.date_charged <= right
+                ),
+                None,
+            )
             if file_id is not None:
                 extra[SUPERSEDED_BY_KEY] = str(file_id)
             else:
@@ -1405,6 +1414,9 @@ class _BillIndex:
 
     def __init__(self, session: Session, store_id: str) -> None:
         self.ambiguous: set[tuple[str, date]] = set()
+        self._session, self._store_id = session, store_id
+        self._windows: dict[tuple[str, str], tuple[date, date]] | None = None
+        self._storage_postings: set[tuple[str, date, date]] = set()
         self.by_type: dict[tuple[str, date], tuple[str, date]] = {}
         self.by_day: dict[date, set[tuple[str, date]]] = defaultdict(set)
         for desc, posted, rk, rd in session.execute(
@@ -1424,6 +1436,8 @@ class _BillIndex:
             fee_type = bill_fee_type(desc)
             if self.by_type.setdefault((fee_type, posted), (rk, rd)) != (rk, rd):
                 self.ambiguous.add((fee_type, posted))
+            if fee_type == STORAGE_FEE and posted:
+                self._storage_postings.add((rk, rd, posted))
             self.by_day[posted].add((rk, rd))
         self.periods = [
             (p.report_key, p.report_date, p.period_start_date, p.period_end_date)
@@ -1439,6 +1453,35 @@ class _BillIndex:
     def locate(
         self, fee_type: str, day: date, period_start: date | None, period_end: date | None
     ) -> tuple[str | None, date | None, str]:
+        if fee_type == STORAGE_FEE and period_start and period_end:
+            from app.modules.wfs_fees.report_sync.storage_periods import by_period
+
+            if self._windows is None:
+                self._windows = by_period(self._session, [self._store_id], date.max)
+            dates = {rk: rd for rk, rd, _, _ in self.periods}
+            overlaps = [
+                (rk, start, end)
+                for (_, rk), (start, end) in self._windows.items()
+                if start <= period_end and end >= period_start and rk in dates
+            ]
+            if overlaps:
+                if len(overlaps) == 1:
+                    key, start, end = overlaps[0]
+                    if start <= period_start and period_end <= end:
+                        return key, dates[key], "仓储账期覆盖"
+                return None, None, "仓储账期相交待核"
+            # Older statements may only supply explicit storage postings.
+            hits = {
+                (rk, rd)
+                for rk, rd, posted in self._storage_postings
+                if period_start <= posted <= period_end
+                and rk in dates
+                and (self._store_id, rk) not in self._windows
+            }
+            if len(hits) == 1:
+                key, rd = next(iter(hits))
+                return key, rd, "仓储扣费日期"
+            return None, None, "没有唯一仓储账单"
         hit = self.by_type.get((fee_type, day))
         if hit:
             return hit[0], hit[1], "领星同类同日"

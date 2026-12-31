@@ -86,11 +86,21 @@ class RoutedWalmart(FakeWalmart):
     def __init__(self) -> None:
         super().__init__()
         self.polls: dict[str, int] = {}
+        self.storage_csv = STORAGE_CSV
 
     def __call__(self, store, key, *, params=None, body=None, submission_ref=None):
         params = dict(params or {})
         if key == "report_request_create":
             assert submission_ref
+            if params["reportType"] == STORAGE:
+                assert body
+                start, end = (
+                    datetime.fromisoformat(body[k]) for k in ("dataStartTime", "dataEndTime")
+                )
+                self.storage_csv = S.storage(
+                    [(S.GTIN_1, "SKU-1", "1.00", "1.00", "0")],
+                    days=(end.date() - start.date()).days + 1,
+                )
             self.calls.append((store, key, params))
             rid = "r-" + params["reportType"].replace("_", "-")  # 请求号只许字母数字和连字符
             return _Result(200, {"requestId": rid, "requestStatus": "RECEIVED"})
@@ -101,7 +111,9 @@ class RoutedWalmart(FakeWalmart):
             return _Result(200, {"requestStatus": "READY" if self.polls[rid] > 1 else "INPROGRESS"})
         if key == "report_download":
             self.calls.append((store, key, params))
-            blob = STORAGE_CSV if params["requestId"] == "r-WFS-STORAGE-FEE" else SETTLEMENT_CSV
+            blob = (
+                self.storage_csv if params["requestId"] == "r-WFS-STORAGE-FEE" else SETTLEMENT_CSV
+            )
             return _Result(200, None, _zip(blob))
         return super().__call__(store, key, params=params, body=body)
 
@@ -185,7 +197,9 @@ def test_schedule_on_one_press_then_ticks_import_both_reports(session, settings,
     monkeypatch.setattr(
         "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *a: a[1] == "u-fin"
     )
-    S.storage_bill(session, A)
+    from tests.modules.wfs_fees.test_scoped_backfill import _storage_file
+
+    _storage_file(session, A, "2026-10-24", "2026-12-04")
     config = _register(session, schedule=True)
     clock, walmart = Clock(T0), RoutedWalmart()
     ctx = _ctx(settings, walmart, clock)
@@ -208,7 +222,9 @@ def test_schedule_off_each_press_moves_one_step_until_done_then_nothing_to_pull(
     monkeypatch.setattr(
         "app.modules.wfs_fees.report_sync.backfill.full_pull_allowed", lambda *a: a[1] == "u-fin"
     )
-    S.storage_bill(session, A)
+    from tests.modules.wfs_fees.test_scoped_backfill import _storage_file
+
+    _storage_file(session, A, "2026-10-24", "2026-12-04")
     _register(session, schedule=False)
     clock, walmart = Clock(T0), RoutedWalmart()
     ctx = _ctx(settings, walmart, clock)
