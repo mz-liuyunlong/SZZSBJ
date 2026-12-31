@@ -6,7 +6,7 @@ export const amounts = {
   sales: "sales_usd", revenue: "sales_revenue_usd", income: "other_income_usd", refund: "refund_usd",
   promotion: "promotion_usd", subsidy: "platform_subsidy_usd", commission: "commission_usd",
   wfs_fee: "wfs_fulfillment_fee_usd", return_fee: "return_fee_usd", tax: "tax_withheld_usd", mcf: "mcf_fee_usd",
-  storage: "storage_fee_usd", transfer: "transfer_fee_usd", review: "review_accelerator_usd",
+  storage: "storage_fee_usd", transfer: "transfer_fee_usd", sample: "sample_fee_usd", review: "review_accelerator_usd",
   other_wfs: "other_wfs_service_usd", disposal: "disposal_loss_usd", sem: "sem_usd", platform: "other_platform_fees_usd",
 } as const satisfies Record<string, keyof ApiProfitRow>;
 export const nativeFields = (cur: Currency) => cur === "USD" ? {

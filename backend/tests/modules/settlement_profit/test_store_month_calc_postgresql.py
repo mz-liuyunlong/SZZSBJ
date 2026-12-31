@@ -575,9 +575,7 @@ def test_full_recalc_scope_dry_run_and_commit_blocker(session):
     assert report.by_status == {"calculated": 1} and len(rows(session)) == 1
 
 
-def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshots(session):
-    from app.modules.settlement_profit.store_month.service import summary
-
+def seed_paid_month(session):
     seed_month(session)
     for p in session.scalars(select(WalmartBillPeriod).where(WalmartBillPeriod.store_id == STORE)):
         p.line_count, p.walmart_total_payable = (
@@ -592,6 +590,12 @@ def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshot
     second.cost_total_usd = Decimal("2")
     second.cost_total_cny = Decimal("14")
     session.flush()
+
+
+def test_store_paid_summary_filters_stores_not_skus_and_rejects_partial_snapshots(session):
+    from app.modules.settlement_profit.store_month.service import summary
+
+    seed_paid_month(session)
     assert summary(session, bill_month=MONTH, store_ids=[STORE]).store_profit is None
     recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
     filtered = summary(session, bill_month=MONTH, store_ids=[STORE], q="no-match", page=3)
@@ -1451,6 +1455,193 @@ def test_display_bills_matches_original_across_periods(session):
     assert _display_bills(session, STORE, keys) == expected
 
 
+def sample_export(session, currency):
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    from app.modules.settlement_profit.store_month.export import ProfitExportRequest, workbook
+
+    request = ProfitExportRequest(
+        bill_month=MONTH,
+        currency=currency,
+        sort_key="sample",
+        sort_order="ascend",
+        columns=["store", "item", "sku", "sample", "profit_usd"],
+    )
+    data, count = workbook(session, request, [STORE])
+    assert count == 1
+    with ZipFile(BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    header, row = root.findall(".//{*}row")
+    assert "".join(header[3].itertext()) == "样品费"
+    return {c.attrib["r"]: "".join(c.itertext()) for c in row}
+
+
+def test_sample_fee_lifecycle(session):
+    from app.modules.settlement_profit.store_month import sample_fees as fees
+    from app.modules.settlement_profit.store_month.calc import PeriodRecalcError
+
+    seed_paid_month(session)
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH)
+    original = rows(session)[0].settlement_profit_usd
+    data = dict(store_id=STORE, bill_month=MONTH)
+    save = fees.Save(**data, version=0, amount="71", currency_code="CNY")
+    result = fees.change(session, save, "finance", "sample-1")
+    assert result.status == "allocated" and Decimal(result.allocated_usd) == 10
+    assert fees.change(session, save, "finance", "sample-1").replayed
+    assert rows(session)[0].settlement_profit_usd == original - 10
+    assert rows(session)[0].sample_fee_cny == -71
+    for currency, expected in [("USD", -10), ("CNY", -71)]:
+        cells = sample_export(session, currency)
+        assert Decimal(cells["D2"]) == expected
+        assert Decimal(cells["E2"]) == getattr(
+            rows(session)[0], "settlement_profit_" + currency.lower()
+        )
+    from app.modules.settlement_profit.store_month.paging import PageRequest
+
+    filters = dict(
+        bill_month=MONTH,
+        store_ids=[STORE],
+        split_fees=True,
+        hide_zero=True,
+        platform_view=True,
+        presentation=PageRequest(currency="CNY", sort="sample"),
+    )
+    summary = fees.service.summary(session, **filters)
+    assert Decimal(summary.items[0].display.values["sample_fee_usd"]) == -71
+    assert Decimal(summary.stats.values["sample_fee_usd"]) == -71
+    assert Decimal(summary.totals["sample_fee_usd"]) == -10
+    assert Decimal(summary.store_profit.profit_usd) == 10
+    assert Decimal(summary.store_profit.profit_cny) == Decimal("72.35")
+    assert (
+        fees.service.summary(session, **filters, q="no-match").store_profit == summary.store_profit
+    )
+    for period, amount in zip(summary.periods, ["-6.67", "-3.33"], strict=True):
+        view = fees.service.summary(session, **filters, period=period.value)
+        assert Decimal(view.items[0].sample_fee_usd) == Decimal(amount)
+    details = session.scalars(
+        select(SettlementReconcileStorePeriod)
+        .where(SettlementReconcileStorePeriod.store_id == STORE)
+        .order_by(SettlementReconcileStorePeriod.period_key)
+    ).all()
+    assert [Decimal(r.detail["sample_fee_v1"]["sample_fee_usd"]) for r in details] == [
+        Decimal("-6.67"),
+        Decimal("-3.33"),
+    ]
+    assert all(r.diff_usd == 0 for r in details)
+    with pytest.raises(PeriodRecalcError):
+        recalc_store_month(session, **data, period_key=P1)
+    with pytest.raises(fees.StoreMonthError):
+        fees.change(session, save, "finance", "stale")
+    updated = fees.change(
+        session,
+        fees.Save(**data, version=1, amount="6", currency_code="USD"),
+        "finance",
+        "sample-2",
+    )
+    assert rows(session)[0].settlement_profit_usd == original - 6
+    assert len(updated.history) == 2
+    revoked = fees.change(
+        session,
+        fees.Revoke(**data, version=2, reason="改错"),
+        "finance",
+        "sample-3",
+        updated.history[0].id,
+    )
+    assert revoked.status == "revoked" and len(revoked.history) == 3
+    assert (
+        rows(session)[0].sample_fee_usd == 0 and rows(session)[0].settlement_profit_usd == original
+    )
+    session.add(
+        SettlementMonthClose(**data, seq=1, action="close", actor_id="t", actor_role="finance")
+    )
+    session.flush()
+    with pytest.raises(fees.StoreMonthError, match="已结账"):
+        fees.change(
+            session,
+            fees.Save(**data, version=3, amount="6", currency_code="USD"),
+            "finance",
+            "closed",
+        )
+
+
+def test_sample_pending_and_failed_recalc_roll_back(session, monkeypatch):
+    from app.modules.settlement_profit.store_month import sample_fees as fees
+
+    seed_month(session)
+    session.execute(delete(LingxingFxRate).where(LingxingFxRate.rate_month == "2026-10"))
+    data = dict(store_id=STORE, bill_month=MONTH)
+    save = fees.Save(**data, version=0, amount="71", currency_code="CNY")
+    result = fees.change(session, save, "finance", "sample-pending")
+    assert result.status == "pending_fx" and result.allocated_usd is None
+    assert not sample_export(session, "USD").get("D2")
+    assert "sample_fee_pending" in rows(session)[0].data_gaps
+    session.execute(
+        update(SettlementOrderLine).where(SettlementOrderLine.store_id == STORE).values(sales_usd=0)
+    )
+    recalc_store_month(session, **data)
+    assert fees.ledger(session, save).status == "pending_sales"
+
+    def fail(*args):
+        raise RuntimeError("simulated failure")
+
+    monkeypatch.setattr(fees.review, "_recalc_in_transaction", fail)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        fees.change(session, save.model_copy(update={"version": 1}), "finance", "failed")
+    assert len(fees.ledger(session, save).history) == 1
+
+
+def test_sample_http_recalculates_with_authorized_store(session, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.core.auth import Principal, get_optional_principal
+    from app.db.session import get_db_session
+    from app.modules.iam.rbac_repository import RbacRepository
+    from app.modules.settlement_profit.store_month import router as api
+
+    seed_paid_month(session)
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[get_db_session] = lambda: session
+    app.dependency_overrides[get_optional_principal] = lambda: Principal(
+        user_id="71",
+        permissions=frozenset({api.READ_PERMISSION, api.ADJUST_PERMISSION, api.RECALC_PERMISSION}),
+    )
+    monkeypatch.setattr(
+        RbacRepository,
+        "resolve_business_scope",
+        lambda self, p, scope_type: {"source_account": {"primary"}, "finance_store": {STORE}}[
+            scope_type
+        ],
+    )
+    client = TestClient(app)
+    base = "/api/finance/settlement-profit"
+    url = base + "/sample-fees"
+    scope = {"store_id": STORE, "bill_month": MONTH.isoformat()}
+    assert client.get(url, params=scope).json()["data"]["status"] == "empty"
+    saved = client.post(
+        url,
+        json={**scope, "amount": "10", "version": 0, "currency_code": "USD"},
+        headers={"Idempotency-Key": "sample-http"},
+    )
+    assert saved.status_code == 200
+    revision = saved.json()["data"]["history"][0]
+    assert revision["actor"] == "71"
+    totals = client.get(base + "/summary", params=scope).json()["data"]
+    assert Decimal(totals["totals"]["sample_fee_usd"]) == -10
+    assert Decimal(totals["store_profit"]["profit_usd"]) == 10
+    result = client.post(
+        url + "/" + revision["id"] + "/revoke",
+        json={**scope, "version": 1, "reason": "wrong store"},
+        headers={"Idempotency-Key": "sample-revoke-http"},
+    )
+    assert result.json()["data"]["status"] == "revoked"
+    after = client.get(base + "/summary", params=scope).json()["data"]
+    assert Decimal(after["store_profit"]["profit_usd"]) == 20
+
+
 def test_profit_export_all_pages_and_currency(session):
     from io import BytesIO
     from xml.etree import ElementTree
@@ -1525,7 +1716,7 @@ def test_profit_personal_layout_and_export_route(session, engine):
     api.dependency_overrides[get_db_session] = lambda: session
     client = TestClient(api)
     path = "/api/finance/settlement-profit/table-views"
-    keys = ["store", "item", "sku", "net"]
+    keys = ["store", "item", "sku", "sample", "net"]
     assert client.put(path, json={"keys": keys, "name": "精简"}).status_code == 200
     assert client.put(path, json={"keys": keys}).json()["data"]["applied"] == keys
     user = "992"
@@ -1755,3 +1946,62 @@ def test_offsite_replay_scope_archive_refresh_and_reversal(session, monkeypatch)
     assert replay.queue_revisit(session, service.repository, run, later + timedelta(days=2)) is None
     with pytest.raises(ApiError):
         replay.recheck(session, run, "1")
+
+
+def test_joint_offsite_sample(session, monkeypatch):
+    from app.modules.settlement_profit.store_month import platform_sources
+    from app.modules.settlement_profit.store_month import sample_fees as fees
+
+    seed_paid_month(session)
+    data = dict(store_id=STORE, bill_month=MONTH)
+    filters = dict(store_ids=[STORE], bill_month=MONTH, platform_view=True, hide_zero=True)
+
+    def view(**kw):
+        return fees.service.summary(session, **filters, **kw)
+
+    charges = []
+    monkeypatch.setattr(platform_sources, "promotions", lambda *_: (charges, set()))
+    recalc_store_month(session, **data)
+    before = Decimal(view().totals["settlement_profit_usd"])
+    assert Decimal(view().store_profit.profit_usd) == 20
+    charges.extend(
+        [
+            (date(2026, 10, 10), "O1", "", None, Decimal("-5"), "a"),
+            (date(2026, 10, 23), "fee-only", "no-sales", None, Decimal("-20.90"), "b"),
+        ]
+    )
+    entry = fees.Save(**data, version=0, amount="71", currency_code="CNY")
+    result = fees.change(session, entry, "finance", "combined-1")
+    assert result.status == "allocated"
+    for _ in range(2):
+        recalc_store_month(session, **data)
+        snapshot = view()
+        assert Decimal(snapshot.store_profit.profit_usd) == Decimal("-15.90")
+        assert Decimal(snapshot.store_profit.profit_cny) == Decimal("143.35") - 71 - 5 * Decimal(
+            "7.1"
+        ) - Decimal("20.90") * Decimal("7.2")
+        assert Decimal(snapshot.totals["settlement_profit_usd"]) == before - Decimal("35.90")
+        assert Decimal(snapshot.totals["sample_fee_usd"]) == -10
+        assert Decimal(snapshot.totals["other_platform_fees_usd"]) == Decimal("-25.90")
+        assert sum(
+            Decimal(view(period=p.value).totals["settlement_profit_usd"]) for p in snapshot.periods
+        ) == before - Decimal("35.90")
+        no_sales = next(r for r in snapshot.items if r.msku == "no-sales")
+        assert Decimal(no_sales.sample_fee_usd) == 0 and Decimal(
+            no_sales.settlement_profit_usd
+        ) == Decimal("-20.9")
+        product = next(r for r in snapshot.items if r.item_id == "111")
+        assert Decimal(product.sample_fee_usd) == -10
+        assert Decimal(product.fee_parts["settlement_profit_usd"]["customPromotionFee"]) == -5
+        assert Decimal(product.fee_parts["settlement_profit_usd"]["sample_fee_usd"]) == -10
+    fees.change(
+        session,
+        fees.Revoke(**data, version=1, reason="remove"),
+        "finance",
+        "combined-2",
+        result.history[0].id,
+    )
+    assert Decimal(view().store_profit.profit_usd) == Decimal("-5.90")
+    charges[0] = (*charges[0][:4], Decimal("5"), "a")
+    recalc_store_month(session, **data)
+    assert Decimal(view().store_profit.profit_usd) == Decimal("4.10")

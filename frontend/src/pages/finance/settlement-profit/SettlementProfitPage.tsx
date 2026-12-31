@@ -1,3 +1,4 @@
+import SampleFees from "./SampleFees";
 import { backendDownload } from "@/api/backendApi";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import { useAccountTableViews } from "@/components/report-table/useAccountTableViews";
@@ -35,7 +36,8 @@ const num = (value: string | null | undefined) => (value == null || value === ""
 function Money({ row, column, cur = "USD" }: { row: ApiProfitRow; column: keyof ApiProfitRow; cur?: "USD" | "CNY" }) {
   if (isGap(row, column as string)) return <ProfitReason kind="gap" />;
   if (row[column] == null) return <ProfitReason kind={column === "sales_revenue_usd" || column === "other_income_usd" ? "income" : column === "platform_subsidy_usd" ? "subsidy" : "missing"} />;
-  const amount = row.display ? num(row.display.values[column]) : cur === "USD" ? num(row[column] as string | null) : null;
+  const amount = column === "sample_fee_usd" ? num(cur === "CNY" ? row.sample_fee_cny : row.sample_fee_usd)
+    : row.display ? num(row.display.values[column]) : cur === "USD" ? num(row[column] as string | null) : null;
   if (amount == null) return <ProfitReason kind={row.income_status === "legacy" ? "legacy" : "fx"} />;
   const money = <FinMoney value={amount} cur={cur} />;
   const title = column === "tax_withheld_usd" ? "代扣税构成" : column === "sales_revenue_usd" ? "销售收益构成" : column === "other_income_usd" ? "其他收入构成" : "费用明细";
@@ -167,6 +169,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "mcf", title: "多渠道配送费", width: 120, align: "right", render: (_, r) => <Money cur={cur} row={r} column="mcf_fee_usd" /> },
     { key: "storage", title: "仓储费", width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="storage_fee_usd" /> },
     { key: "transfer", title: ITS_FEE_NAME, width: 100, align: "right", render: (_, r) => <Money cur={cur} row={r} column="transfer_fee_usd" /> },
+    { key: "sample", title: "样品费", width: 105, align: "right", render: (_, r) => <Money cur={cur} row={r} column="sample_fee_usd" /> },
     { key: "review", title: "评价加速器", width: 110, align: "right", render: (_, r) => <Money cur={cur} row={r} column="review_accelerator_usd" /> },
     { key: "other_wfs", title: "其他 WFS 服务费", width: 120, align: "right", render: (_, r) => <Money cur={cur} row={r} column="other_wfs_service_usd" /> },
     { key: "disposal", title: "弃置/移除费用", width: 130, align: "right", render: (_, r) => <Money cur={cur} row={r} column="disposal_loss_usd" /> },
@@ -237,6 +240,8 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       <Checkbox checked={hideZero} onChange={e => { setHideZero(e.target.checked); setCurrent(1); }}>隐藏全零行</Checkbox>
       <Button onClick={() => { setSort(null); setCur("USD"); setHideZero(true); setPeriod(""); setStores([]); setQ(""); resetSearch(k => k + 1); setCurrent(1); }}>重置</Button>
       <Space className="finance-board__toolbar-actions" size={8}>
+        <SampleFees key={month} month={month} options={storeOptions} initialStore={stores.length === 1 ? stores[0] : undefined}
+          userId={me.data?.id} editable={canRecalc && hasPermission(me.data?.permissions, "action:finance:settlement-profit:adjust")} />
         {canExport && <Tooltip title="按当前筛选和列配置导出全部页，最多 5 万行">
           <Button loading={exporting} disabled={!canDownload} onClick={download}>导出 Excel</Button>
         </Tooltip>}
@@ -266,7 +271,9 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
           </>} />}
           <div className="sp-visibility">
             <PlatformWarnings issues={fx?.platform_fee_issues} />
-            <span>结算利润沿用原核算结果，新增收入和费用仅供核对。</span>
+            <span>已分摊样品费计入结算利润。站外推广费和打包费仅供核对。</span>
+            {(fx?.stats?.missing?.sample || fx?.store_profit_pending === "sample_fee_pending") ?
+              <Typography.Text type="warning">样品费待分摊，当前利润未扣全。请查看样品费记录。</Typography.Text> : null}
             {!!fx?.income_pending_rows && <span>{fx.income_pending_rows} 笔收入未分配，暂未计入商品</span>}
             {!!fx?.income_legacy_rows && <span>{fx.income_legacy_rows} 行缺可用收入明细，无法拆分销售收益和其他收入</span>}
           </div>

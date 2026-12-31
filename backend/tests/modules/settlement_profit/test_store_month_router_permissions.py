@@ -235,3 +235,29 @@ def test_paged_summary_contract(client_for, monkeypatch):
     assert seen["presentation"].descending
     assert client.get(path + "&detail=" + "a" * 64).status_code == 409
     assert client_for(user()).get(path + "&detail=" + "a" * 64).status_code == 403
+
+
+def test_sample_store_scope_and_both_actions(client_for, monkeypatch):
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    url = "/api/finance/settlement-profit/sample-fees"
+    payload = dict(**BODY, version=0, currency_code="CNY", amount="20")
+    headers = {"Idempotency-Key": "test"}
+    adjust = sp_router.ADJUST_PERMISSION
+    for perms in ((READ,), (READ, RECALC), (READ, adjust)):
+        assert client_for(user(*perms)).post(url, json=payload, headers=headers).status_code == 403
+    client = client_for(user(READ, RECALC, adjust))
+    monkeypatch.setattr(
+        RbacRepository,
+        "resolve_business_scope",
+        lambda self, p, scope_type: {"primary"} if scope_type == "source_account" else {"999"},
+    )
+    assert client.get(url, params=BODY).status_code == 403
+    assert client.post(url, json=payload, headers=headers).status_code == 403
+    assert client.post(url, json={**payload, "amount": "-1"}, headers=headers).status_code == 422
+    monkeypatch.setattr(RbacRepository, "resolve_business_scope", lambda self, p, scope_type: {"*"})
+    ledger = sp_router.sample_fees.Ledger(**BODY, history=[], status="empty", locked=False)
+    monkeypatch.setattr(sp_router.sample_fees, "ledger", lambda *args: ledger)
+    monkeypatch.setattr(sp_router.sample_fees, "change", lambda *args: ledger)
+    assert client.get(url, params=BODY).json()["data"]["status"] == "empty"
+    assert client.post(url, json=payload, headers=headers).status_code == 200

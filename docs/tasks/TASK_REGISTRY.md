@@ -6,6 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| FIN-SAMPLE | 样品费录入分摊 | 后端工程师 | review | finance-sample-fees | codex/finance-sample-fees | b132fa21 | PRPs/finance-sample-fees.md | 结算利润、迁移、测试及文档 | #658 | — | PostgreSQL、pytest、Vitest、Playwright | active | 不部署 | 评审 | docs/delivery/finance-sample-fees/CODEX_HANDOFF.md |
 | PLAN-EXPORT-1230 | 商品计划销量与导出 | 后端工程师 | review | plan-export-1230 | codex/plan-export-1230 | 7b20d767 | PRPs/operation-plan-export.md | 商品计划销量与导出、接口、权限、测试及文档 | — | — | PostgreSQL、pytest、Playwright | active | 未部署 | 评审 | .planning/current/plan-export/progress.md |
 | FIN-EXPORT-1231 | 结算利润全量导出与个人列模板 | 后端工程师 | approved | fin-export-1231 | codex/fin-export-1231 | 68afac16 | PRPs/fin-export-1231.md | 结算利润、列配置、权限、测试文档 | — | — | 见交接 | active | 未部署 | 评审 | 不改利润 |
 | ADS-GROUP-1230 | SP 广告组商品 ID | 后端工程师 | review | ads-group-item-ids-1230 | feat/ads-group-item-ids-1230 | a869862c | PRPs/ads-group-items.md | 广告组查询、投放管理、测试、文档 | #640 | — | 本地 PostgreSQL、Vitest、Playwright | active | 未部署 | 评审 | .planning/current/ads-group-items/CODEX_HANDOFF.md |
@@ -219,4 +220,4 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 
 后端工程师，fix/wfs-split-po-1231，工作树后缀 wfs-split-po-1231，基线 9072defc。延续[结算利润补数方案](../../PRPs/profit8-recovery.md)和原成本来源规则，限修复匹配、测试、只读试算和提交 PR。本次不合并、不发布、不回写。
 
-| FIN-OFFSITE | 推广费入账和定向回溯 | 后端工程师 | local_verified | finance-offsite | codex/finance-offsite | b132fa21 | PRPs/finance-offsite.md | settlement_profit、integration_sync、对应 UI/测试/文档 | - | - | 临时库 | 保留 | 生产操作 | 评审 | 本地批准 |
+| FIN-OFFSITE | 推广费入账和定向回溯 | 后端工程师 | in_review | finance-offsite | codex/finance-offsite | d0039bd7 | PRPs/finance-offsite.md | settlement_profit、integration_sync、对应 UI/测试/文档 | - | - | 临时库 | 保留 | 生产操作 | #661 评审 | 本地批准 |

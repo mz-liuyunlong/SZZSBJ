@@ -12,6 +12,7 @@ export const SP_ROOT_KEY = ["finance-settlement-profit"] as const;
 export interface ApiProfitRow {
   display?: { components: Record<string, Record<string, { amount: string | null; percent: string | null }>>;
     cost_difference: boolean; values: Record<string, string | null>; fields: string[]; version: string | null; split: boolean; ad_count: number } | null;
+  sample_fee_usd?: string; sample_fee_cny?: string;
   other_platform_fees_usd?: string | null;
   platform_fee_issues?: string[];
   offsite_details?: { order: string; msku: string; day: string; usd: string; captured: string }[];
@@ -114,6 +115,7 @@ export const STORE_COLUMN_TEXT: Record<string, string> = {
 };
 /** 待数据的列：这些列显示「待数据」而不是 0（方案 §9 第 5 条） */
 export const GAP_COLUMNS: Record<string, string[]> = {
+  sample_fee_pending: ["sample_fee_usd"],
   ad_sp: ["ad_sp_usd"], ad_sv: ["ad_sv_usd"], ad_sb_no_source: ["ad_sb_usd"], sem: ["sem_usd"], disposal_value: [], packing_fee: ["packing_fee_usd"], pending_layer2: ["company_cost_cny", "net_profit_cny"],
   [NON_USD_GAP]: [],
 };
@@ -138,6 +140,8 @@ export function isReadDenied(error: unknown): boolean {
 }
 
 const CODE_TEXT: Record<string, string> = {
+  SAMPLE_VERSION: "费用已被修改，已重新加载，请核对后再操作。",
+  SAMPLE_PERIOD: "该店铺的账期已变化，请刷新核对。",
   PROFIT_EXPORT_PENDING: "账期明细未齐，请核对后再导出。",
   PROFIT_EXPORT_LIMIT: "超过 5 万行，请缩小筛选范围。",
   PROFIT_EXPORT_EMPTY: "当前筛选没有可导出的商品。",

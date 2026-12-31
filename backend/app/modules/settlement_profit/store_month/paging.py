@@ -25,6 +25,7 @@ AMOUNTS = {
     "mcf": "mcf_fee_usd",
     "storage": "storage_fee_usd",
     "transfer": "transfer_fee_usd",
+    "sample": "sample_fee_usd",
     "review": "review_accelerator_usd",
     "other_wfs": "other_wfs_service_usd",
     "disposal": "disposal_loss_usd",
@@ -86,6 +87,8 @@ def sort_value(row: ProfitRow, key: str, currency: str) -> Any:
                 int(s) if i % 2 else s.casefold() for i, s in enumerate(re.split(r"(\d+)", text))
             )
         )
+    if key == "sample":
+        return Decimal(getattr(row, "sample_fee_" + currency.lower()))
     if key == "quantity":
         return Decimal(row.quantity)
     if key in NATIVE:
@@ -183,6 +186,9 @@ def project_row(row: ProfitRow, request: PageRequest) -> ProfitRow:
     rate = rate_for(row, request.currency)
     known = ads(row)
     values = {k: money(converted(getattr(row, k), rate)) for k in AMOUNTS.values()}
+    values["sample_fee_usd"] = money(
+        Decimal(getattr(row, "sample_fee_" + request.currency.lower()))
+    )
     values["offsite"] = money(converted(sum(known, Decimal(0)), rate)) if known else None
     parts = row.fee_parts
     fields = [k for k, v in (parts or {}).items() if v]
@@ -231,6 +237,8 @@ class Projection:
             self.missing["margin"] += 1
         if row.other_platform_fees_usd is None:
             self.missing["platform"] += 1
+        if "sample_fee_pending" in row.data_gaps:
+            self.missing["sample"] += 1
         if "sem" in row.data_gaps:
             self.missing["sem"] += 1
         if any(gap in row.data_gaps or getattr(row, k) is None for k, gap in ADS.items()):
@@ -260,6 +268,9 @@ class Projection:
             ):
                 rate = None
         values = {k: money(converted(totals.get(k), rate)) for k in AMOUNTS.values()}
+        values["sample_fee_usd"] = money(
+            Decimal(totals.get("sample_fee_" + self.request.currency.lower()) or "0")
+        )
         if any(totals.get(k) is None for k in ADS):
             self.missing["offsite"] = max(1, self.missing["offsite"])
         if not self.missing["offsite"]:
