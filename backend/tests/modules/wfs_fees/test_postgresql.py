@@ -319,6 +319,7 @@ def test_store_vote_uses_sku_and_refuses_ambiguous_products(service, session):
 
 
 def test_storage_period_overlap_is_rejected_and_same_period_replaces(service, session):
+    _bill_lines(session, RK_1020, [("WFS StorageFee", "2026-10-16", "-29.90")])
     first = _upload(
         service,
         S.storage(

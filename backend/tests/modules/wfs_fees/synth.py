@@ -160,6 +160,7 @@ def storage(
     *,
     period: tuple[str, str] | None = None,
     total: str | None = None,
+    days: int = 14,
 ) -> bytes:
     """rows = (gtin, sku, final, original, discount)；period 给了就带卖家后台的汇总块。"""
     out: list[list[str]] = []
@@ -189,7 +190,7 @@ def storage(
                 "0",
                 "0",
                 "0",
-                "14",
+                str(days),
                 final,
                 orig,
                 disc,

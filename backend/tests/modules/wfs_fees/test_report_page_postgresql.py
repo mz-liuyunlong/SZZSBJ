@@ -167,7 +167,7 @@ def test_one_press_pulls_everything_and_a_second_press_never_doubles(session, mo
     ]
     assert {(j.origin, j.requested_by) for j in jobs} == {("manual", "u-fin")}
     storage = next(j for j in jobs if j.report_type == STORAGE)
-    assert (storage.period_start, storage.period_end) == (date(2026, 11, 14), date(2026, 11, 27))
+    assert (storage.period_start, storage.period_end) == (date(2026, 10, 24), date(2026, 10, 30))
 
     # 当天拉过的不重复建报表；但还有未完成任务时再按 = 再建一次手动运行推进它们（终审 P1）
     later = T0 + timedelta(hours=2)
@@ -186,7 +186,11 @@ def test_one_press_pulls_everything_and_a_second_press_never_doubles(session, mo
     )
     assert again.started is True and len(sent) == 2
     assert session.scalars(select(WalmartWfsReportJob)).all().__len__() == 4  # 没有新建报表
-    # 全部完成后再按 = 409，不建运行
+    # This fixture now covers all remaining weeks so the second press has no gap.
+    from tests.modules.wfs_fees.test_scoped_backfill import _storage_file
+
+    for store in CODES:
+        _storage_file(session, store, "2026-10-31", "2026-12-11")
     _run_manual(session, sent[1], later)
     for job in session.scalars(select(WalmartWfsReportJob)).all():
         job.status = "imported"

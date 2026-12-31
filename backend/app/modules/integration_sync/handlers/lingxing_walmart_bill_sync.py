@@ -420,10 +420,10 @@ class LingxingWalmartBillSyncHandler:
                 page_size=page_size,
                 max_pages=max_pages,
             )
-            from app.modules.wfs_fees.period_review import active_rules, match_late_bills
+            from app.modules.wfs_fees.period_review import match_late_bills
             from app.modules.wfs_fees.service import SOURCE_REF, lock_store
 
-            reconcile = run.source_account_ref == SOURCE_REF and bool(active_rules(self.session))
+            reconcile = run.source_account_ref == SOURCE_REF and bool(keys)
             if reconcile:
                 lock_store(self.session, store_id)
             written = refresh_periods(

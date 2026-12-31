@@ -14,6 +14,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+from app.modules.wfs_fees.report_sync import receipt
 from app.modules.wfs_fees.report_sync.planner import (
     SELLER_NOT_ENROLLED,
     SETTLEMENT_LOOKBACK_DAYS,
@@ -23,10 +24,11 @@ from app.modules.wfs_fees.report_sync.planner import (
     plan,
     submission_ready_at,
 )
-from app.modules.wfs_fees.report_sync.storage_periods import states
+from app.modules.wfs_fees.report_sync.storage_periods import automatic_windows
 from app.modules.wfs_fees.service import SOURCE_REF
 
 SHANGHAI: Final = ZoneInfo("Asia/Shanghai")
+STORAGE_LOOKBACK: Final = timedelta(days=45)
 LOOKBACK: Final = timedelta(days=60)
 ACTOR: Final = "walmart-wfs-report-sync"
 
@@ -54,6 +56,7 @@ def _existing(session: Session, now: datetime, stores: list[str]) -> list[Existi
             job.created_at.astimezone(SHANGHAI).date(),
             job.error_code,
             job.finished_at,
+            receipt.verified_pending(session, job, now),
         )
         for job in rows
     ]
@@ -72,17 +75,15 @@ def preview(
     if not stores:
         return []
     la_today = now.astimezone(ZoneInfo("America/Los_Angeles")).date()
-    storage = states(session, stores, la_today, la_today - timedelta(days=SETTLEMENT_LOOKBACK_DAYS))
+    storage = automatic_windows(
+        session, stores, la_today, la_today - STORAGE_LOOKBACK, now.astimezone(SHANGHAI).date()
+    )
     return plan(
         now.astimezone(SHANGHAI).date(),
         stores,
         _existing(session, now, stores),
         now=now,
-        storage_windows=[
-            PlannedJob(store, STORAGE, a, b)
-            for (store, a, b), state in sorted(storage.items())
-            if state == "missing"
-        ],
+        storage_windows=[PlannedJob(store, STORAGE, a, b) for store, a, b in storage],
         review_accelerator_enabled=review_accelerator_enabled,
         settlement_lookback_days=settlement_lookback_days,
     )
