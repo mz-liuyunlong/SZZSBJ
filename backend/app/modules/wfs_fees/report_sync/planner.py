@@ -5,7 +5,8 @@
 - 仓储费按各店已结束的实际结算账期补缺，跳过已有和重叠账期。
 - 评价加速器 REVIEW_ACCELERATOR：每周一次（单独开关，默认关）。
 
-同一店的结算报表有进行中的任务（queued / submitted）就不再排新的；
+同一店的结算报表有进行中的任务（queued / submitted）就不再排新的，
+已核实为更早且不重叠的待核申请除外；
 同一店同一类同一段日期已经排过（不论结果）也不再排。
 失败的仓储费任务第二天可以再排一次（每天最多一次）；
 但个人信息拦下（pii_blocked）、天数和账期对不上（WFS_STORAGE_DAYS_MISMATCH）的要人看，
@@ -50,6 +51,7 @@ class ExistingJob:
     created_on: date  # 任务行创建的上海日期
     error_code: str | None = None
     finished_at: datetime | None = None
+    verified_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +98,13 @@ def plan(
             ]
 
         start, end = settlement_window(today, settlement_lookback_days)
-        if not active(SETTLEMENT) and not same_range(SETTLEMENT, start, end):
+        busy = any(
+            j.report_type == SETTLEMENT
+            and j.status in ACTIVE_STATUSES
+            and not (j.verified_pending and j.period_end < start)
+            for j in mine
+        )
+        if not busy and not same_range(SETTLEMENT, start, end):
             out.append(PlannedJob(store_id, SETTLEMENT, start, end))
 
         for period in periods:

@@ -565,3 +565,100 @@ def test_prior_import_does_not_block_distinct_storage_period(
     ]
     assert prior.walmart_status == "SUBMIT_UNKNOWN"
     assert shared.call.call_count == (2 if allowed else 1)
+
+
+@pytest.mark.parametrize(
+    "case", ["separate", "overlap", "bad_hash", "recent", "same", "bad_new", "other_open"]
+)
+def test_pending_settlement_isolation(session, settings, shared, monkeypatch, case):  # noqa: F811
+    from app.modules.wfs_fees.report_sync import schedule
+    from app.modules.wfs_fees.report_sync.planner import settlement_window
+
+    clock = Clock(T0)
+    monkeypatch.setattr(persistence, "_now", clock)
+    start, end = settlement_window(T0.date())
+    period = (start - timedelta(days=31), start - timedelta(days=1))
+    if case == "overlap":
+        period = (start - timedelta(days=30), start)
+    if case == "same":
+        period = (start, end)
+    old = _job(
+        session,
+        store_code=CODE,
+        period=period,
+        walmart_status="SUBMIT_UNKNOWN",
+        error_code="WFS_REPORT_SUBMIT_PENDING_REVIEW",
+        last_post_at=T0 - timedelta(days=2),
+        next_action_at=T0 + timedelta(hours=1),
+        submit_attempts=1,
+    )
+    old.submission_ref = receipt.reference(old)
+    old_key = old.submission_ref
+    entry = persistence.WalmartWriteLedgerEntry(
+        idempotency_key=old_key,
+        store_code=CODE,
+        operation_key="report_request_create",
+        actor_uid=store_route.GATEWAY_ACTOR,
+        approval_ref=old_key,
+        outcome="unknown",
+        request_sha256="0" * 64 if case == "bad_hash" else receipt.settlement_digest(old),
+        updated_at=T0 - timedelta(minutes=30 if case == "recent" else 150),
+    )
+    session.add(entry)
+    session.commit()
+    stores = {old.store_id: CODE}
+    planned = schedule.schedule(session, T0, stores)
+    if case in {"same", "overlap", "bad_hash", "recent"}:
+        assert not planned
+        return
+    assert len(planned) == 1 and planned[0].period_start == start
+    assert not schedule.preview(session, T0, stores)
+    if case == "other_open":
+        session.add(
+            persistence.WalmartWriteLedgerEntry(
+                idempotency_key="unrelated",
+                store_code=CODE,
+                operation_key="report_request_create",
+                actor_uid="other",
+                approval_ref="other",
+                outcome="attempting",
+                request_sha256="a" * 64,
+            )
+        )
+    session.commit()
+    ledger = persistence.DbWriteLedger(
+        sessionmaker(bind=session.get_bind(), join_transaction_mode="create_savepoint")
+    )
+
+    def invoke(code, op, *, params, body, actor, **kw):
+        if op == "report_requests_list":
+            return _Result(200, {"requests": []})
+        assert op == "report_request_create"
+        key = kw["idempotency_key"]
+        assert key != old_key
+        digest = sha256_hex(
+            dict(
+                method="POST",
+                path=reviewed_registry().prepare(op, params=params, body=body).path,
+                params=params,
+                body=body,
+            )
+        )
+        ledger.begin(
+            key,
+            store_code=code,
+            operation_key=op,
+            actor_uid=actor.uid,
+            approval_ref=key,
+            request_sha256="f" * 64 if case == "bad_new" else digest,
+        )
+        ledger.finish(
+            key, outcome="unknown", status_code=200, error_code="WALMART_REPORT_RECEIPT_PENDING"
+        )
+        return _Result(200, {"requestId": "new-id", "requestStatus": "RECEIVED"})
+
+    shared.call.side_effect = invoke
+    result = _tick(session, _ctx(settings, store_route.production_call(), clock), clock)
+    assert result == (["submitted"] if case == "separate" else ["pending_review"])
+    assert ledger.status(old_key) == "unknown"
+    assert old.request_id is None and old.submit_attempts == 1

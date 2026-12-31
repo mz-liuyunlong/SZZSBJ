@@ -182,16 +182,24 @@ class DbWriteLedger:
                         text("SELECT pg_advisory_xact_lock(hashtext(:scope))"),
                         {"scope": f"walmart:report:create:{store_code}"},
                     )
-                pending = session.scalar(
-                    select(WalmartWriteLedgerEntry.idempotency_key)
-                    .where(
+                pending = session.scalars(
+                    select(WalmartWriteLedgerEntry).where(
                         WalmartWriteLedgerEntry.store_code == store_code,
                         WalmartWriteLedgerEntry.operation_key.in_(REPORT_CREATES),
                         WalmartWriteLedgerEntry.outcome.in_(OPEN_OUTCOMES),
                     )
-                    .limit(1)
-                )
-                if pending is not None:
+                ).all()
+                for entry in pending:
+                    if (
+                        operation_key == "report_request_create"
+                        and actor_uid == "walmart-finance-wfs"
+                        and approval_ref == key
+                        and key.startswith("wfs:report:")
+                    ):
+                        from app.modules.wfs_fees.report_sync.receipt import independent_settlement
+
+                        if independent_settlement(session, entry, key, request_sha256, _now()):
+                            continue
                     raise GatewayError("WALMART_WRITE_PENDING_REVIEW")
             elif key.startswith(WIRE_KEY_PREFIX) and operation_key.startswith("feed_submit_"):
                 # Pre-upgrade Feed keys hashed the entire registry. Their payload

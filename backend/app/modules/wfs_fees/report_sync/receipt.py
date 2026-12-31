@@ -1,5 +1,7 @@
 """Bind report creation and verified provider read-back to one durable business key."""
 
+from datetime import datetime, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -33,6 +35,90 @@ def ledger_status(session: Session, job: WalmartWfsReportJob) -> str | None:
             WalmartWriteLedgerEntry.actor_uid == GATEWAY_ACTOR,
             WalmartWriteLedgerEntry.operation_key == "report_request_create",
         )
+    )
+
+
+def settlement_digest(job: WalmartWfsReportJob) -> str:
+    from app.modules.wfs_fees.report_sync.steps import _range_body
+
+    prepared = reviewed_registry().prepare(
+        "report_request_create",
+        params={"reportType": "SETTLEMENT", "reportVersion": "v1"},
+        body=_range_body(job),
+    )
+    return sha256_hex(
+        {
+            "method": prepared.method,
+            "path": prepared.path,
+            "params": dict(prepared.params or {}),
+            "body": prepared.body,
+        }
+    )
+
+
+def verified_pending(session: Session, job: WalmartWfsReportJob, now: datetime) -> bool:
+    """Only a committed, previously reconciled WFS intent can be isolated."""
+    if not (
+        job.report_type == "SETTLEMENT"
+        and job.status == "queued"
+        and job.walmart_status == "SUBMIT_UNKNOWN"
+        and job.error_code == "WFS_REPORT_SUBMIT_PENDING_REVIEW"
+        and job.request_id is None
+        and job.period_start <= job.period_end
+        and job.last_post_at
+        and job.last_post_at <= now - timedelta(minutes=61)
+        and job.submission_ref == reference(job)
+    ):
+        return False
+    entry = session.scalar(
+        select(WalmartWriteLedgerEntry).where(
+            WalmartWriteLedgerEntry.idempotency_key == job.submission_ref
+        )
+    )
+    return bool(
+        entry
+        and entry.outcome == "unknown"
+        and entry.store_code == job.store_code
+        and entry.actor_uid == GATEWAY_ACTOR
+        and entry.operation_key == "report_request_create"
+        and entry.approval_ref == job.submission_ref
+        and entry.status_code is None
+        and not entry.note
+        and entry.updated_at <= now - timedelta(minutes=61)
+        and entry.request_sha256 == settlement_digest(job)
+    )
+
+
+def independent_settlement(
+    session: Session, pending: WalmartWriteLedgerEntry, key: str, digest: str, now: datetime
+) -> bool:
+    """Verify both committed intents under the store lock. Never close the old claim."""
+    if pending.outcome != "unknown" or pending.actor_uid != GATEWAY_ACTOR:
+        return False
+
+    def lookup(ref: str) -> WalmartWfsReportJob | None:
+        return session.scalars(
+            select(WalmartWfsReportJob).where(
+                WalmartWfsReportJob.submission_ref == ref,
+                WalmartWfsReportJob.store_code == pending.store_code,
+                WalmartWfsReportJob.report_type == "SETTLEMENT",
+            )
+        ).one_or_none()
+
+    prior, current = lookup(pending.idempotency_key), lookup(key)
+    return bool(
+        prior
+        and current
+        and prior.store_id == current.store_id
+        and prior.source_account_ref == current.source_account_ref
+        and prior.period_end < current.period_start <= current.period_end
+        and current.status == "queued"
+        and current.walmart_status == "SUBMIT_UNKNOWN"
+        and current.request_id is None
+        and current.last_post_at is not None
+        and current.submission_ref == reference(current)
+        and digest == settlement_digest(current)
+        and verified_pending(session, prior, now)
     )
 
 

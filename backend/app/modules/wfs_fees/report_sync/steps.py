@@ -728,7 +728,15 @@ def _submit(session: Session, job: WalmartWfsReportJob, ctx: StepContext) -> str
         )
     )
     if job.walmart_status == SUBMIT_UNKNOWN or any(
-        not _covered_prior_storage(session, job, prior) for prior in pending
+        not _covered_prior_storage(session, job, prior)
+        and not (
+            job.report_type == SETTLEMENT
+            and job.store_code == prior.store_code
+            and prior.period_end < job.period_start
+            and store_route.routed_gateway(job.store_code)
+            and receipt.verified_pending(session, prior, now)
+        )
+        for prior in pending
     ):
         job.error_code = "WFS_REPORT_SUBMIT_PENDING_REVIEW"
         job.next_action_at = now + (RATE_WINDOW if job.report_type == SETTLEMENT else SLOW_POLL)

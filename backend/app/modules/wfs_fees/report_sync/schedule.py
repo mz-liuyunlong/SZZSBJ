@@ -14,6 +14,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.wfs_fees.report_models import WalmartWfsReportJob
+from app.modules.wfs_fees.report_sync import receipt
 from app.modules.wfs_fees.report_sync.planner import (
     SELLER_NOT_ENROLLED,
     SETTLEMENT_LOOKBACK_DAYS,
@@ -54,6 +55,7 @@ def _existing(session: Session, now: datetime, stores: list[str]) -> list[Existi
             job.created_at.astimezone(SHANGHAI).date(),
             job.error_code,
             job.finished_at,
+            receipt.verified_pending(session, job, now),
         )
         for job in rows
     ]
