@@ -56,13 +56,30 @@ def settlement_digest(job: WalmartWfsReportJob) -> str:
     )
 
 
+def independently_imported(job: WalmartWfsReportJob) -> bool:
+    """The file import is final, even when the original POST outcome remains unknown."""
+    if not (job.status == "imported" and job.finished_at and job.file_ids and not job.error_code):
+        return False
+    return any(
+        isinstance(item, dict)
+        and item.get("code") == "WFS_SETTLEMENT_SOURCE_VERIFIED"
+        and item.get("submission_ref") == job.submission_ref
+        and item.get("files") == job.file_ids
+        and isinstance(item.get("source_sha256"), str)
+        and len(item["source_sha256"]) == 64
+        for item in job.warnings or []
+    )
+
+
 def verified_pending(session: Session, job: WalmartWfsReportJob, now: datetime) -> bool:
     """Only a committed, previously reconciled WFS intent can be isolated."""
     if not (
         job.report_type == "SETTLEMENT"
-        and job.status == "queued"
+        and (
+            (job.status == "queued" and job.error_code == "WFS_REPORT_SUBMIT_PENDING_REVIEW")
+            or independently_imported(job)
+        )
         and job.walmart_status == "SUBMIT_UNKNOWN"
-        and job.error_code == "WFS_REPORT_SUBMIT_PENDING_REVIEW"
         and job.request_id is None
         and job.period_start <= job.period_end
         and job.last_post_at

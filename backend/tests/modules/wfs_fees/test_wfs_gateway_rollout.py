@@ -568,7 +568,20 @@ def test_prior_import_does_not_block_distinct_storage_period(
 
 
 @pytest.mark.parametrize(
-    "case", ["separate", "overlap", "bad_hash", "recent", "same", "bad_new", "other_open"]
+    "case",
+    [
+        "separate",
+        "overlap",
+        "bad_hash",
+        "recent",
+        "same",
+        "bad_new",
+        "other_open",
+        "covered",
+        "unverified",
+        "covered_overlap",
+        "changed_files",
+    ],
 )
 def test_pending_settlement_isolation(session, settings, shared, monkeypatch, case):  # noqa: F811
     from app.modules.wfs_fees.report_sync import schedule
@@ -578,7 +591,7 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
     monkeypatch.setattr(persistence, "_now", clock)
     start, end = settlement_window(T0.date())
     period = (start - timedelta(days=31), start - timedelta(days=1))
-    if case == "overlap":
+    if case in {"overlap", "covered_overlap"}:
         period = (start - timedelta(days=30), start)
     if case == "same":
         period = (start, end)
@@ -594,6 +607,23 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
     )
     old.submission_ref = receipt.reference(old)
     old_key = old.submission_ref
+    if case in {"covered", "unverified", "covered_overlap", "changed_files"}:
+        old.status = "imported"
+        old.error_code = None
+        old.finished_at = T0
+        old.file_ids = ["file1"]
+        old.warnings = (
+            []
+            if case == "unverified"
+            else [
+                {
+                    "code": "WFS_SETTLEMENT_SOURCE_VERIFIED",
+                    "submission_ref": old_key,
+                    "source_sha256": "a" * 64,
+                    "files": ["other" if case == "changed_files" else "file1"],
+                }
+            ]
+        )
     entry = persistence.WalmartWriteLedgerEntry(
         idempotency_key=old_key,
         store_code=CODE,
@@ -613,6 +643,13 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
         return
     assert len(planned) == 1 and planned[0].period_start == start
     assert not schedule.preview(session, T0, stores)
+    if case in {"unverified", "covered_overlap", "changed_files"}:
+        shared.call.return_value = _Result(200, {"requests": []})
+        assert _tick(session, _ctx(settings, store_route.production_call(), clock), clock) == [
+            "pending_review"
+        ]
+        assert shared.call.call_count == 1
+        return
     if case == "other_open":
         session.add(
             persistence.WalmartWriteLedgerEntry(
@@ -659,6 +696,6 @@ def test_pending_settlement_isolation(session, settings, shared, monkeypatch, ca
 
     shared.call.side_effect = invoke
     result = _tick(session, _ctx(settings, store_route.production_call(), clock), clock)
-    assert result == (["submitted"] if case == "separate" else ["pending_review"])
+    assert result == (["submitted"] if case in {"separate", "covered"} else ["pending_review"])
     assert ledger.status(old_key) == "unknown"
     assert old.request_id is None and old.submit_attempts == 1
