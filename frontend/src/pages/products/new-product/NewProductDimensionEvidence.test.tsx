@@ -25,7 +25,7 @@ function render(source: string, start: string | null, count: number | null) {
 describe("新品出单速度", () => {
   it("标明开启时间来源并使用独立订单数", () => {
     const observed = render("observed", "2026-11-27", 1);
-    expect(render("campaign_name", "2026-12-11", 1)).toContain("广告名称日期");
+    expect(render("campaign_start", "2026-12-10", 1)).toContain("领星广告活动开始日");
     expect(observed).toContain("首次检测到广告开启");
     expect(observed).toContain("2026-11-27");
     expect(observed).toContain("第1天");
@@ -34,7 +34,7 @@ describe("新品出单速度", () => {
     expect(render("exact", "2026-11-27", 1)).not.toContain("首次检测");
   });
   it("未开或缺订单时不借用累计订单", () => {
-    expect(render("pending", null, null)).toContain("等待开广告");
+    expect(render("pending", null, null)).toContain("领星广告活动开始日待核实");
     expect(render("observed", "2026-11-27", null)).toContain("订单数据待补齐");
   });
 });

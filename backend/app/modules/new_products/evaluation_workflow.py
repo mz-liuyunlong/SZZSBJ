@@ -238,7 +238,7 @@ def _ready(proof, config, version):
         return False, ["自动评分规则版本已变化，请重新计算"]
     facts = proof.get("facts") or {}
     if "speed_start_source" in facts and (facts.get("speed_elapsed_days") or 0) < 14:
-        return False, ["广告开启后尚未满14天"]
+        return False, ["广告活动开始后尚未满14天"]
     check = _assess(proof, config, version, 0)
     missing = check.get("missing") or []
     if proof.get("__source") == "new_products_authority_v2":

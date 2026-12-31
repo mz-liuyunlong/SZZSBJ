@@ -67,7 +67,7 @@ export default function NewProductConfirmedScoringPanel({draft,onChange,products
       <div className="np-confirm-market-copy">{draft.scoreCriteria.market.map((line,i)=><p key={i}><b>{['9–10 分','7–8 分','5–6 分','3–4 分','0–2 分'][i]}</b>{line}</p>)}</div>
     </Group></div>;
   const speed=<div className="np-confirm-tab">
-    <Group title="首单速度（40%）" description="广告活动名称末尾的日期算第 1 天。无有效日期时依次取准确开启日、首次检测开启日。未开广告暂不评分。">
+    <Group title="首单速度（40%）" description="领星广告活动开始日算第 1 天。同一商品有多个活动时取最早开始日，日期缺失时暂不评分。">
       {field('speed','firstFullDays','首单满分天数','在这段时间内出第一单，就拿首单速度的 10 分。','设置3天，第2天和第3天出首单都得10分。','天')}
       {field('speed','firstZeroDays','首单零分天数','到了这一天才出第一单，首单速度得 0 分；中间按比例计算小数。','设置14天，第7天出首单约6.36分。','天')}
       {field('speed','firstWeight','首单速度内部权重','首单快慢占整个出单速度的多少，不是总评分的百分比。','填40，首单子项得8分时贡献3.2分。','%')}

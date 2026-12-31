@@ -92,83 +92,61 @@ def test_ad_speed_postgres_window(ads_database_url):
         with engine.connect() as db:
             db.exec_driver_sql("""
                 create temp table biz_walmart_ad_account_store_mapping(
-                source_account_ref text, store_id text, advertiser_id text, mapping_status text
+                    source_account_ref text, store_id text, advertiser_id text, mapping_status text
                 );
                 create temp table biz_walmart_ad_item_history(
-                advertiser_id text, item_id text, ad_item_id text, campaign_id text, ad_group_id
-                text, source_observed_at timestamptz, payload_json jsonb
+                    advertiser_id text, item_id text, ad_item_id text, campaign_id text,
+                    ad_group_id text, source_observed_at timestamptz, payload_json jsonb
                 );
                 create temp table biz_ads_campaign_config(
                     source_account_ref text, store_id text, advertiser_id text, ad_type text,
-                    campaign_id text, campaign_name text, start_date_la date,
-                    observed_at timestamptz
+                    campaign_id text, campaign_name text, start_date_la date, config_source text
                 );
                 create temp table fact_walmart_ad_item_sp_daily(
-                source_account_ref text, store_id text, item_id text, advertiser_id text,
-                campaign_id text, business_date_la date, source_line_hash text
+                    source_account_ref text, store_id text, item_id text, advertiser_id text,
+                    campaign_id text, business_date_la date
                 );
-                create temp table fact_walmart_ad_item_sp_daily_ext(
-                source_account_ref text, advertiser_id text, business_date_la date,
-                source_line_hash text, source_observed_at timestamptz, payload_json jsonb
-                );
-                create temp table mart_listing_ad_status_current(
-                source_account_ref text, store_id text, item_id text, source_observed_at
-                timestamptz, ad_enabled bool, evidence_json jsonb
-                );
-                create temp table biz_new_product_registry(
-                source_account_ref text, store_id text, item_id text, id int
-                );
-                create temp table biz_new_product_performance_current(
-                registry_id int, data_coverage_json jsonb
+                create temp table dwd_walmart_ad_item_config_ext(
+                    source_account_ref text, item_id text, advertiser_id text,
+                    campaign_id text, source_observed_at timestamptz
                 );
                 create temp table mart_daily_sales_item_day(
-                source_account_ref text, store_id text, item_id text, business_date_la date,
-                order_count int, sales_qty int
+                    source_account_ref text, store_id text, item_id text, business_date_la date,
+                    order_count int, sales_qty int
                 );
                 insert into biz_walmart_ad_account_store_mapping values ('a','s','x','confirmed');
                 insert into biz_walmart_ad_item_history values
-                ('x','i','1','2','3','2026-11-20 12:00Z',
-                '{"campaignStatus":"paused","adGroupStatus":"enabled",
-                "adStatus":"enabled","reviewStatus":"approved"}'),
-                ('x','i','1','2','3','2026-11-27 12:00Z',
-                '{"campaignStatus":"live","adGroupStatus":"enabled",
-                "adStatus":"enabled","reviewStatus":"approved"}');
-                insert into mart_daily_sales_item_day select 'a','s','i',date '2026-11-27'+n,1,1
-                from unnest(array[-1,3,13,14]) n;
-            """)
-            keys = [("a", "s", "i"), ("a", "other", "i")]
-            cutoff = date(2026, 12, 11)
-            result = load_speed(db, db, keys, cutoff, {key[:2]: cutoff for key in keys})
-            assert result[keys[0]]["speed_start_la"] == date(2026, 11, 27)
-            assert result[keys[0]]["first_order_day"] == 4
-            assert result[keys[0]]["effective_orders_14d"] == 2
-            assert result[keys[1]]["speed_start_source"] == "pending"
-
-            db.exec_driver_sql("""
+                    ('x','i','1','2','3','2026-12-21 12:00Z',
+                     '{"campaignName":"SKU-12.11","firstEnabledAt":"2026-12-20T12:00:00Z"}');
                 insert into biz_ads_campaign_config values
-                ('a','s','x','SP','2','SKU-AI-JZB-12.11','2026-12-10','2026-12-21 12:00Z'),
-                ('a','other','x','SP','2','wrong-11.01','2026-11-01','2026-12-21 12:00Z');
-                -- The original day 15 above is already the new day 1 (December 11).
+                    ('a','s','x','SP','2','SKU-12.11','2026-12-10','queryCampaignSpList'),
+                    ('a','other','x','SP','2','wrong','2026-11-01','queryCampaignSpList'),
+                    ('a','s','x','SP','4','no suffix','2026-12-16','queryCampaignSpList'),
+                    ('a','s','x','SP','5','SKU-10.01','2027-01-01','queryCampaignSpList');
+                insert into fact_walmart_ad_item_sp_daily values
+                    ('a','s','i','x','4','2026-12-19'),('a','s','j','x','4','2026-12-19');
+                insert into dwd_walmart_ad_item_config_ext values
+                    ('a','k','x','5','2026-12-21 12:00Z'),('a','p','x','2','2026-12-21 12:00Z');
                 insert into mart_daily_sales_item_day
-                select 'a','s','i',date '2026-12-11'+n,1,1 from unnest(array[13,14]) n;
-                insert into biz_new_product_registry values ('a','s','i',1);
-                insert into biz_new_product_performance_current values
-                (1,'{"new_products_score_facts_v2":{"speed_start_la":"2026-12-21",
-                     "speed_start_source":"observed"}}');
+                select 'a','s','i',date '2026-12-10'+n,1,1 from unnest(array[-1,1,13,14]) n;
             """)
+            keys = [("a", "s", item) for item in ("i", "j", "k", "p")] + [("a", "other", "i")]
             cutoff = date(2026, 12, 30)
-            speed = load_speed(db, db, keys, cutoff, {("a", "s"): cutoff})[keys[0]]
-            assert speed["speed_start_la"] == date(2026, 12, 11)
-            assert speed["speed_start_source"] == "campaign_name"
-            assert speed["first_order_day"] == 1
+            marks = {key[:2]: cutoff for key in keys}
+            result = load_speed(db, keys, cutoff, marks)
+            speed = result[keys[0]]
+            assert speed["speed_start_la"] == date(2026, 12, 10)
+            assert speed["speed_start_source"] == "campaign_start"
+            assert speed["first_order_day"] == 2
             assert speed["effective_orders_14d"] == 2
+            assert result[keys[1]]["speed_start_la"] == date(2026, 12, 16)
+            assert result[keys[2]]["speed_start_source"] == "pending"
+            assert result[keys[3]]["speed_start_la"] == date(2026, 12, 10)
+            assert result[keys[4]]["speed_start_source"] == "pending"
 
-            db.exec_driver_sql("""
-                update biz_walmart_ad_item_history set payload_json =
-                    payload_json || '{"campaignName":"SKU-12.09"}'::jsonb;
-                delete from biz_ads_campaign_config where store_id='s';
-            """)
-            speed = load_speed(db, db, keys, cutoff, {("a", "s"): cutoff})[keys[0]]
-            assert speed["speed_start_la"] == date(2026, 12, 9)
+            db.exec_driver_sql("update biz_ads_campaign_config set start_date_la=null")
+            missing = load_speed(db, keys, cutoff, marks)[keys[0]]
+            assert missing["speed_start_source"] == "pending"
+            assert missing["effective_orders_14d"] is None
     finally:
         engine.dispose()

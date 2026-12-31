@@ -473,7 +473,7 @@ class NewProductService:
         cutoff = datetime.now(LA).date() - timedelta(days=1)
         profit = load_testing_profit_page(self.repo.session, [key], cutoff).get(key)
         attach_testing_profit_facts(f, profit)
-        f.update(load_speed(self.repo.session, self.db, [key], cutoff)[key])
+        f.update(load_speed(self.repo.session, [key], cutoff)[key])
         config, version = self._config() if custom_config is None else (custom_config, -1)
         result = evaluate(f, config, version)
         return {
@@ -1324,7 +1324,7 @@ class NewProductService:
                     }
             if preview is not None and data.items:
                 keys = [ident(item) for item in data.items]
-                speeds = load_speed(self.repo.session, self.db, open_keys, cutoff_la)
+                speeds = load_speed(self.repo.session, open_keys, cutoff_la)
                 snapshot = load_read_snapshot(
                     self.repo.session, keys, today_la, preview_since_first=True
                 )

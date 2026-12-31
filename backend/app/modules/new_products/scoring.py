@@ -48,7 +48,7 @@ def evaluate(facts: dict[str, Any], config: dict[str, Any], rule_version: int) -
         total = None
         if ad_window and (qty is None or elapsed is None or elapsed < 14):
             d["speed"] = None
-            missing.append("等待开广告或补齐广告开启后14天订单")
+            missing.append("等待领星广告活动开始日或补齐活动开始后14天订单")
         elif d["market"] is not None:
             total = Z
             grade = next(
@@ -77,7 +77,9 @@ def evaluate(facts: dict[str, Any], config: dict[str, Any], rule_version: int) -
     if elapsed is None or qty is None or (first is None and dec(qty) > 0):
         d["speed"] = None
         missing.append(
-            "广告开启日/14天有效订单/首单日" if ad_window else "首次WFS可售日/14天有效订单/首单日"
+            "领星广告活动开始日/14天有效订单/首单日"
+            if ad_window
+            else "首次WFS可售日/14天有效订单/首单日"
         )
     else:
         sp = p["speed"]
