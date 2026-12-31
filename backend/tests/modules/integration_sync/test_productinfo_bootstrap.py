@@ -36,6 +36,7 @@ from app.modules.product_management.models import (
     ManualProductTagAssignment,
     ProductManagementPricingCurrent,
     ProductPricingRuleVersion,
+    ProductSalesSpec,
 )
 from app.modules.product_management.schemas import ProductManagementListQuery
 from app.modules.product_management.service import ProductManagementService
@@ -90,6 +91,7 @@ def _create_product_management_storage(engine: Engine) -> None:
         ManualProductTagAssignment.__table__,
         ProductPricingRuleVersion.__table__,
         ProductManagementPricingCurrent.__table__,
+        ProductSalesSpec.__table__,
     )
     storage = MetaData()
     for source in sources:

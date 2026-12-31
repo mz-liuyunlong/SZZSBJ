@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>产品管理使用说明</title>
+<style>body{max-width:46rem;margin:4rem auto;padding:0 1.5rem;font:16px/1.8 system-ui;color:#203047}h2{margin-top:2rem}strong{color:#125285}</style>
+<main><h1>产品管理</h1>
+<p>按 SKU 或产品名称查询产品，点击 SKU 或「详情」打开基础档案。列表和详情显示同一条销售规格。金额和成本按原有权限展示。</p>
+<h2>怎么看销售规格</h2>
+<p>销售规格包括颜色、数量、材质等已确认的信息。短横线表示暂无确认值。只确认一项也会显示这一项。物流页的单品规格仍表示长、宽、高。</p>
+<h2>补充缺失规格</h2>
+<p>在数据中心的同步任务里找到「产品销售规格补缺」。任务初始关闭。需要自动补缺时，由有权限的负责人启用任务并设置定时。只处理有明确刊登配对、尚未补过的 SKU。人工清空、人工修改、已填和已撤回的记录都会跳过。</p>
+<p>系统优先核对沃尔玛直接属性，也会采用领星品名和平台标题明确一致的字段。冲突项留空。遇到限流立即停止，未提交的规格不会写入。</p>
+<h2>查看同步结果</h2>
+<p>打开任务日志的「数据量」。<strong>同步</strong>是实际核查的本地 SKU 数，<strong>更新</strong>是成功补入的本地 SKU 数。一个 SKU 对应多家店铺或多项属性仍只计一次。需要撤回时，请提供日志中的批次给负责人。</p>
+</main></html>

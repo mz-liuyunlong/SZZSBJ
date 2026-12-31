@@ -108,6 +108,7 @@ export interface ProductManagementRow {
   customsNameEn: string | null;
   packageSpec: string | null;
   cartonSpec: string | null;
+  salesSpec?: string | null;
   productSpec: string | null;
   grossWeightKg: string | null;
   netWeightKg: string | null;

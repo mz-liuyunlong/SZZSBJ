@@ -179,6 +179,20 @@ class SyncRunExecutionService:
             if not is_listing_interface(interface) or not interface.outbound_enabled:
                 self._fail(run, "LISTING_TASK_CONTRACT_INVALID")
                 return
+        is_specs = family == "sales_spec"
+        if is_specs:
+            from app.modules.product_management.sales_spec_sync import HANDLER, PATH
+
+            if (
+                not interface.outbound_enabled
+                or interface.handler_key != HANDLER
+                or interface.endpoint_path != PATH
+                or interface.interface_key != run.interface_key
+                or interface.provider != run.provider
+                or run.trigger_type not in {"manual", "schedule", "retry"}
+            ):
+                self._fail(run, "SALES_SPEC_CONTRACT_INVALID")
+                return
         is_linkage = family == "base_data_linkage"
         if is_linkage:
             from app.modules.base_data_linkage.task_center import is_linkage_interface
@@ -449,6 +463,7 @@ class SyncRunExecutionService:
             or is_shopify
             or is_listing
             or is_linkage
+            or is_specs
             or is_data_pages
             or is_campaign
             or is_delivery
@@ -477,6 +492,12 @@ class SyncRunExecutionService:
                 is_campaign or is_delivery or run.interface_key in AD_INTERFACES
             ) and config.interface_id != interface.id:
                 self._fail(run, "ADS_CONFIG_MISMATCH")
+                return
+            if is_specs and (
+                config.interface_id != interface.id
+                or (run.trigger_type == "schedule" and not config.schedule_enabled)
+            ):
+                self._fail(run, "SYNC_CONFIG_DISABLED")
                 return
             if not config.is_enabled:
                 self._fail(run, "SYNC_CONFIG_DISABLED")
@@ -574,6 +595,11 @@ class SyncRunExecutionService:
                     heartbeat=lambda: self._heartbeat_data_pages_lock(run_id),
                     commit_guard=lambda: self._guard_managed_commit(run_id),
                 ).execute(run, interface)
+                return
+            if is_specs:
+                from app.modules.product_management.sales_spec_sync import execute_specs
+
+                execute_specs(self, run)
                 return
             if is_linkage:
                 from app.modules.base_data_linkage.task_center import execute_linkage

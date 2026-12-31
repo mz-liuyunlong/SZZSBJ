@@ -187,6 +187,7 @@ def test_list_freshness_uses_oldest_returned_observation_and_reports_latest() ->
             None,
             None,
             None,
+            None,
         )
         for index, observed_at in ((1, later), (2, earlier))
     ]
@@ -225,7 +226,7 @@ def test_list_keeps_source_tags_separate_from_internal_tags() -> None:
         color=None,
     )
     service.repository.list_projections.return_value = (
-        [(identity, None, current, None, None, None, None)],
+        [(identity, None, current, None, None, None, None, "数量 2件")],
         1,
     )
     service.repository.list_internal_tags.return_value = {}
@@ -243,6 +244,7 @@ def test_list_keeps_source_tags_separate_from_internal_tags() -> None:
     )
 
     assert total == 1
+    assert data.items[0].sales_spec == "数量 2件"
     assert data.items[0].internal_tags == []
     assert data.items[0].source_tags[0].label == "Synthetic Source Tag"
 

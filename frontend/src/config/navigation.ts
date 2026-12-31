@@ -160,7 +160,9 @@ export const navigation: NavigationGroup[] = [
     title: '产品',
     icon: createElement(AppstoreOutlined, { 'aria-hidden': true }),
     children: [
-      page('products', 'product_management', '产品管理', '/products/management'),
+      page('products', 'product_management', '产品管理', '/products/management', {
+        help: { enabled: true, title: '产品管理使用说明', helpUrl: '/help/product-management.html', openInNewTab: true },
+      }),
       page('products', 'listing_management', 'Listing管理', '/products/listing-management', {
         help: { enabled: true, title: 'Listing管理使用说明', helpUrl: '/help/listing-management.html', openInNewTab: true },
       }),

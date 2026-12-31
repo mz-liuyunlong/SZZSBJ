@@ -335,3 +335,9 @@ empty `items` array when nothing is in scope, and unavailable monetary values ar
 No response or error contains ODS/RAW content, `payload_json`, request bodies, provider responses,
 Token values, credentials, signatures, authorization headers, or secret references. Audit logs are
 limited to actor, request/run/internal UUID, safe count, version and stable status/error code.
+
+## 销售规格
+
+GET /api/product-management/skus 的每个列表项及 GET /api/product-management/skus/{sku_id} 的 data 增加可空字符串 sales_spec。示例为「数量 2件；颜色 白色」。缺失、已撤回或身份不一致返回 null。两个接口沿用 products:read 和账号范围，成本字段权限不变。按身份、账号和 SKU 左连接 manual_product_sales_specs，不返回来源证据。统计、分页、原物流字段和错误码不变。
+
+[使用说明](../../frontend/public/help/product-management.html) · [批次操作](../runbooks/product-sales-spec.md)

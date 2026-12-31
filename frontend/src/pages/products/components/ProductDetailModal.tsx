@@ -275,6 +275,7 @@ function ProductDetailModal({ row, onClose }: ProductDetailModalProps) {
           <DetailFieldGrid
             items={[
               { label: "产品名称", value: row.productName },
+              { label: "销售规格", value: row.salesSpec ?? "-" },
               { label: "SKU", value: row.sku },
               {
                 label: "标签",

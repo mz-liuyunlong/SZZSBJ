@@ -691,6 +691,7 @@ const row: ProductManagementRow = {
   imageCount: 0,
   sku: "SYNTHETIC-SKU",
   productName: "Synthetic Product",
+  salesSpec: "数量 2件",
   tags: [],
   sourceTags: ["Synthetic Source Tag"],
   ownerUid: null,
@@ -844,6 +845,7 @@ describe("ProductManagementPage", () => {
     renderProductPage();
     await screen.findByRole("button", { name: "SYNTHETIC-SKU" });
 
+    expect(screen.getByText("数量 2件")).toBeVisible();
     expect(screen.queryByRole("columnheader", { name: /类目/ })).not.toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /产品采购价/ })).toBeVisible();
     expect(screen.getByRole("columnheader", { name: /负责人/ })).toBeVisible();
