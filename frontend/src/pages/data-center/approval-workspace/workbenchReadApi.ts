@@ -1,23 +1,11 @@
-/** One page read: real list + category counts + preloaded purchase read model.
- * Demo rows remain local and never enter any decision or server cache record.
- */
+/** Only the backend determines visible rows, counts and preloaded evidence. */
 import {backendRequest} from '@/api/backendApi';
 import {readAuthToken} from '@/pages/auth/authSession';
-import {getFilteredDemoItems} from './approvalDemoData';
 import type {ApprovalFilters, ApprovalItem, ApprovalMeta} from './approvalTypes';
 import type {ApprovalBusinessKey} from './approvalBusiness';
 
 type Counts = Partial<Record<ApprovalBusinessKey,number>>;
 type ReadPage = {data:{items:ApprovalItem[];business_counts:Counts};meta:ApprovalMeta};
-
-export function appendWorkbenchDemos(result:ReadPage, filters:ApprovalFilters):ReadPage {
-  const demos = getFilteredDemoItems(filters).filter(r => r.approval_type !== 'clearance_request' && r.approval_type !== 'purchase_exception');
-  const allDemos = getFilteredDemoItems({...filters,approval_type:undefined}).filter(r => r.approval_type !== 'clearance_request' && r.approval_type !== 'purchase_exception');
-  const offset = (filters.page-1)*filters.page_size;
-  const start = Math.max(0,offset-result.meta.total);
-  const capacity = Math.max(0,filters.page_size-result.data.items.length);
-  return {data:{items:[...result.data.items,...demos.slice(start,start+capacity)],business_counts:{...result.data.business_counts,all:(result.data.business_counts.all??0)+allDemos.length}},meta:{...result.meta,total:result.meta.total+demos.length}};
-}
 
 // Reuse a complete category from the All page without changing its source order.
 // A partial All page is reusable only when the category count proves completeness.
@@ -78,17 +66,15 @@ export function createWorkbenchReader() {
     const request=(async()=>{
       if(allPending) {
         const loaded=await allPending;
-        if(epoch!==generation) throw new Error('WORKBENCH_SCOPE_CHANGED');
+        if(epoch!==generation || readAuthToken()!==token) throw new Error('WORKBENCH_SCOPE_CHANGED');
         const projected=projectWorkbenchCategory(loaded,filters);
         if(projected) return projected;
       }
-      const result=await backendRequest<ReadPage['data'],ApprovalMeta>(`/api/approvals/workbench/read?${key}`);
-      const page=appendWorkbenchDemos(result,filters);
-      if(epoch===generation && readAuthToken()===token) {
-        if(expiresAt===0) expiresAt=Date.now()+120_000;
-        pages.set(key,page);
-        if(!filters.approval_type && filters.page===1) all=page;
-      }
+      const page=await backendRequest<ReadPage['data'],ApprovalMeta>(`/api/approvals/workbench/read?${key}`);
+      if(epoch!==generation || readAuthToken()!==token) throw new Error('WORKBENCH_SCOPE_CHANGED');
+      if(expiresAt===0) expiresAt=Date.now()+120_000;
+      pages.set(key,page);
+      if(!filters.approval_type && filters.page===1) all=page;
       return page;
     })();
     pending.set(key,request);

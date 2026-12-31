@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.api import ApiError, ErrorCode
 from app.modules.data_pages.models import ListingArchiveState, ListingManagementCurrentMart
 
+from . import visibility
 from .evaluator import evaluate
 from .read_only_listings import (
     read_business_snapshot,
@@ -966,6 +967,7 @@ def review_application(
     approved_qty: int | None = None,
     due: date | None = None,
     commit: bool = True,
+    allow_self: bool = False,
 ) -> dict:
     if not commit:
         from app.modules.listing_rule_config.evaluation_publication import (
@@ -984,6 +986,8 @@ def review_application(
             status_code=409,
             message="系统自动清货须由原业务流程核验，不允许直接操作",
         )
+    if commit and not allow_self and row["applicant_ref"] == actor:
+        denied()
     if row["status"] != "pending" or row["version"] != expected_version:
         invalid()
     approval = (
@@ -1293,6 +1297,10 @@ def list_applications(
     page: int = 1,
     page_size: int = 50,
     status: str | None = None,
+    applicant_id: str | None = None,
+    workbench_tab: str | None = None,
+    view_all: bool = False,
+    approval_admin: bool = False,
 ) -> dict:
     params = {
         "accounts": list(accounts),
@@ -1303,7 +1311,12 @@ def list_applications(
     }
     # Viewers can inspect work within their authorized source accounts. Action
     # checks remain independent: applicant or system super admin may cancel; reviewer may decide.
-    where = "a.source_account_ref=ANY(:accounts)"
+    where = "a.source_account_ref=ANY(:accounts) AND " + visibility.condition(
+        params, actor, reviewer, workbench_tab, view_all, approval_admin
+    )
+    if applicant_id is not None:
+        where += " AND a.applicant_ref=:applicant_id"
+        params["applicant_id"] = applicant_id
     if status is not None:
         if status == "approved":
             where += " AND a.status IN ('running','done','expired')"
@@ -1314,15 +1327,13 @@ def list_applications(
         else:
             where += " AND a.status=:status"
             params["status"] = status
-    total = session.scalar(
-        text(f"SELECT COUNT(*) FROM biz_clearance_applications a WHERE {where}"), params
-    )
+    total = session.scalar(text(f"SELECT COUNT(*) FROM {visibility.SOURCE} WHERE {where}"), params)
     rows = (
         session.execute(
             text(f"""
-        SELECT a.*, l.title, l.local_sku, l.msku, l.store_name, l.owner_ref,
+        SELECT {visibility.FIELDS}, l.title, l.local_sku, l.msku, l.store_name, l.owner_ref,
                l.wfs_available_quantity, r.level AS current_risk
-        FROM biz_clearance_applications a
+        FROM {visibility.SOURCE}
         LEFT JOIN mart_listing_management_current l
           ON l.source_account_ref=a.source_account_ref AND l.store_id=a.store_id
              AND l.item_id=a.item_id
@@ -1343,7 +1354,6 @@ def list_applications(
             {
                 **dict(row),
                 **saved_fields[str(row["id"])],
-                "can_review": reviewer and row["status"] == "pending",
             }
             for row in rows
         ],
@@ -1354,9 +1364,18 @@ def list_applications(
 
 
 def application_detail(
-    session: Session, app_id: UUID, accounts: frozenset[str], actor: str, *, reviewer: bool
+    session: Session,
+    app_id: UUID,
+    accounts: frozenset[str],
+    actor: str,
+    *,
+    reviewer: bool,
+    view_all: bool = False,
+    approval_admin: bool = False,
 ) -> dict:
-    row = _application_row(session, app_id, accounts)
+    row = visibility.detail_row(
+        session, app_id, accounts, actor, reviewer, view_all, approval_admin
+    )
     events = (
         session.execute(
             text("""

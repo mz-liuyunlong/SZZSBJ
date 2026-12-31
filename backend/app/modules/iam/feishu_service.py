@@ -162,19 +162,34 @@ class FeishuService:
             raise FeishuDeliveryError("invalid_chat_id")
         return self.send_notice_text(chat_id=chat_id, message=message, delivery_id=delivery_id)
 
-    def send_notice_text(self, *, chat_id: str, message: str, delivery_id: UUID) -> str:
+    def send_notice_text(
+        self,
+        *,
+        chat_id: str,
+        message: str,
+        delivery_id: UUID,
+        card: dict[str, Any] | None = None,
+    ) -> str:
+        """Send a text notice, or an interactive card when ``card`` is supplied.
+
+        Both group chats (``oc_``) and direct recipients (``ou_``) use the same
+        idempotent delivery UUID contract.  Keeping the card optional preserves
+        the existing text-only callers.
+        """
         if not self.enabled:
             raise FeishuDeliveryError("disabled")
         kind = "chat_id" if chat_id.startswith("oc_") else "open_id"
         if not re.fullmatch(r"o[cu]_[0-9a-zA-Z_-]{8,128}", chat_id):
             raise FeishuDeliveryError("invalid_chat_id")
         token = self._fetch_tenant_access_token()
+        msg_type = "interactive" if card is not None else "text"
+        content = card if card is not None else {"text": message}
         response = self._post_json(
             f"{self.base_url}/open-apis/im/v1/messages?receive_id_type={kind}",
             {
                 "receive_id": chat_id,
-                "msg_type": "text",
-                "content": json.dumps({"text": message}, ensure_ascii=False),
+                "msg_type": msg_type,
+                "content": json.dumps(content, ensure_ascii=False),
                 "uuid": str(delivery_id),
             },
             headers={"Authorization": f"Bearer {token}"},

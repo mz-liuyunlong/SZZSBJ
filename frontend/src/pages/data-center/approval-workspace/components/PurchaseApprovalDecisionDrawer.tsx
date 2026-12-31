@@ -183,7 +183,7 @@ export default function PurchaseApprovalDecisionDrawer({record, seed:baseSeed, p
   const evidence = reviewDetail ? reviewEvidence(reviewDetail, readModel.listingRow) : undefined;
   const evaluationProduct = readModel.product;
   const evaluationLoading = detailState === 'loading' || readModel.loading;
-  const canDecide = detailState === 'ready' && record.status === 'submitted' && !readModel.loading && Boolean(onAction) && (record.id.startsWith('DEMO-') || record.can_review);
+  const canDecide = detailState === 'ready' && record.status === 'submitted' && !readModel.loading && Boolean(onAction) && record.can_review && !record.requires_verification;
   const statusNames: Record<string, string> = {submitted: '待审批', approved: '已审批', rejected: '已驳回', info_required: '待补资料'};
   const requestQty = profile.quantity;
   const suggestQty = profile.suggestedQty;

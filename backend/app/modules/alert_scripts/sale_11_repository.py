@@ -9,7 +9,7 @@ from .sale_11 import Fill, FillDecision, Listing, Log, Preview, candidate_previe
 
 _LISTINGS = text("""
     SELECT l.source_account_ref, l.store_id, l.item_id, l.msku, l.product_grade,
-           l.wfs_available_quantity, l.lifecycle_status,
+           l.wfs_available_quantity, l.lifecycle_status, l.local_sku, l.local_name, l.store_name,
            EXISTS (
                SELECT 1 FROM listing_archive_states a
                WHERE a.source_account_ref = l.source_account_ref

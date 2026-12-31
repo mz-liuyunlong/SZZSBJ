@@ -5,7 +5,7 @@ import type { ApprovalDetail, ApprovalItem } from "../approvalTypes";
 import { getDemoSeed, type DemoSeed } from "../approvalDemoData";
 import { demoProfiles, type ClearanceSku, type DemoBusinessProfile } from "../approvalDemoPresentation";
 import { fetchNewProductPurchaseDetail } from "../approvalApi";
-import {queryClient} from "@/api/queryClient";
+import {useQueryClient} from "@tanstack/react-query";
 import PurchaseApprovalDecisionDrawer from "./PurchaseApprovalDecisionDrawer";
 import "./ApprovalBusinessDetailDrawer.css";
 
@@ -250,6 +250,7 @@ function Side({seed}:{seed:DemoSeed}) {
   </aside>;
 }
 function ApprovalBusinessDetailDrawerContent({selected: selectedInput,onClose,initialAction,onAction}:Props) {
+  const queryClient = useQueryClient();
   // NP_PURCHASE_WORKBENCH_REAL_API_V1_20261116: fetch persisted detail by ID.
   // Open from the already-authorized list row; only a fresh detail may enable actions.
   // fetchQuery coalesces concurrent StrictMode effects; staleTime=0 never trusts
@@ -285,7 +286,7 @@ function ApprovalBusinessDetailDrawerContent({selected: selectedInput,onClose,in
       if (active) setPurchaseFetchFailed(true);
     });
     return () => {active = false;};
-  },[detailId,detailType,detailAccount,preloadedRead]);
+  },[detailId,detailType,detailAccount,preloadedRead,queryClient]);
   // SZZSBJ_NP_PURCHASE_TABLE_IDENTITY_AMOUNT_V5
   // Explicitly narrow purchaseDetail before spreading: selected remains an
   // ApprovalItem, never a partial object with optional identity fields.

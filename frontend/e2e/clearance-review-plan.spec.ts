@@ -30,6 +30,7 @@ test("清货审批可修改数量和日期，驳回不提交调整", async ({ pa
     await route.fulfill({ json: { success: true, data, error: null, meta: {page: 1, page_size: 20, total: 1}, request_id: "mock" } });
   });
   await page.goto("/#/data-center/approval-workspace");
+  await page.locator(".approval-workspace__primary-tabs").getByText("待审批").click();
   const row = page.getByRole("row").filter({ hasText: "清货测试商品" }).first();
   await row.getByRole("button", { name: /通\s*过/ }).click();
   const qty = page.getByLabel("清货数量（件）");

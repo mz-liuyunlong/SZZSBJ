@@ -1,20 +1,38 @@
 import {describe,expect,it,vi} from 'vitest';
-vi.mock('./approvalDemoData',()=>({getFilteredDemoItems:()=>[]}));
-import {appendWorkbenchDemos, createWorkbenchReader, projectWorkbenchCategory} from './workbenchReadApi';
+import {createWorkbenchReader, projectWorkbenchCategory} from './workbenchReadApi';
+import {readAuthToken} from '@/pages/auth/authSession';
 import {backendRequest} from '@/api/backendApi';
 vi.mock('@/api/backendApi',()=>({backendRequest:vi.fn()}));
-vi.mock('@/pages/auth/authSession',()=>({readAuthToken:()=> 'test-user-token'}));
+vi.mock('@/pages/auth/authSession',()=>({readAuthToken:vi.fn(()=> 'fixture-a')}));
 import type {ApprovalItem} from './approvalTypes';
 import parent from './components/ApprovalBusinessDetailDrawer.tsx?raw';
 import model from './purchaseApprovalReadModel.ts?raw';
 import page from './ApprovalWorkspacePage.tsx?raw';
 
 describe('unified workbench',()=>{
-  it('keeps the exact preloaded row and the server total',()=>{
-    const row={id:'p',version:7} as ApprovalItem;
-    const result=appendWorkbenchDemos({data:{items:[row],business_counts:{all:1,purchase:1}},meta:{page:1,page_size:50,total:1}},{tab:'pending',page:1,page_size:50});
-    expect(result.data.items[0]).toBe(row);
-    expect(result.meta.total).toBe(1);
+  it('never augments server-authorized rows or counts with local demos',async()=>{
+    vi.mocked(backendRequest).mockResolvedValueOnce({...full,success:true,error:null,request_id:'test'});
+    const result=await createWorkbenchReader()(f,0);
+    expect(result.data).toEqual(full.data);
+    expect(result.meta.total).toBe(2);
+  });
+  it('rejects an in-flight response after the account switches',async()=>{
+    const read=createWorkbenchReader();
+    vi.mocked(backendRequest).mockResolvedValueOnce({...full,success:true,error:null,request_id:'test'});
+    const old=read(f,0);
+    vi.mocked(readAuthToken).mockReturnValue('fixture-b');
+    await expect(old).rejects.toThrow('WORKBENCH_SCOPE_CHANGED');
+    vi.mocked(backendRequest).mockResolvedValueOnce({...full,data:{items:[],business_counts:{all:0}},meta:{...full.meta,total:0},success:true,error:null,request_id:'new'});
+    expect((await read(f,0)).meta.total).toBe(0);
+  });
+  it('invalidates cached categories on tab or account change',async()=>{
+    const read=createWorkbenchReader();
+    const mock=vi.mocked(backendRequest).mockReset().mockResolvedValue({...full,success:true,error:null,request_id:'test'});
+    await read(f,0);
+    await read({...f,tab:'my_submissions'},0);
+    vi.mocked(readAuthToken).mockReturnValue('fixture-c');
+    await read({...f,tab:'my_submissions',approval_type:'purchase_exception'},0);
+    expect(mock).toHaveBeenCalledTimes(3);
   });
   it('uses one page request and disables detail reads for cached purchases',()=>{
     expect(page).toContain('fetchWorkbenchRead(filters,reloadToken)');

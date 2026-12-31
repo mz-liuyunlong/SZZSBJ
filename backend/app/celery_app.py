@@ -225,6 +225,15 @@ def create_celery_app(
                 "task": "alert_scripts.sale_low_margin",
                 "schedule": crontab(hour=1, minute=45, day_of_week="1,4"),
             },
+            "alert-scripts-sale-11": {
+                "task": "alert_scripts.sale_11",
+                "schedule": crontab(hour=1, minute=30),
+            },
+            # 08:00–22:00 Asia/Shanghai, including the 22:00 scan.
+            "alert-scripts-ads-04": {
+                "task": "alert_scripts.ads_04",
+                "schedule": crontab(hour="0-14", minute=0),
+            },
             "alert-scripts-wfs-arrival": {
                 "task": "alert_scripts.wfs_arrival",
                 "schedule": crontab(hour=1, minute=20),
@@ -236,6 +245,11 @@ def create_celery_app(
             "alert-scripts-prod-09": {
                 "task": "alert_scripts.prod_09",
                 "schedule": crontab(hour=1, minute=50, day_of_week="1,4"),
+            },
+            # WFSFEE-01 每天 10:10（上海）= 02:10 UTC，扫描当天立案的 WFS 费用异常案。
+            "alert-scripts-wfs-fee-anomaly": {
+                "task": "alert_scripts.wfs_fee_anomaly",
+                "schedule": crontab(hour=2, minute=10),
             },
             # 告警补全 W-01: REPORT-03/04/05 业绩播报（UTC 01:05 = 台北 09:05）。
             "alert-scripts-report-03": {

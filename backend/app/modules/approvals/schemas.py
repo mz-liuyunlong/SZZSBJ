@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-ApprovalTab = Literal["pending", "approved", "rejected"]
+ApprovalTab = Literal["pending", "approved", "rejected", "my_submissions"]
 ApprovalView = Literal["mine", "created", "all"]
 ApprovalDecision = Literal["approved", "rejected", "info_required"]
 ApprovalStatus = Literal[

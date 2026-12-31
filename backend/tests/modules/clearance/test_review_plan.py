@@ -35,6 +35,7 @@ def test_review_persists_plan_and_preserves_submission(monkeypatch, split, qty):
     row = dict(
         id=uuid4(),
         approval_id=uuid4(),
+        applicant_ref="applicant",
         version=2,
         status="pending",
         source_account_ref="a",

@@ -190,15 +190,13 @@ def submit(session, source, accounts, body, actor):
         raise
 
 
-def list_page(session, query, accounts, actor, reviewer, admin=False):
+def list_page(session, query, accounts, actor, reviewer, admin=False, *, view_all=False):
+    from app.modules.approvals.new_product_purchase_bridge import purchase_visibility
     from app.modules.approvals.schemas import ApprovalListData, ApprovalMeta
 
     stmt = scoped_statement(accounts).where(
-        R.status
-        == {"pending": "submitted", "approved": "approved", "rejected": "rejected"}[query.tab]
+        purchase_visibility(R, actor, reviewer, view_all=admin or view_all, tab=query.tab)
     )
-    if not reviewer or query.view == "created":
-        stmt = stmt.where(R.applicant_id == actor)
     if query.risk_level:
         stmt = stmt.where(text("false"))
     if query.keyword.strip():
@@ -271,15 +269,17 @@ def approval_item(row, registry, actor, reviewer, admin=False):
     )
 
 
-def detail(session, accounts, application_id, actor, reviewer, admin=False):
+def detail(session, accounts, application_id, actor, reviewer, admin=False, *, view_all=False):
+    from app.modules.approvals.new_product_purchase_bridge import purchase_visibility
     from app.modules.approvals.schemas import ApprovalDetail, ApprovalEventRead
 
-    found = find(session, accounts, application_id)
+    stmt = scoped_statement(accounts).where(
+        R.id == application_id, purchase_visibility(R, actor, reviewer, view_all=admin or view_all)
+    )
+    found = session.execute(stmt).first()
     if not found:
         return None
     row, registry = found
-    if not reviewer and row.applicant_id != actor:
-        fail("NP_REPLENISHMENT_NOT_FOUND", "申请不存在", 404)
     item = approval_item(row, registry, actor, reviewer, admin)
     events = [
         ApprovalEventRead(

@@ -10,7 +10,7 @@ from math import isfinite
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import false, func, or_, select, tuple_
+from sqlalchemy import false, func, or_, select, true, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
@@ -102,18 +102,35 @@ def _details(row, registry=None):
     }
 
 
+def purchase_visibility(model, actor, reviewer, *, view_all=False, tab=None):
+    """Shared queue for initial orders and replenishment. Detail uses the tab union."""
+    own = model.applicant_id == actor
+    if tab == "my_submissions":
+        return own
+    pending = model.status == "submitted"
+    if not view_all:
+        pending = (pending & (model.applicant_id != actor)) if reviewer else false()
+    if tab == "pending":
+        return pending
+    if tab in ("approved", "rejected"):
+        status = model.status == tab
+        return status if view_all else status & (model.reviewed_by == actor)
+    if tab is not None:
+        return false()
+    history = model.status.in_(("approved", "rejected")) & (model.reviewed_by == actor)
+    return true() if view_all else or_(own, pending, history)
+
+
 class NewProductPurchaseBridge:
     def __init__(self, session: Session):
         self.session = session
 
     @staticmethod
-    def _visible(accounts, actor, reviewer):
-        stmt = select(PurchaseApplication).where(
-            PurchaseApplication.source_account_ref.in_(list(accounts))
+    def _visible(accounts, actor, reviewer, *, view_all=False, tab=None):
+        return select(PurchaseApplication).where(
+            PurchaseApplication.source_account_ref.in_(list(accounts)),
+            purchase_visibility(PurchaseApplication, actor, reviewer, view_all=view_all, tab=tab),
         )
-        if not reviewer:
-            stmt = stmt.where(PurchaseApplication.applicant_id == actor)
-        return stmt
 
     def _registries(self, rows):
         keys = {(r.source_account_ref, r.store_id, r.item_id) for r in rows}
@@ -153,14 +170,8 @@ class NewProductPurchaseBridge:
             purchase_details=details,
         )
 
-    def list(self, query: ApprovalQuery, accounts, actor, reviewer):
-        stmt = self._visible(accounts, actor, reviewer)
-        status = {"pending": "submitted", "approved": "approved", "rejected": "rejected"}[query.tab]
-        stmt = stmt.where(PurchaseApplication.status == status)
-        if query.view == "created":
-            stmt = stmt.where(PurchaseApplication.applicant_id == actor)
-        # Include applications created by the current user in the workbench.
-        # Self-review remains disabled by _item(...).can_review.
+    def list(self, query: ApprovalQuery, accounts, actor, reviewer, *, view_all=False):
+        stmt = self._visible(accounts, actor, reviewer, view_all=view_all, tab=query.tab)
         if query.risk_level:
             # Risk grade is unknown until a trusted snapshot is recorded.
             stmt = stmt.where(false())
@@ -204,8 +215,8 @@ class NewProductPurchaseBridge:
             ApprovalMeta(page=query.page, page_size=query.page_size, total=total),
         )
 
-    def detail(self, application_id: UUID, accounts, actor, reviewer):
-        stmt = self._visible(accounts, actor, reviewer).where(
+    def detail(self, application_id: UUID, accounts, actor, reviewer, *, view_all=False):
+        stmt = self._visible(accounts, actor, reviewer, view_all=view_all).where(
             PurchaseApplication.id == application_id
         )
         row = self.session.scalar(stmt)

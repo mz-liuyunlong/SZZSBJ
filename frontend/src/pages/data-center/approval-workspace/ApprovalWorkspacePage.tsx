@@ -2,11 +2,14 @@
 import {
   isDemoApproval,
 } from "./approvalDemoData";
-import { decideNewProductPurchase } from "./approvalApi";
+import { decideNewProductPurchase, decideArr05Reason, fetchArr05NotifyOptions, type Arr05NotifyRecipient } from "./approvalApi";
 import ApprovalBusinessDetailDrawer from "./components/ApprovalBusinessDetailDrawer";
 import PurchaseApproveConfirmModal from "./components/PurchaseApproveConfirmModal";
+import { Arr05FillModal } from "./components/Arr05WorkbenchModals";
 /** Enterprise approval workbench. Reuses shared table, search and column components. */
-import { Alert, Button, Card, Input, Modal, Popover, Segmented, Select, Space, Spin, Tooltip, message } from "antd";
+import { Button, Card, Input, Modal, Popover, Segmented, Select, Space, Spin, Tooltip, message } from "antd";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { subscribeAuthSession } from "@/pages/auth/authSession";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import {
   ReloadOutlined,
@@ -24,6 +27,7 @@ import {
   DeleteOutlined,
 } from "@ant-design/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import PageShell from "@/components/page/PageShell";
 import ReportTableShell from "@/components/report-table/ReportTableShell";
 import ResizableColumnTitle from "@/components/report-table/ResizableColumnTitle";
@@ -47,7 +51,7 @@ import "./ApprovalWorkspacePage.css";
 
 // WORKBENCH_UNIFIED_READ_V1: list, counts and purchase display evidence are one response.
 const defaultFilters: ApprovalFilters = {
- tab: "pending", view: "mine", page: 1, page_size: 50,
+ tab: "my_submissions", view: "mine", page: 1, page_size: 50,
 };
 const defaultWidths: Record<string, number> = {
  reviewProduct: 200, reviewStoreOwner: 190, reviewSource: 130, reviewReason: 300,
@@ -73,11 +77,24 @@ const approvalBusinessIcons = {
  newProduct: <FileTextOutlined />,
 };
 
-export default function ApprovalWorkspacePage({ page, permissions }: {
- page: NavigationPage;
- permissions: readonly string[];
-}) {
- const [messageApi, holder] = message.useMessage();
+type WorkspaceProps = {
+  page: NavigationPage;
+  permissions: readonly string[];
+};
+
+export default function ApprovalWorkspacePage(props: WorkspaceProps) {
+  const [session, setSession] = useState(0);
+  useEffect(() => subscribeAuthSession(() => setSession(value => value + 1)), []);
+  // A fresh workspace drops selections, open drawers and cached product evidence together.
+  return <Workspace key={JSON.stringify([session, props.permissions])} {...props} />;
+}
+
+function Workspace({ page, permissions }: WorkspaceProps) {
+  const [detailClient] = useState(() => new QueryClient());
+  const [messageApi, holder] = message.useMessage();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const arr05FillTarget = searchParams.get("arr05_target");
+  const canViewWorkbench = hasPermission(permissions, "page:data-center:approval-workspace:view");
  const [filters, setFilters] = useState<ApprovalFilters>(defaultFilters);
  const [fetchWorkbenchRead] = useState(createWorkbenchReader);
  const [business, setBusiness] = useState<ApprovalBusinessKey>("all");
@@ -90,6 +107,9 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
  const [loading, setLoading] = useState(true);
  const [loadError, setLoadError] = useState(false);
  const [selected, setSelected] = useState<ApprovalItem>();
+ const [arr05Recipients, setArr05Recipients] = useState<Arr05NotifyRecipient[]>([]);
+ const [arr05NotifyUserId, setArr05NotifyUserId] = useState<number>();
+ const [arr05NotifyLoading, setArr05NotifyLoading] = useState(false);
   const [clearanceTableAction, setClearanceTableAction] =
     useState<{
       item: ApprovalItem;
@@ -107,8 +127,8 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
  const [reloadToken, setReloadToken] = useState(0);
  const [selectedBulkKeys, setSelectedBulkKeys] = useState<React.Key[]>([]);
  const [bulkRows, setBulkRows] = useState<ApprovalItem[]>([]);
- const canSelectBulk = (row: ApprovalItem) => canBatchApprove(row, permissions);
- const selectedRows = rows.filter(row => selectedBulkKeys.includes(row.id) && !isDemoApproval(row));
+ const canSelectBulk = (row: ApprovalItem) => filters.tab === "pending" && canBatchApprove(row, permissions);
+ const selectedRows = rows.filter(row => selectedBulkKeys.includes(row.id) && canSelectBulk(row));
  const bulkEligible = !loading && !loadError && selectedRows.length > 0 && selectedRows.every(canSelectBulk);
  const columnKeys = approvalBusinessByKey[business].columns;
  const [widths, setWidths] = useState(defaultWidths);
@@ -126,6 +146,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
  }, []);
  useEffect(() => {
   let active = true;
+  if (!canViewWorkbench) return;
   void fetchWorkbenchRead(filters,reloadToken)
    .then((list) => {
     if (!active) return;
@@ -137,11 +158,30 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
     if (active) {setLoadError(true);setRows([]);setCount(0);setBusinessCounts({signature:countSignature,totals:{}});void messageApi.error("审批数据加载失败");}
    }).finally(() => {if(active)setLoading(false);});
   return () => {active=false;};
- },[filters,reloadToken,countSignature,messageApi,fetchWorkbenchRead]);
+ },[filters,reloadToken,countSignature,messageApi,fetchWorkbenchRead,canViewWorkbench]);
+ useEffect(() => {
+  if (demoActionTarget?.approval_type !== "arr05_reason" || demoActionIntent !== "reject") return;
+  let active = true;
+  void fetchArr05NotifyOptions()
+   .then((data) => {
+    if (!active) return;
+    setArr05Recipients(data.notify_recipients);
+    setArr05NotifyUserId(
+     data.default_notify_user_id ?? data.notify_recipients[0]?.id,
+    );
+   })
+   .catch(() => {
+    if (active) setArr05Recipients([]);
+   })
+   .finally(() => {
+    if (active) setArr05NotifyLoading(false);
+   });
+  return () => {active = false;};
+ }, [demoActionTarget, demoActionIntent]);
  const reload = () => { setLoading(true); setReloadToken((current) => current + 1); };
  const columns = useMemo((): ProColumns<ApprovalItem>[] => {
-  // V3: only demo businesses use dedicated fields; WFS and All retain existing columns.
-  const demoColumns = demoColumnsForBusiness(business, setSelected, (item, action) => {
+  const openDecision = (item: ApprovalItem, action: "approve" | "reject") => {
+    if (filters.tab !== "pending" || !item.can_review || item.requires_verification || isDemoApproval(item)) return;
     // V34: real clearance decisions are not Demo actions.
     if (item.approval_type === "clearance_request" && !isDemoApproval(item)) {
       // CLEARANCE_TABLE_ACTION_ISOLATED_V40
@@ -155,9 +195,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
       return;
     }
 
-   // PR337_PURCHASE_APPROVAL_ACTIONS_V2: formal purchase requests must use
-   // the standard audited drawer/API, never the demo-only local decision modal.
-   if (item.approval_type === "purchase_exception" && !isDemoApproval(item)) {
+   if (item.approval_type !== "arr05_reason" && item.approval_type !== "new_product_purchase") {
      setDemoActionTarget(undefined);
      setDemoActionIntent(undefined);
      setSelected(item);
@@ -165,11 +203,18 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
      setReviewOnly(true);
      return;
    }
+   setSelected(undefined);
+   setDirectReviewAction(undefined);
+   setReviewOnly(false);
+   setArr05NotifyUserId(undefined);
+   setArr05Recipients([]);
+   setArr05NotifyLoading(item.approval_type === "arr05_reason" && action === "reject");
    setDemoActionTarget(item);
    setDemoActionIntent(action);
    setDemoActionNote("");
    setDemoActionError(false);
-  });
+  };
+  const demoColumns = demoColumnsForBusiness(business, setSelected, filters.tab === "pending" ? openDecision : undefined);
   if (demoColumns) return demoColumns;
   const reviewClipped = {display:"block",width:"100%",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"} as const;
   const reviewStacked = (main: string, secondary: string) => <div style={{width:"100%",minWidth:0,overflow:"hidden"}}>
@@ -235,23 +280,13 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
    applicant_id: { key:"applicant_id", render:(_,r) => <div className="approval-list__applicant"><span>{r.applicant_name || "申请人待核实"}</span></div> },
    submitted_at: { key:"submitted_at", render:(_,r) => <div className="approval-list__time"><span>{r.submitted_at ? new Date(r.submitted_at).toLocaleString("zh-CN", {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}) : "—"}</span></div> },
    status: { key:"status", render:(_,r) => <StatusTag label={statusNames[r.status]} semantic={statusTone[r.status]}/> },
-   action: { key:"action", render:(_,r) => <div className="approval-list__actions"><Button size="small" type="text" onClick={() => setSelected(r)}>详情 <ArrowRightOutlined/></Button>{filters.tab === "pending" && r.can_review && (r.approval_type === "clearance_request" ? r.can_review : r.approval_type === "wfs_case_abandon" ? hasPermission(permissions,"action:warehouse:wfs-fee-alert:archive-review") : (r.approval_type === "new_product_evaluation_review" || r.approval_type === "new_product_purchase"
-            ? hasPermission(permissions, "action:products:new-product-analysis:review")
-            : hasPermission(permissions, "*"))) && <><Button size="small" onClick={() => {
-          setDirectReviewAction("approved");
-          setReviewOnly(true);
-          setSelected(r);
-        }}>通过</Button>
-        <Button
-          size="small"
-          danger
-          ghost
-          className="approval-list__reject-button"
-          onClick={() => {
-          setDirectReviewAction("rejected");
-          setReviewOnly(true);
-          setSelected(r);
-        }}>驳回</Button></>}</div> },
+   action: { key:"action", render:(_,r) => <div className="approval-list__actions">
+     <Button size="small" type="text" onClick={() => setSelected(r)}>详情 <ArrowRightOutlined/></Button>
+     {filters.tab === "pending" && r.can_review && !r.requires_verification && !isDemoApproval(r) && <>
+       <Button size="small" onClick={() => openDecision(r,"approve")}>通过</Button>
+       <Button size="small" danger ghost className="approval-list__reject-button" onClick={() => openDecision(r,"reject")}>驳回</Button>
+     </>}
+   </div> },
   };
   return columnKeys.map((key) => {
    const base = map[key]; const field = approvalColumnFields.find((f) => f.key === key);
@@ -259,12 +294,12 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
    return { ...base, title: <ResizableColumnTitle label={field?.title || key} minWidth={90} width={width}
     onWidthChange={(next) => setWidths((current) => ({...current,[key]:next}))} />, width };
   });
- }, [business, columnKeys, widths, filters.tab, permissions]);
+ }, [business, columnKeys, widths, filters.tab]);
 
 
- return <PageShell page={page}>
+ return <QueryClientProvider client={detailClient}><PageShell page={page}>
   {holder}
-  <div className="approval-workspace">
+  {canViewWorkbench && <div className="approval-workspace">
    <div className="approval-workspace__heading">
     <div><h3>审批工作台</h3><p>统一处理业务审批 · 所有审批结论均留痕</p></div>
     <Space>{selectedRows.length>0 && <Button type="primary" onClick={() => {
@@ -291,19 +326,14 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
     />
     <div className="approval-workspace__v3-businesses" aria-label="审批业务分类">
       {approvalBusinesses
-       .filter(item =>
-        item.key !== "finance" &&
-        item.key !== "disposal"
-       )
+       .filter(item => item.live && item.key !== "finance")
        .map(item=><Button size="small" key={item.key}
         type={business===item.key?"primary":"default"}
         onClick={()=>{setBusiness(item.key);change({approval_type:item.type});}}>
         <span className="approval-ref-business-icon">{approvalBusinessIcons[item.key]}</span>{item.label}
         <span className="approval-workspace__v3-count">
-         {item.live ? (businessCounts.signature === countSignature
-          ? (businessCounts.totals[item.key] ?? "—") : "…") : 0}
+         {businessCounts.signature === countSignature ? (businessCounts.totals[item.key] ?? "—") : "…"}
         </span>
-        {!item.live?<span className="approval-workspace__v3-badge">待接入</span>:null}
       </Button>)}
     </div>
     <div className="approval-workspace__v3-filters">
@@ -324,20 +354,19 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
       <span className="approval-workspace__v3-status-hint">状态筛选</span>
     </div>
    </Card>
-   {!approvalBusinessByKey[business].live?<Alert className="approval-workspace__v3-alert" showIcon type="info" message={approvalBusinessByKey[business].label+" · 待后端接入"} description="当前展示演示审批记录，仅用于前端验收；不连接真实审批或业务执行接口。"/>:null}
    <ReportTableShell label="审批任务列表" className="approval-workspace__table">
     {loading ? <Spin /> : loadError ? <EmptyState compact title="审批数据加载失败" description="请检查接口、权限或网络状态，点击刷新重试"/> : count === 0 ? <EmptyState compact title="暂无审批事项" description="当前状态下没有审批任务"/> :
      <ProTable<ApprovalItem> rowKey="id" columns={columns} dataSource={rows}
-      rowSelection={{
+      rowSelection={!rows.some(canSelectBulk) ? false : {
         getCheckboxProps: (record) => ({
-          disabled: isDemoApproval(record),
+          disabled: !canSelectBulk(record),
         }),
 
        columnWidth:48,
        selectedRowKeys:selectedRows.map(row=>row.id),
        onChange:(keys)=>setSelectedBulkKeys(
           rows.filter(row =>
-            keys.includes(row.id) && !isDemoApproval(row)
+            keys.includes(row.id) && canSelectBulk(row)
           ).map(row=>row.id)
         ),
        preserveSelectedRowKeys:false,
@@ -351,16 +380,14 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
       }}/>
     }
    </ReportTableShell>
-  </div>
+  </div>}
   <BulkApprovalModal permissions={permissions} rows={bulkRows} onCancel={() => setBulkRows([])}
    onUpdated={() => {setSelectedBulkKeys([]);reload();}}/>
   <ApprovalBusinessDetailDrawer
-    selected={selected && (isDemoApproval(selected) || selected.approval_type === "new_product_purchase") ? selected : undefined}
+    selected={selected?.approval_type === "new_product_purchase" ? selected : undefined}
     onClose={() => setSelected(undefined)}
-     // PR337_PURCHASE_DECISION_DETAIL_V3_PARENT: reuse existing mock confirmation modal.
-     onAction={(item, action) => {
-       if (item.approval_type !== "new_product_purchase" && (item.approval_type !== "purchase_exception" || !isDemoApproval(item))) return;
-       if (item.approval_type !== "new_product_purchase") setSelected(undefined);
+     onAction={filters.tab !== "pending" || !selected?.can_review ? undefined : (item, action) => {
+       if (item.approval_type !== "new_product_purchase" || !item.can_review || item.requires_verification) return;
        setDemoActionTarget(item);
        setDemoActionIntent(action);
        setDemoActionNote("");
@@ -377,10 +404,12 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
     open={Boolean(demoActionTarget && demoActionIntent && !(demoActionIntent === "approve" && demoActionTarget.approval_type === "new_product_purchase"))}
     centered
     width={410}
-    title={demoActionIntent === "approve" ? "审批通过" : "驳回申请"}
+     title={demoActionTarget?.approval_type === "arr05_reason"
+       ? (demoActionIntent === "approve" ? "ARR-05 原因审批通过" : "ARR-05 原因驳回")
+       : (demoActionIntent === "approve" ? "审批通过" : "驳回申请")}
     okText={demoActionIntent === "approve" ? "确认通过" : "确认驳回"}
     cancelText="取消"
-    okButtonProps={{ danger: demoActionIntent === "reject", loading:purchaseDecisionSaving }}
+    okButtonProps={{ danger: demoActionIntent === "reject", loading:purchaseDecisionSaving, disabled: arr05NotifyLoading && demoActionTarget?.approval_type === "arr05_reason" }}
     destroyOnHidden
     onCancel={() => {
       setDemoActionTarget(undefined);
@@ -389,7 +418,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
       setDemoActionError(false);
     }}
     onOk={async () => {
-      if (!demoActionTarget || !demoActionIntent || purchaseDecisionSaving) return;
+      if (!demoActionTarget?.can_review || !demoActionIntent || purchaseDecisionSaving) return;
 
       const note = demoActionNote.trim();
 
@@ -398,9 +427,41 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
         return;
       }
 
+      if (demoActionTarget.approval_type === "arr05_reason") {
+        setPurchaseDecisionSaving(true);
+        try {
+          const result = await decideArr05Reason(
+            demoActionTarget.id,
+            demoActionIntent === "approve" ? "approved" : "rejected",
+            note,
+            arr05NotifyUserId,
+          );
+          if (demoActionIntent === "approve") {
+            void messageApi.success("ARR-05 审批已通过，进入下个 +3 天周期");
+          } else if (result.hr_notified) {
+            void messageApi.success(
+              `已驳回，并已通知${result.notified_user_name ?? "所选人员"}`,
+            );
+          } else {
+            void messageApi.warning(
+              `已驳回，但通知${result.notified_user_name ?? "所选人员"}未发送：${result.hr_notify_error ?? "飞书未启用"}`,
+            );
+          }
+          setDemoActionTarget(undefined);
+          setDemoActionIntent(undefined);
+          setDemoActionNote("");
+          setDemoActionError(false);
+          reload();
+        } catch {
+          void messageApi.error("ARR-05 审批失败：请检查权限、申请状态或重试");
+        } finally {
+          setPurchaseDecisionSaving(false);
+        }
+        return;
+      }
+
       // Real new-product purchase uses the existing transactional purchase decision.
       if (demoActionTarget.approval_type === "new_product_purchase") {
-        if (!demoActionTarget.can_review) {void messageApi.error("无当前申请的审批权限");return;}
         if (demoActionIntent === "reject" && note.length < 5) {
           setDemoActionError(true);return;
         }
@@ -415,6 +476,7 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
           setDemoActionNote("");
           setDemoActionError(false);
           reload();
+          setSelected(undefined);
           void messageApi.success("正式采购审批已保存");
         } catch {
           void messageApi.error("采购审批失败：请检查权限、版本或申请状态");
@@ -422,41 +484,38 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
         return;
       }
 
-      const nextStatus =
-        demoActionIntent === "approve" ? "approved" : "rejected";
-
-      if (filters.tab === "pending") {
-        setRows(current => current.filter(
-          row => row.id !== demoActionTarget.id
-        ));
-        setCount(current => Math.max(0, current - 1));
-      } else {
-        setRows(current => current.map(row =>
-          row.id === demoActionTarget.id
-            ? {
-                ...row,
-                status: nextStatus,
-                reviewed_at: new Date().toISOString(),
-                reviewed_by: "演示审批人",
-                can_review: false,
-              }
-            : row
-        ));
-      }
-
-      void messageApi.success(
-        demoActionIntent === "approve"
-          ? "演示审批已通过，列表状态已更新"
-          : "演示申请已驳回，列表状态已更新"
-      );
-
-      setDemoActionTarget(undefined);
-      setDemoActionIntent(undefined);
-      setDemoActionNote("");
-      setDemoActionError(false);
     }}
   >
     <div className="approval-workspace__clearance-action-body">
+      {demoActionTarget?.approval_type === "arr05_reason" &&
+        demoActionIntent === "reject" && (
+          <div style={{ marginBottom: 12 }}>
+            <label htmlFor="arr05-reject-notify-user">驳回时通知</label>
+            <Select
+              id="arr05-reject-notify-user"
+              style={{ width: "100%", marginTop: 6 }}
+              showSearch
+              optionFilterProp="label"
+              loading={arr05NotifyLoading}
+              value={arr05NotifyUserId}
+              onChange={(value) => setArr05NotifyUserId(value)}
+              options={[...arr05Recipients]
+                .sort(
+                  (left, right) =>
+                    Number(right.id === arr05Recipients.find((u) => u.username === "huangshaoru")?.id) -
+                      Number(left.id === arr05Recipients.find((u) => u.username === "huangshaoru")?.id) ||
+                    left.display_name.localeCompare(right.display_name, "zh-CN"),
+                )
+                .map((user) => ({
+                  value: user.id,
+                  label:
+                    user.id === arr05Recipients.find((u) => u.username === "huangshaoru")?.id
+                      ? `${user.display_name}（默认）`
+                      : user.display_name,
+                }))}
+            />
+          </div>
+        )}
       <label htmlFor="clearance-table-action-note">
         {demoActionIntent === "approve"
           ? "审批意见（选填）"
@@ -518,15 +577,24 @@ export default function ApprovalWorkspacePage({ page, permissions }: {
 
   <ApprovalDetailDrawer reviewOnly={reviewOnly} directReviewAction={directReviewAction}
    selected={selected && !isDemoApproval(selected) && selected.approval_type !== "clearance_request" && selected.approval_type !== "new_product_purchase" ? selected : undefined}
-   canReview={hasPermission(permissions, "action:warehouse:wfs-fee-alert:archive-review")}
+   canReview={filters.tab === "pending" && Boolean(selected?.can_review)}
    canAdmin={hasPermission(permissions, "*")}
-   canNewProductReview={hasPermission(permissions, "action:products:new-product-analysis:review")}
    canSupplement={hasPermission(permissions, "action:warehouse:wfs-fee-alert:archive-request")}
    canPurchaseSupplement={hasPermission(permissions, "action:pmc:purchase-board:override")}
    onClose={() => { setSelected(undefined); setReviewOnly(false); setDirectReviewAction(undefined); }}
    onUpdated={reload}
   />
- </PageShell>;
+  <Arr05FillModal
+    target={arr05FillTarget}
+    open={Boolean(arr05FillTarget)}
+    onClose={() => {
+      const next = new URLSearchParams(searchParams);
+      next.delete("arr05_target");
+      setSearchParams(next, { replace: true });
+    }}
+    onSubmitted={reload}
+  />
+ </PageShell></QueryClientProvider>;
 }
 
 // SZZSBJ_PURCHASE_APPROVE_STORE_QTY_V1
