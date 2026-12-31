@@ -21,7 +21,7 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_i
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
-from app.modules.settlement_profit.store_month import review, service
+from app.modules.settlement_profit.store_month import review, sample_fees, service
 from app.modules.settlement_profit.store_month.paging import SORT_KEYS, PageRequest
 from app.modules.settlement_profit.store_month.schemas import (
     RecalcData,
@@ -385,3 +385,88 @@ def post_adjustments_review(
     idempotency_key: IdempotencyKey,
 ) -> SuccessEnvelope[review.ReviewResultData, None]:
     return _review(request, session, principal, "adjustment", payload, idempotency_key)
+
+
+def _sample_access(
+    session: Session, principal: Principal, store_id: str, *, write: bool = False
+) -> None:
+    from app.modules.iam.rbac_repository import RbacRepository
+
+    repo = RbacRepository(session)
+    if write and not all(
+        has_permission(principal, k) for k in (ADJUST_PERMISSION, RECALC_PERMISSION)
+    ):
+        raise ApiError(code="FORBIDDEN", status_code=403)
+    if not (
+        {"primary", "*"} & repo.resolve_business_scope(principal, scope_type="source_account")
+        and {store_id, "*"} & repo.resolve_business_scope(principal, scope_type="finance_store")
+    ):
+        raise ApiError(code="DATA_SCOPE_DENIED", status_code=403)
+
+
+@router.get(
+    "/sample-fees",
+    responses=ERRORS,
+    operation_id="getSettlementSampleFees",
+    summary="店月样品费与版本记录",
+    response_model=SuccessEnvelope[sample_fees.Ledger, None],
+)
+def get_samples(
+    request: Request,
+    session: db_session,
+    principal: reader,
+    scope: Annotated[sample_fees.Scope, Query()],
+) -> SuccessEnvelope[sample_fees.Ledger, None]:
+    _sample_access(session, principal, scope.store_id)
+    return success_response(request, data=sample_fees.ledger(session, scope))
+
+
+def _save_sample(
+    request: Request,
+    session: Session,
+    principal: Principal,
+    payload: sample_fees.Save | sample_fees.Revoke,
+    token: str,
+    entry_id: UUID | None = None,
+) -> SuccessEnvelope[sample_fees.Ledger, None]:
+    _sample_access(session, principal, payload.store_id, write=True)
+    try:
+        data = sample_fees.change(session, payload, principal.user_id, token, entry_id)
+    except service.StoreMonthError as exc:
+        raise _api_error(exc) from None
+    return success_response(request, data=data)
+
+
+@router.post(
+    "/sample-fees",
+    responses=ERRORS,
+    operation_id="saveSettlementSampleFees",
+    summary="保存样品费并重算整月",
+    response_model=SuccessEnvelope[sample_fees.Ledger, None],
+)
+def save_samples(
+    request: Request,
+    session: db_session,
+    principal: reader,
+    payload: sample_fees.Save,
+    idempotency_key: IdempotencyKey,
+) -> SuccessEnvelope[sample_fees.Ledger, None]:
+    return _save_sample(request, session, principal, payload, idempotency_key)
+
+
+@router.post(
+    "/sample-fees/{entry_id}/revoke",
+    responses=ERRORS,
+    operation_id="revokeSettlementSampleFees",
+    summary="撤销样品费并重算整月",
+    response_model=SuccessEnvelope[sample_fees.Ledger, None],
+)
+def revoke_samples(
+    request: Request,
+    session: db_session,
+    principal: reader,
+    entry_id: UUID,
+    payload: sample_fees.Revoke,
+    idempotency_key: IdempotencyKey,
+) -> SuccessEnvelope[sample_fees.Ledger, None]:
+    return _save_sample(request, session, principal, payload, idempotency_key, entry_id)

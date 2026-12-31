@@ -408,6 +408,9 @@ def recalc_store_month(
         result.items_deleted = _clear_month(session, store_id, bill_month, at, result)
         return result
     out = compute(inputs)
+    from .sample_allocation import apply_samples
+
+    apply_samples(session, store_id, bill_month, out, period_key is not None)
     for rec in out.reconcile:
         if rec.period_key in inputs.wfs_snapshots:
             rec.values["detail"]["wfs_snapshot"] = inputs.wfs_snapshots[rec.period_key]
@@ -478,6 +481,9 @@ def _write(
         key = (item.item_id, item.msku if item.item_id is None else None)
         seen.add(key)
         values = dict(item.values)
+        # An omitted fee (including a revocation) must clear any prior deduction.
+        values.setdefault("sample_fee_usd", Decimal(0))
+        values.setdefault("sample_fee_cny", Decimal(0))
         values["msku"] = item.msku
         digest = content_hash(values)
         row = existing.get(key)

@@ -74,6 +74,8 @@ MONEY_COLUMNS: Final = (
     "mcf_fee_usd",
     "storage_fee_usd",
     "transfer_fee_usd",
+    "sample_fee_usd",
+    "sample_fee_cny",
     "review_accelerator_usd",
     "other_wfs_service_usd",
     "disposal_loss_usd",
@@ -602,6 +604,7 @@ def reconcile(
         detail.pop("fee_parts_v1", None)
         detail.pop("income_v1", None)
         detail.pop("platform_fees_v1", None)
+        detail.pop("sample_fee_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(

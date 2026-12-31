@@ -72,8 +72,22 @@ def test_upgrade_matches_orm_seeds_control_and_permissions() -> None:
                         conn, tables=[Base.metadata.tables[n] for n in TABLES], checkfirst=False
                     )
                 with engine.connect() as conn:
-                    assert table_structure(conn, "public", TABLES) == table_structure(
-                        conn, orm, TABLES
+                    # 0121 predates the two manual fee columns. Compare the full
+                    # current model separately after upgrading to the sample fee revision.
+                    expected = table_structure(conn, orm, TABLES)
+                    for col in ("sample_fee_usd", "sample_fee_cny"):
+                        expected[PROFIT]["columns"].pop(col)
+                    assert table_structure(conn, "public", TABLES) == expected
+                latest = _alembic(url, database, "20261231_0168_sample_fees")
+                assert latest.returncode == 0, latest.stderr
+                manual = "manual_settlement_sample_fees"
+                with engine.begin() as conn:
+                    conn.execute(sa.text(f'SET LOCAL search_path TO "{orm}", public'))
+                    Base.metadata.tables[manual].create(conn)
+                with engine.connect() as conn:
+                    tables = (*TABLES, manual)
+                    assert table_structure(conn, "public", tables) == table_structure(
+                        conn, orm, tables
                     )
             finally:
                 with engine.begin() as conn:

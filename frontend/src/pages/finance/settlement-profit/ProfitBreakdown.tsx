@@ -43,7 +43,7 @@ const profitNames: Record<string, string> = {
   sales_usd: "原销售额", promotion_usd: "原促销合计", refund_usd: "退款", commission_usd: "佣金",
   return_fee_usd: "退货费用", tax_withheld_usd: "代扣税", wfs_fulfillment_fee_usd: "WFS 配送费",
   mcf_fee_usd: "多渠道配送费", storage_fee_usd: "仓储费", transfer_fee_usd: "ITS调拨费",
-  review_accelerator_usd: "评价加速器", other_wfs_service_usd: "其他 WFS 服务费",
+  sample_fee_usd: "样品费", review_accelerator_usd: "评价加速器", other_wfs_service_usd: "其他 WFS 服务费",
   disposal_loss_usd: "弃置/移除费用", other_platform_fees_usd: "其他平台费用",
   offsite: "站外广告", sem_usd: "站内 SEM", cost: "货本",
 };

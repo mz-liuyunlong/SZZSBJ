@@ -158,6 +158,8 @@ describe("结算利润只读页", () => {
   it("待核实的格子显示「待核实」，不是 0", () => {
     expect(isGap(row(), "ad_sp_usd")).toBe(true);
     expect(isGap(row(), "sem_usd")).toBe(false);
+    expect(isGap(row({ data_gaps: ["sample_fee_pending"] }), "sample_fee_usd")).toBe(true);
+    expect(isGap(row({ data_gaps: [] }), "sample_fee_usd")).toBe(false);
     expect(isGap(row({ data_gaps: ["ad_sb_no_source"] }), "ad_sb_usd")).toBe(true);
     expect(isGap(row({ data_gaps: ["ad_coverage_incomplete"] }), "sem_usd")).toBe(false);
     expect(previousMonth(new Date(2026, 0, 15))).toBe("2025-12-01");
@@ -168,6 +170,8 @@ describe("结算利润只读页", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) => answer(url)) as never);
     show();
     expect(await screen.findByText(/未匹配 ItemID · SYN-X/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "费用录入" })).toBeNull();
+    expect(screen.getByRole("button", { name: "样品费记录" })).toBeTruthy();
     expect(screen.getAllByText("（部分缺数）").length).toBeGreaterThan(0);
     expect(screen.getAllByText("货本不全").length).toBeGreaterThan(0);
     expect(screen.queryByText("WFS 费用返还")).toBeNull();

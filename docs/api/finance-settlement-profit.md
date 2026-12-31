@@ -108,3 +108,17 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 ### 历史账期证据
 
 重算只读回查旧账期完整且同店同币的官方归档，不覆盖账单应付。历史未分类广告仅在账户唯一、三类回执完整、原件与非零事实逐笔一致且无正式覆盖时按店计入。沿用原权限和审批。
+
+## 样品费（迁移 0168）
+
+沿用 /api/finance/settlement-profit 和标准响应。查询需要 page:finance:settlement-profit:view、primary 来源和 finance_store 店铺范围。写入还需要 action:finance:settlement-profit:adjust 与 action:finance:settlement-profit:recalc。使用现有登录身份，不能指定操作人。
+
+|方法和相对路径|参数|用途|
+|---|---|---|
+|GET /sample-fees|查询 store_id、bill_month（当月第一日）|最新状态、分摊总额、锁定标志、按版本倒序的操作记录|
+|POST /sample-fees|同上两项放 JSON，另有 version、amount、currency_code、可选 reason|录入或替换整月金额，版本从 0 开始，币种 CNY 或 USD，非负且最多四位小数|
+|POST /sample-fees/{entry_id}/revoke|JSON 传 store_id、bill_month、version、非空 reason|仅撤销当前有效 UUID，新增撤销版本|
+
+写入传 Idempotency-Key。相同操作者和参数重复请求返回当前账本，replayed 为真。新请求必须传最新版本号（包括撤销版本）。无权 403，版本过期、重算中、锁账、WFS 门禁或幂等冲突 409，无账期或参数不合法 422，重算超时 503。失败不提交费用。返回 history、locked、allocated_usd、allocated_cny、status（empty、allocated、pending_sales、pending_fx、pending_recalc、revoked）。金额按原精度返回，页面显示两位。
+
+有生效记录的店铺需整月重算。汇总行和合计 sample_fee_usd、sample_fee_cny 为带符号金额。按整月商品正销售额分摊后按商品各期正销售额拆分，最大余数法处理尾差。使用账单月 USD 资金汇率，原币与换算币分别分配。期间快照 sample_fee_v1 保存版本、月汇率及分摊小计。缺汇率或无正销售额时保留录入，商品标记 sample_fee_pending，店铺利润不可定稿。已分摊费用在各自利润视图扣减一次，账单核对不变。未录入或已撤销不扣费。
