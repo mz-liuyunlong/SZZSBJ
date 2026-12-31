@@ -76,3 +76,25 @@ def test_fail_closed(
 ) -> None:
     with pytest.raises(WalmartPlanError, match=f"^{error}$"):
         plan_call(store, api, params, allowed_stores=scope)
+
+
+def test_custom_routes(monkeypatch, tmp_path):
+    from app.integrations.walmart.planner import load_routes
+
+    path = tmp_path / "routes.json"
+    monkeypatch.setenv("SZZSBJ_WALMART_ROUTES_FILE", str(path))
+    path.write_text('{"ZZ0042":["line1","8.8.8.8"]}')
+    assert load_routes() == {"ZZ0042": ("line1", "8.8.8.8"), "CN2502": ("", None)}
+    for invalid in (
+        "{}",
+        "[]",
+        "invalid",
+        '{"CN2502":["r","8.8.8.8"]}',
+        '{"ZZ0042":["r","127.0.0.1"]}',
+        '{"ZZ0042":["a","8.8.8.8"],"ZZ0042":["b","1.1.1.1"]}',
+        '{"ZZ0042":["a","8.8.8.8"],"ZZ0043":["b","8.8.8.8"]}',
+        '{"ZZ0042":["a","8.8.8.8"],"ZZ0043":["a","1.1.1.1"]}',
+    ):
+        path.write_text(invalid)
+        with pytest.raises(ValueError, match="WALMART_ROUTES_INVALID"):
+            load_routes()
