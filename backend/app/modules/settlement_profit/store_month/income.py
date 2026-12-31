@@ -228,6 +228,8 @@ def profit_parts(row: ProfitRow) -> dict[str, dict[str, str]]:
         if not rate or amount is None:
             continue
         items = {name: money(value * Decimal(rate)) for name, value in original.items() if value}
+        if sample := Decimal(getattr(row, "sample_fee_" + currency)):
+            items["sample_fee_usd"] = money(sample)
         if cost and Decimal(cost):
             items["cost"] = money(-Decimal(cost))
         if sum(map(Decimal, items.values()), ZERO) == Decimal(amount):

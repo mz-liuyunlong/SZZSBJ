@@ -533,6 +533,33 @@ class SettlementPostCloseDiff(_Created, Base):
 # --------------------------------------------------------------------------- MART
 
 
+class SampleFeeEntry(_Created, Base):
+    """Append-only store/month revisions. A revocation adds a tombstone."""
+
+    __tablename__ = "manual_settlement_sample_fees"
+    __table_args__ = (
+        UniqueConstraint("store_id", "bill_month", "version", name="uq_sample_fee_version"),
+        UniqueConstraint("idempotency_key", name="uq_sample_fee_request"),
+        CheckConstraint(
+            "amount >= 0 AND currency_code IN ('USD','CNY') AND version > 0 "
+            "AND extract(day from bill_month)=1",
+            name="ck_sample_fee_input",
+        ),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    store_id: Mapped[str] = mapped_column(String(32))
+    bill_month: Mapped[date] = mapped_column(Date)
+    version: Mapped[int] = mapped_column(Integer)
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    currency_code: Mapped[str] = mapped_column(String(3))
+    reason: Mapped[str] = mapped_column(String(500))
+    actor: Mapped[str] = mapped_column(String(255))
+    revoked: Mapped[bool] = mapped_column(Boolean)
+    previous_id: Mapped[UUID | None] = mapped_column()
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+
+
 class SettlementProfitItemMonth(_Calc, _Fx, _Timestamps, Base):
     """结算利润：店铺 × ItemID × 账单月（§0.3 各列；店铺合计单列项在店铺级项目表）。
 
@@ -586,6 +613,8 @@ class SettlementProfitItemMonth(_Calc, _Fx, _Timestamps, Base):
     wfs_fulfillment_fee_usd: Mapped[Decimal] = _money()
     storage_fee_usd: Mapped[Decimal] = _money()
     transfer_fee_usd: Mapped[Decimal] = _money()
+    sample_fee_usd: Mapped[Decimal] = _money()
+    sample_fee_cny: Mapped[Decimal] = _money()
     mcf_fee_usd: Mapped[Decimal] = _money()
     review_accelerator_usd: Mapped[Decimal] = _money()
     other_wfs_service_usd: Mapped[Decimal] = _money()

@@ -1,5 +1,9 @@
 # Data Interface Registry
 
+## FIN-SAMPLE · 店月样品费
+
+[来源](../data-sources/decisions/finance-sample-fees-decision.md) · [接口](../api/finance-settlement-profit.md) · [方案](../../PRPs/finance-sample-fees.md)。GET、POST /api/finance/settlement-profit/sample-fees 及 POST /sample-fees/{entry_id}/revoke。财务按店月维护版本，整月重算后进入商品和各期利润。不改变账单应付。
+
 ## Listing 跨店跟卖
 
 [接口和字段](../api/listing-match.md) · [来源及权限](../data-sources/decisions/listing-match.md) · [SOP](../sop/listing-match.md)。Listing 管理使用 /api/listings/cross-sell/ 下 preview、submit、records、retry。ops_listing_matches 按每个目标持久化。listing_match.tick 只通过 V3 提交 MP_ITEM_MATCH 和 OMNI_WFS 并回读，不写销售、成本或库存事实。

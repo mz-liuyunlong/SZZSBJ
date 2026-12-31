@@ -94,7 +94,7 @@ GET summary 的 split_fees、income_view、platform_view、hide_zero 均为可�
 - 月视图读取原商品月表，单期读取 period_items_v1。settlement_profit_usd、settlement_profit_cny、cost_total_usd、cost_total_cny、fx_rate、fx_status 原样保留。美元利润合计保持原查询的空值语义。store_profit、store_columns 及未分配金额原样返回。无原商品行的参考费用不新增商品，unlisted 提示待核实。
 - 在当前请求内核对订单、账单及 WFS 明细，先按订单、再按账期商品对平原金额。冻结、资料不全或对不上时保留原列，新增明细返回 null，标为待核实。fee_parts 按列给出带符号的四位小数金额。tax_withheld_usd 分买家支付税费和平台扣税。佣金退款归退款。移除和退货处理费从其他 WFS 中拆出。隐藏全零行在分页之前处理，实际相抵的不同分项仍可查看。
 - sales_revenue_usd 仅展示销售额、促销折扣、买家运费、补贴及其他收入的已核实合计。运费补贴缺来源。公司分摊暂为零，net_profit_usd 和 net_profit_cny 分别取原利润。profit_margin 和 net_profit_margin 用原美元利润除以销售收益，零分母或无明细时为空。display_fx_rate 只换算展示项。原核算汇率与账单月汇率可能不同。
-- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本和样品费待核实。它们都不进入原利润。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
+- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本待核实。以上展示项不进入利润。样品费单列，按下文 0168 规则分摊并扣减。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
 - fee_parts.settlement_profit_usd 和 fee_parts.settlement_profit_cny 仅在原收支、广告和货本的分项合计能对平该币种原利润时提供，使用各自币种，无需二次换算。广告与货本按影响利润的符号展示。占比以分项绝对值之和为分母。
 
 ## 结算利润展示分页
@@ -108,6 +108,23 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 ### 历史账期证据
 
 重算只读回查旧账期完整且同店同币的官方归档，不覆盖账单应付。历史未分类广告仅在账户唯一、三类回执完整、原件与非零事实逐笔一致且无正式覆盖时按店计入。沿用原权限和审批。
+
+## 样品费（迁移 0168）
+
+个人列模板和导出均接受 sample。按所选币种输出已分摊金额，待分摊时 Excel 单元格留空。
+
+沿用 /api/finance/settlement-profit 和标准响应。查询需要 page:finance:settlement-profit:view、primary 来源和 finance_store 店铺范围。写入还需要 action:finance:settlement-profit:adjust 与 action:finance:settlement-profit:recalc。使用现有登录身份，不能指定操作人。
+
+|方法和相对路径|参数|用途|
+|---|---|---|
+|GET /sample-fees|查询 store_id、bill_month（当月第一日）|最新状态、分摊总额、锁定标志、按版本倒序的操作记录|
+|POST /sample-fees|同上两项放 JSON，另有 version、amount、currency_code、可选 reason|录入或替换整月金额，版本从 0 开始，币种 CNY 或 USD，非负且最多四位小数|
+|POST /sample-fees/{entry_id}/revoke|JSON 传 store_id、bill_month、version、非空 reason|仅撤销当前有效 UUID，新增撤销版本|
+
+写入传 Idempotency-Key。相同操作者和参数重复请求返回当前账本，replayed 为真。新请求必须传最新版本号（包括撤销版本）。无权 403，版本过期、重算中、锁账、WFS 门禁或幂等冲突 409，无账期或参数不合法 422，重算超时 503。失败不提交费用。返回 history、locked、allocated_usd、allocated_cny、status（empty、allocated、pending_sales、pending_fx、pending_recalc、revoked）。金额按原精度返回，页面显示两位。
+
+有生效记录的店铺需整月重算。汇总行和合计 sample_fee_usd、sample_fee_cny 为带符号金额。按整月商品正销售额分摊后按商品各期正销售额拆分，最大余数法处理尾差。使用账单月 USD 资金汇率，原币与换算币分别分配。期间快照 sample_fee_v1 保存版本、月汇率及分摊小计。缺汇率或无正销售额时保留录入，商品标记 sample_fee_pending，店铺利润不可定稿。已分摊费用在各自利润视图扣减一次，账单核对不变。未录入或已撤销不扣费。
+
 
 ## 商品列表导出和个人模板
 

@@ -31,7 +31,7 @@ export default function profitTotals(data: ApiSummary, cur: Currency) {
   };
   for (const [key, field] of Object.entries(amounts)) {
     const value = totals[field];
-    if (key === "sem" && gaps.sem) result[key] = <ProfitReason kind="gap" />;
+    if ((key === "sem" && gaps.sem) || (key === "sample" && gaps.sample)) result[key] = <ProfitReason kind="gap" />;
     else if (value == null) result[key] = <ProfitReason kind={key === "revenue" || key === "income" ? "income" : key === "subsidy" ? "subsidy" : "detail"} />;
     else if (key === "platform" && (data.platform_fee_issues?.length || gaps.platform)) result[key] = partial(money(cur === "USD" ? value : stats?.values[field]), "只统计已匹配的费用，未确认项目不计入。");
     else result[key] = money(cur === "USD" ? value : stats?.values[field]);

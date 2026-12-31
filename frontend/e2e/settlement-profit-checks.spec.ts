@@ -109,7 +109,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await first.getByText(/12\.00/).first().click();
   const platform = page.locator(".ant-popover .sp-detail:visible").filter({ hasText: "其他平台费用（仅展示，不扣费）" });
   await expect(platform).toContainText("75.00%");
-  await expect(platform).toContainText("规则未定");
+  await expect(platform).not.toContainText("样品费");
   await expect(page.getByText(/所选账期有库存弃置/)).toBeVisible();
   await expect(platform).toContainText("账期待核");
   await expect(platform).toContainText("已扣且未冲回的货本不再扣");
@@ -144,7 +144,7 @@ test("核对情况按权限读取，分页获取 WFS 并定位到店铺账期", 
   await expect(page.getByText(/缺资金汇率/)).toBeVisible();
   await expect(page.getByText(/所选账期有库存弃置/)).toHaveCount(0);
   await first.getByText(/12\.00/).first().click();
-  await expect(platform).toContainText("规则未定");
+  await expect(platform).not.toContainText("样品费");
   await expect(platform).not.toContainText("账期待核");
   await expect(page.getByRole("link", { name: /资金汇率/ })).toHaveCount(0);
   await page.getByText("人民币", { exact: true }).click();

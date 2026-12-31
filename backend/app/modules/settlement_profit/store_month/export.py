@@ -50,6 +50,7 @@ TITLES = {
     "offsite": "站外广告",
     "sem": "站内 SEM",
     "platform": "其他平台费用",
+    "sample": "样品费",
     "cost_usd": "货本",
     "company": "公司分摊费用",
     "net": "纯利",
@@ -109,6 +110,8 @@ def cell(key: str, currency: str, row: ProfitRow) -> object:
         return row.sku
     if key == "quantity":
         return Decimal(row.quantity)
+    if key == "sample" and "sample_fee_pending" in row.data_gaps:
+        return None
     if key in NATIVE:
         raw = getattr(row, NATIVE[key] + "_" + currency.lower())
     elif key in ("margin", "net_margin"):

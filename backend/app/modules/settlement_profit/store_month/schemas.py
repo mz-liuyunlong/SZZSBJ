@@ -68,6 +68,8 @@ class ProfitRow(BaseModel):
     mcf_fee_usd: str
     storage_fee_usd: str
     transfer_fee_usd: str
+    sample_fee_usd: str = "0.0000"
+    sample_fee_cny: str = "0.0000"
     review_accelerator_usd: str
     other_wfs_service_usd: str
     disposal_loss_usd: str

@@ -322,8 +322,12 @@ def _jsonable(value: Any) -> Any:
 
 
 def content_hash(values: dict[str, Any]) -> str:
+    from .sample_allocation import SAMPLE_RULE_VERSION
+
     payload = json.dumps(
-        {"v": CALC_VERSION, **_jsonable(values)}, sort_keys=True, ensure_ascii=False
+        {"v": CALC_VERSION, "sample_rule": SAMPLE_RULE_VERSION, **_jsonable(values)},
+        sort_keys=True,
+        ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -408,6 +412,10 @@ def recalc_store_month(
         result.items_deleted = _clear_month(session, store_id, bill_month, at, result)
         return result
     out = compute(inputs)
+
+    from .sample_allocation import apply_samples
+
+    apply_samples(session, store_id, bill_month, out, period_key is not None)
     for rec in out.reconcile:
         if rec.period_key in inputs.wfs_snapshots:
             rec.values["detail"]["wfs_snapshot"] = inputs.wfs_snapshots[rec.period_key]
@@ -478,6 +486,9 @@ def _write(
         key = (item.item_id, item.msku if item.item_id is None else None)
         seen.add(key)
         values = dict(item.values)
+        # An omitted fee (including a revocation) must clear any prior deduction.
+        values.setdefault("sample_fee_usd", Decimal(0))
+        values.setdefault("sample_fee_cny", Decimal(0))
         values["msku"] = item.msku
         digest = content_hash(values)
         row = existing.get(key)

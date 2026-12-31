@@ -40,7 +40,6 @@ export function PlatformFees({ row, cur }: { row: ApiProfitRow; cur: Currency })
     ["customPromotionFee", "站外推广费", missing || issues.includes("promotion") ? "缺明细" : issues.some(k => ["sales", "match", "period", "unlisted"].includes(k)) ? "待核对" : "无发生额"],
     ["packingFee", "打包费", missing ? "缺明细" : issues.includes("packing") ? "待核对头程" : "无独立明细"],
     ["disposalCost", "弃置货本", disposalPending ? "账期待核对" : "暂未计入"],
-    ["sample", "样品费", "规则未定"],
   ];
   return <ProfitTip title="其他平台费用（仅展示，不扣费）" detail={entries.map(([key, label, status]) => {
       const value = parts[key] == null ? null : Number(parts[key]);
