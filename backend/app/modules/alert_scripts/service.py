@@ -225,7 +225,8 @@ def _group_messages(
                 AlertMessage(
                     rule_code=rule_code,
                     target=target,
-                    object_key=str(items[0].get("object_key", "")) if len(items) == 1
+                    object_key=str(items[0].get("object_key", ""))
+                    if len(items) == 1
                     else f"{rule_code}:{target}",
                     body="\n".join([heading, owner, "", *lines]),
                     mark_keys=tuple(i["mark_key"] for i in items if i.get("mark_key")),
@@ -581,9 +582,7 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
                 cycle_value = int(raw_cycle)
             except ValueError:
                 continue
-            latest_escalated_cycle[base] = max(
-                latest_escalated_cycle.get(base, 0), cycle_value
-            )
+            latest_escalated_cycle[base] = max(latest_escalated_cycle.get(base, 0), cycle_value)
         else:
             # Legacy once-ever marks from the previous policy stay suppressed.
             latest_escalated_cycle[marked_key] = 10**6
@@ -697,8 +696,7 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
             replace(
                 message,
                 action_path=(
-                    "/data-center/approval-workspace?arr05_target="
-                    f"{quote(message.target, safe='')}"
+                    f"/data-center/approval-workspace?arr05_target={quote(message.target, safe='')}"
                 ),
                 mark_keys=tuple(dict.fromkeys(keys_by_target.get(message.target, ()))),
                 object_key=f"ARR-05:{message.target}",
@@ -772,9 +770,7 @@ def evaluate_prod_09(session: Session, now: datetime) -> Evaluation:
 def evaluate_wfs_fee_anomaly(session: Session, now: datetime) -> Evaluation:
     """WFSFEE-01: WFS fee anomaly cases whose displayed 立案时间 is today."""
     today = now.astimezone(SHANGHAI).date()
-    if not session.scalar(
-        text("SELECT to_regclass('ops_wfs_fee_anomaly_cases') IS NOT NULL")
-    ):
+    if not session.scalar(text("SELECT to_regclass('ops_wfs_fee_anomaly_cases') IS NOT NULL")):
         return Evaluation("WFSFEE-01", skipped="NO_WFS_FEE_CASE_TABLE")
     rows = (
         session.execute(
@@ -858,11 +854,7 @@ def evaluate_wfs_fee_anomaly(session: Session, now: datetime) -> Evaluation:
         display_store = row.get("store_name_snapshot") or row.get("store_id") or ""
         card_store = row.get("listing_store_name") or display_store
         display_msku = row.get("msku") or ""
-        display_sku = (
-            row.get("local_sku_snapshot")
-            or row.get("listing_sku")
-            or ""
-        )
+        display_sku = row.get("local_sku_snapshot") or row.get("listing_sku") or ""
         first_alert = row.get("first_alert_at") or row.get("created_at")
         discovered_at = (
             first_alert.astimezone(SHANGHAI).date()
@@ -889,9 +881,7 @@ def evaluate_wfs_fee_anomaly(session: Session, now: datetime) -> Evaluation:
                     f"预计追回：{money(row.get('estimated_recover_amount'), currency)}｜"
                     f"最新结算日：{row.get('latest_settlement_date') or '-'}"
                 ),
-                (
-                    f"状态：{status_label}｜检测状态：{row.get('detection_status') or '-'}"
-                ),
+                (f"状态：{status_label}｜检测状态：{row.get('detection_status') or '-'}"),
             ]
         )
         params = [

@@ -307,8 +307,12 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
         # The remaining formal types (e.g. operations acknowledgements) have no
         # dedicated category. Exclude mirrored sources before counting or paging.
         dedicated = (
-            "clearance_request", "new_product_purchase", "purchase_exception",
-            "new_product_evaluation_review", "wfs_case_abandon", "arr05_reason",
+            "clearance_request",
+            "new_product_purchase",
+            "purchase_exception",
+            "new_product_evaluation_review",
+            "wfs_case_abandon",
+            "arr05_reason",
             "finance_exception",
         )
         groups = [
