@@ -42,6 +42,9 @@ test("清货审批可修改数量和日期，驳回不提交调整", async ({ pa
   await qty.fill("8");
   await due.click();
   await page.locator('td[title="2099-01-15"]').click();
+  await expect(due).toHaveValue("2099/01/15");
+  await due.blur();
+  await expect(page.locator(".ant-picker-dropdown:visible")).toHaveCount(0);
   await page.getByRole("button", { name: "确认通过" }).click();
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toEqual({ decision: "approved", expected_version: 3, note: "", approved_qty: 8, planned_completion_date: "2099-01-15" });
