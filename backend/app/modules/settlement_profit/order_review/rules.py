@@ -85,6 +85,7 @@ class FlowSegment:
     row_hash: str
     # 领星 businessType 原值，只记录不判定（订单发货的编码待首次探测后再收紧）
     business_type: str | None = None
+    unmapped_store: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,11 +309,18 @@ class OrderGroup:
     purchase_order_no: str | None
     rows: list[BillRow]
     seller_quantity: Decimal | None = None
+    sale_pos: dict[str, int] = field(default_factory=dict)
+    ambiguous_po: bool = False
+
+    def lookup_numbers(self) -> list[str]:
+        numbers = [self.order_no, self.purchase_order_no, *self.sale_pos]
+        return list(dict.fromkeys(n for n in numbers if n))
 
 
 def group_order_rows(rows: Iterable[BillRow]) -> list[OrderGroup]:
     """账单行按 订单号 × 订单行号 × GTIN 归组；没有订单号或不属于订单级的行丢掉（店铺级另算）。"""
     groups: dict[tuple[str, str, str], OrderGroup] = {}
+    owners: dict[tuple[str, str], OrderGroup] = {}
     for row in rows:
         category = categorize(row.transaction_type, row.transaction_description, row.amount_type)
         if category in {"store", "excluded"}:
@@ -337,6 +345,12 @@ def group_order_rows(rows: Iterable[BillRow]) -> list[OrderGroup]:
             # 同一账单行的不同费用明细可能只有其中一笔带 PO。
             group.purchase_order_no = _text(row.purchase_order_no) or None
         group.rows.append(row)
+        po = _text(row.purchase_order_no)
+        if category == "sales" and po:
+            group.sale_pos[po] = group.sale_pos.get(po, 0) + (row.ship_qty or 0)
+            owner = owners.setdefault((po, gtin or ""), group)
+            if owner is not group:
+                owner.ambiguous_po = group.ambiguous_po = True
     return list(groups.values())
 
 
@@ -590,6 +604,24 @@ def compute_line(
     return line
 
 
+def _split_flows(group: OrderGroup, lookups: Lookups, line: ComputedLine) -> list[FlowSegment]:
+    """拆单只用逐单核平的采购单流水，避免叠加客户订单号下的同笔成本。"""
+    if group.ambiguous_po or not group.gtin or sum(group.sale_pos.values()) != line.quantity:
+        return []
+    result: list[FlowSegment] = []
+    for po, units in sorted(group.sale_pos.items()):
+        parts = lookups.flow_segments([po], group.gtin)
+        if units <= 0 or sum(part.quantity for part in parts) != units:
+            return []
+        if any(
+            part.unmapped_store or part.gtin != group.gtin or (line.msku and part.msku != line.msku)
+            for part in parts
+        ):
+            return []
+        result.extend(parts)
+    return result
+
+
 def _sale_cost(
     line: ComputedLine, group: OrderGroup, lookups: Lookups, settings: ReviewSettings
 ) -> None:
@@ -600,6 +632,30 @@ def _sale_cost(
     sold = line.quantity
     # 自发货销售不使用 WFS 成本，保留净件数为零的取消退款判定。
     flows = [] if seller and sold > 0 else lookups.flow_segments(order_nos, group.gtin)
+    if (
+        line.fulfillment_type == "wfs"
+        and line.line_kind == "sale"
+        and sold > 0
+        and len(group.sale_pos) > 1
+    ):
+        split = _split_flows(group, lookups, line)
+        if split:
+            flows = split
+        elif sum(f.quantity for f in flows) >= sold:
+            # 首单超量可能碰巧抵掉后续缺口。仅允许独立、完整的客户订单流水兜底。
+            customer = lookups.flow_segments([group.order_no], group.gtin)
+            flows = (
+                customer
+                if group.order_no not in group.sale_pos
+                and not group.ambiguous_po
+                and group.gtin
+                and sum(f.quantity for f in customer) == sold
+                and all(
+                    not f.unmapped_store and f.gtin == group.gtin and f.msku == line.msku
+                    for f in customer
+                )
+                else []
+            )
 
     # 同期卖出又取消退款、净件数 0、未发货的自发货订单（§8.4 cancelled_refund）
     if seller and sold == 0 and line.refund_usd != 0 and not flows:

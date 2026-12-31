@@ -1,5 +1,7 @@
 # 财务 · 订单审核（结算利润 V3 PR-OR）
 
+WFS 拆单销售（计算版本 2026-12-31.1）沿用原来的订单行标识及 `purchase_order_no` 展示字段。成本匹配按同一订单行下的销售记录汇总各采购单件数，佣金、税和配送费不重复计件。逐单核对同店、GTIN、商品和出库数量。匹配完整后只计算采购单流水，不叠加客户订单号下的成本。固定值仍需人工录入，最近签收仍需复核。接口、权限和金额精度不变。
+
 按期（= 回款对账的期，一期一个账单日）× 店铺 × 订单行审产品成本三项（采购价、头程、尾程）。
 PRP：`PRPs/finance-settlement-profit-v3.md` §7、§7A、§8.1～§8.4；表结构：`docs/api/finance-settlement-profit-tables.md`；录成本 SOP：`docs/runbooks/finance-order-review.md`。
 

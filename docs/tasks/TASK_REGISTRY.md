@@ -212,3 +212,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### OPS-SPLIT-1230 · 七容器自动发布预检修复
 
 延续[已确认拆分方案](../../PRPs/sync-worker-split.md)。后端工程师，fix/split-release-checks-1230，工作树后缀 split-checks-1230，基线 d971447a。仅改发布脚本和隔离演练，先在 247 验证。
+
+### FIN-WFS-SPLIT-PO-1231 · 订单审核拆单成本匹配
+
+后端工程师，fix/wfs-split-po-1231，工作树后缀 wfs-split-po-1231，基线 9072defc。延续[结算利润补数方案](../../PRPs/profit8-recovery.md)和原成本来源规则，限修复匹配、测试、只读试算和提交 PR。本次不合并、不发布、不回写。
