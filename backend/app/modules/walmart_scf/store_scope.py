@@ -32,6 +32,11 @@ def verify_store(
     store_code: str,
 ) -> None:
     """Fail closed if store identity is missing, stale, ambiguous or inconsistent."""
+    from app.integrations.walmart.cohort import reviewed_source
+
+    source = reviewed_source()
+    if source and source != source_account_ref:
+        raise ApiError(code=ErrorCode.DATA_SCOPE_DENIED, status_code=403)
     matches = session.scalars(
         select(LingxingStoreDimension).where(
             LingxingStoreDimension.source_account_ref == source_account_ref,

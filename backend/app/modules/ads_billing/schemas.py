@@ -1,5 +1,7 @@
 """Local single-account contract. Do not infer a real store ID from a browser label."""
 
+import os
+from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -50,7 +52,7 @@ class Invoice(Header):
     lines: list[Line] = Field(min_length=1, max_length=5000)
 
 
-ADVERTISERS = {
+_BASE = {
     "CN2501": "497124",
     "CN2601": "571910",
     "CN2602": "574861",
@@ -60,6 +62,38 @@ ADVERTISERS = {
     "HK2614": "585251",
     "HK2615": "585910",
 }
+
+
+class Advertisers(Mapping[str, str]):
+    def _values(self):
+        from app.integrations.walmart.cohort import SNAPSHOT, read_snapshot
+
+        path = os.environ.get(SNAPSHOT)
+        if not path:
+            return _BASE
+        snapshot = read_snapshot(path)
+        extra = snapshot.get("advertisers", {})
+        values = {**_BASE, **extra}
+        if (
+            not extra.keys() <= set(snapshot["active"])
+            or not _BASE.items() <= values.items()
+            or len(set(values.values())) != len(values)
+            or not all(isinstance(v, str) and v.isascii() and v.isdigit() for v in values.values())
+        ):
+            raise ValueError("WALMART_ADVERTISER_INVALID")
+        return values
+
+    def __iter__(self):
+        return iter(self._values())
+
+    def __getitem__(self, key):
+        return self._values()[key]
+
+    def __len__(self):
+        return len(self._values())
+
+
+ADVERTISERS = Advertisers()
 
 
 class StoreBatch(Strict):

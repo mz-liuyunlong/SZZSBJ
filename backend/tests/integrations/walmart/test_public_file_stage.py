@@ -64,11 +64,6 @@ class Credentials:
         return ClientCredentials("fixture-client", "fixture-secret")
 
 
-class DenyLegacy:
-    def authorize(self, **kwargs):
-        raise AssertionError("legacy policy must not execute a shared signed call")
-
-
 def operation(method, size):
     upload = method == "POST"
     return Operation(
@@ -182,13 +177,9 @@ def test_signed_large_transfer_roundtrip(monkeypatch, stage, method, size_mb):
 
     monkeypatch.setattr(httpx, "Client", client)
     executor = WalmartCloudExecutor(
-        registry=ContractRegistry(()),
         store_allowlist=frozenset({STORE}),
-        policy=DenyLegacy(),
         transport=WalmartHttpsTransport(
-            proxy_by_store={},
             secret_resolver=Credentials(),
-            protected_contracts=True,
             direct_bound_store=STORE,
         ),
         verifier=verifier,

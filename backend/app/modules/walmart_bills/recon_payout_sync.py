@@ -533,7 +533,7 @@ def sync_recon_payouts(
     commit_each_store: bool = True,
     repair_date: date | None = None,
 ) -> ReconPayoutSyncResult:
-    """store_codes: 领星 store_id → 沃尔玛店铺编码（reviewed_store_id_map）。
+    """store_codes: 领星 store_id → 沃尔玛店铺编码（active_store_id_map）。
 
     各期独立提交。可用日期拉不到 / 限流 → 这家店记错误停止，已落的 RAW 和已写的期保留，
     其他店照常。
@@ -581,12 +581,6 @@ def production_call() -> WalmartCall:
     from functools import cache
 
     from app.integrations.walmart.gateway import Actor, GatewayError
-    from app.integrations.walmart.generic_client import call_walmart
-    from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
-
-    migrated = gateway_stores("RECON")
-    if not migrated:
-        return call_walmart
 
     @cache
     def production_gateway() -> Any:
@@ -611,8 +605,6 @@ def production_call() -> WalmartCall:
         operation = operations.get(path)
         if method != "GET" or operation is None or response_kind != "json":
             raise ReconPayoutError("WALMART_RECON_PATH_NOT_ALLOWED")
-        if not uses_gateway(migrated, store_code):
-            return call_walmart(store_code, method, path, query=query, response_kind=response_kind)
         try:
             gateway = production_gateway()
             actor = Actor.system(
@@ -627,6 +619,6 @@ def production_call() -> WalmartCall:
 
 
 def production_store_codes(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    from app.integrations.walmart.gateway import reviewed_store_id_map
+    from app.integrations.walmart.gateway import active_store_id_map
 
-    return reviewed_store_id_map(environ)
+    return active_store_id_map(environ)

@@ -2,7 +2,7 @@
 
 This module does not acquire or expose SSM secrets. Credentials must be injected
 by an owner-controlled secret resolver inside the protected SCF runtime.
-Use a dedicated private CONNECT proxy or an explicitly owner-approved VPC
+Use only an explicitly owner-approved VPC
 egress route. No fallback, redirects, arbitrary hosts or local proxy discovery.
 """
 
@@ -10,14 +10,12 @@ from __future__ import annotations
 
 import base64
 import io
-import ipaddress
 import json
 import logging
 import re
 import struct
 import zipfile
 import zlib
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import unquote, urlsplit
@@ -40,9 +38,6 @@ MAX_ZIP_UNCOMPRESSED_SCAN_BYTES = 64 * 1024 * 1024
 MAX_ZIP_ENTRIES_SCAN = 10_000
 MAX_ZIP_CENTRAL_DIRECTORY_SCAN_BYTES = 8 * 1024 * 1024
 MAX_ZIP_SCAN_DEPTH = 3
-_PRIVATE_NETS = tuple(
-    ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-)
 
 
 class TransportRejected(RuntimeError):
@@ -62,55 +57,27 @@ class SecretResolver(Protocol):
     def get_store_credentials(self, store_code: str) -> ClientCredentials: ...
 
 
-def _private_proxy(url: str) -> str:
-    try:
-        parsed = urlsplit(url)
-        if parsed.scheme != "http" or not parsed.hostname or not parsed.port:
-            raise ValueError
-        if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
-            raise ValueError
-        if parsed.port < 1 or parsed.port > 65535:
-            raise ValueError
-        address = ipaddress.ip_address(parsed.hostname)
-        if address.version != 4 or not any(address in network for network in _PRIVATE_NETS):
-            raise ValueError
-        return url
-    except (ValueError, AttributeError):
-        raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED") from None
-
-
 class WalmartHttpsTransport:
-    """Runs under the cloud security owner only; never in the public API route.
-
-    The proxy owner must enforce private network admission, dedicated egress IP,
-    and CONNECT restricted to marketplace.walmartapis.com:443. This transport
-    verifies Walmart TLS using the OS trust store and does not trust env proxies.
-    """
+    """Protected VPC egress, fixed store and verified Marketplace TLS only."""
 
     def __init__(
         self,
         *,
-        proxy_by_store: Mapping[str, str],
+        direct_bound_store: str,
         secret_resolver: SecretResolver,
         timeout: float = 12.0,
         pass_provider_errors: bool = False,
-        protected_contracts: bool = False,
-        direct_bound_store: str | None = None,
     ) -> None:
-        if direct_bound_store is not None and (
-            not protected_contracts
-            or proxy_by_store
-            or not re.fullmatch(r"(?:HK|CN)[0-9]{4}", direct_bound_store)
+        if not isinstance(direct_bound_store, str) or not re.fullmatch(
+            r"(?:HK|CN)[0-9]{4}", direct_bound_store
         ):
             raise TransportRejected("WALMART_DIRECT_EGRESS_NOT_APPROVED")
         self._direct_store = direct_bound_store
-        self._proxies = {store: _private_proxy(url) for store, url in proxy_by_store.items()}
         self._secrets = secret_resolver
         self._timeout = timeout
         # Write runtime: a Walmart 4xx/5xx is returned (status, sanitized JSON body) instead of
         # being collapsed into WALMART_HTTP_ERROR, so the business side can show the reason.
         self._pass_provider_errors = pass_provider_errors
-        self._protected_contracts = protected_contracts
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
     def execute(self, *, store_code: str, request: PreparedRequest) -> tuple[int, Any]:
@@ -127,23 +94,18 @@ class WalmartHttpsTransport:
     def _execute(
         self, store_code: str, request: PreparedRequest, rate_headers: dict[str, str]
     ) -> tuple[int, Any]:
-        proxy = self._proxies.get(store_code)
-        if self._direct_store is not None:
-            if store_code != self._direct_store:
-                raise TransportRejected("WALMART_STORE_NOT_AUTHORIZED")
-            # Only the executor may use direct store access.
-            from app.integrations.walmart.contracts import ContractError
-            from app.integrations.walmart.generic_protocol import validate_path
+        if store_code != self._direct_store:
+            raise TransportRejected("WALMART_STORE_NOT_AUTHORIZED")
+        from app.integrations.walmart.contracts import ContractError
+        from app.integrations.walmart.marketplace_path import validate_path
 
-            try:
-                if request.wire is not None:
-                    public_wire.validate_public_path(request.path)
-                else:
-                    validate_path(request.path)
-            except (ContractError, public_wire.WireRejected):
-                raise TransportRejected("WALMART_OPERATION_INVALID") from None
-        elif proxy is None:
-            raise TransportRejected("WALMART_PRIVATE_EGRESS_REQUIRED")
+        try:
+            if request.wire is not None:
+                public_wire.validate_public_path(request.path)
+            else:
+                validate_path(request.path)
+        except (ContractError, public_wire.WireRejected):
+            raise TransportRejected("WALMART_OPERATION_INVALID") from None
         if request.wire is None and (
             not request.path.startswith("/v3/") or "//" in request.path or ".." in request.path
         ):
@@ -151,8 +113,6 @@ class WalmartHttpsTransport:
         wire_kwargs: dict[str, Any] = {}
         wire_headers: dict[str, str] = {}
         if request.wire is not None:
-            if self._direct_store is None or not self._protected_contracts:
-                raise TransportRejected("WALMART_DIRECT_EGRESS_NOT_APPROVED")
             try:
                 public_wire.validate_store_headers(
                     request.wire, request.headers, store_code, request.query
@@ -175,8 +135,7 @@ class WalmartHttpsTransport:
         wants_zip = request.wire is None and request.response_kind == "zip"
         report_id = request.query.get("requestId") if wants_zip else None
         if wants_zip and not (
-            self._protected_contracts
-            and request.method == "GET"
+            request.method == "GET"
             and not request.is_write
             and request.key == "report_download"
             and request.path == "/v3/reports/downloadReport"
@@ -192,17 +151,13 @@ class WalmartHttpsTransport:
                 f"{credentials.client_id}:{credentials.client_secret}".encode()
             ).decode()
             with httpx.Client(
-                proxy=proxy, timeout=self._timeout, follow_redirects=False, trust_env=False
+                proxy=None, timeout=self._timeout, follow_redirects=False, trust_env=False
             ) as client:
                 with client.stream(
                     "POST",
                     WALMART_HOST + "/v3/token",
                     data={"grant_type": "client_credentials"},
-                    timeout=(
-                        min(self._timeout, PROTECTED_TOKEN_TIMEOUT_SECONDS)
-                        if self._protected_contracts
-                        else self._timeout
-                    ),
+                    timeout=(min(self._timeout, PROTECTED_TOKEN_TIMEOUT_SECONDS)),
                     headers={
                         "Authorization": "Basic " + encoded,
                         "Accept": "application/json",
@@ -253,14 +208,13 @@ class WalmartHttpsTransport:
                     if request.wire is not None:
                         result = _public_response(client, response, request, token, credentials)
                         return result.status, result
-                    if self._protected_contracts:
-                        for name, value in public_wire.response_headers(
-                            {}, getattr(response, "headers", {})
-                        ).items():
-                            if name != "wm_qos.correlation_id" and not _contains_sensitive_bytes(
-                                value.encode(), response_secrets
-                            ):
-                                rate_headers[name] = value
+                    for name, value in public_wire.response_headers(
+                        {}, getattr(response, "headers", {})
+                    ).items():
+                        if name != "wm_qos.correlation_id" and not _contains_sensitive_bytes(
+                            value.encode(), response_secrets
+                        ):
+                            rate_headers[name] = value
                     if response.status_code < 200 or response.status_code >= 300:
                         if not self._pass_provider_errors:
                             raise TransportRejected("WALMART_HTTP_ERROR")
@@ -276,11 +230,7 @@ class WalmartHttpsTransport:
                         if _has_sensitive_keys(error_body, secrets=response_secrets):
                             raise TransportRejected("WALMART_RESPONSE_SENSITIVE")
                         return response.status_code, error_body
-                    if (
-                        self._protected_contracts
-                        and response.status_code == 204
-                        and request.response_kind == "json"
-                    ):
+                    if response.status_code == 204 and request.response_kind == "json":
                         if _bounded_bytes(response, MAX_RESPONSE_BYTES):
                             raise TransportRejected("WALMART_RESPONSE_INVALID")
                         return 204, None

@@ -90,6 +90,28 @@ def check_patch(files, approved, changed, target, now):
         )
 
 
+def reviewed_stores(config):
+    baseline = config["stores"]
+    if "active_snapshot" not in config:
+        return baseline
+    path = trusted(config["active_snapshot"])
+    require(not path.with_suffix(".pending").exists(), "enrollment pending")
+    snapshot = json.loads(path.read_bytes())
+    codes = snapshot["active"]
+    require(
+        isinstance(baseline, list)
+        and baseline
+        and len(baseline) == len(set(baseline))
+        and isinstance(codes, list)
+        and 1 <= len(codes) <= 200
+        and all(re.fullmatch("(?:CN|HK)[0-9]{4}", code) for code in codes)
+        and set(baseline) <= set(codes) == set(snapshot["rules"]["stores"])
+        and len(set(codes)) == len(codes),
+        "invalid reviewed store snapshot",
+    )
+    return codes
+
+
 class Host:
     def __init__(self, config, target, folder):
         self.config = config
@@ -278,6 +300,10 @@ class Host:
             POLICY_STAGE=str(trusted(self.config["policy_stage"])),
             POLICY_CHECK=str(trusted(self.config["policy_check"])),
         )
+        if "active_snapshot" in self.config:
+            env["SZZSBJ_WALMART_ACTIVE_SNAPSHOT"] = str(
+                trusted(self.config["active_snapshot"])
+            )
         raw = command(
             "bash",
             HERE / "production-policy.sh",
@@ -289,7 +315,7 @@ class Host:
         values = dict(re.findall(r"^([A-Z_]+)= *([^\s]+)", raw, re.MULTILINE))
         require(
             values.get("TARGET") == self.target
-            and values.get("STORES") == "8"
+            and values.get("STORES") == str(len(reviewed_stores(self.config)))
             and values.get("OPERATIONS") == str(self.config["operations"])
             and values.get("CHANGED_STORES") == "0",
             "unreviewed policy change",

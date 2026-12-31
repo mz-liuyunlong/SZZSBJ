@@ -8,8 +8,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.integrations.walmart.remote_dispatch import REMOTE_COLLECTION_STORES
 from app.modules.walmart_remote.schedule import eligible_schedule, queue_due_stores
+
+REMOTE_COLLECTION_STORES = frozenset(
+    "CN2501 CN2601 CN2602 CN2603 HK2612 HK2613 HK2614 HK2615".split()
+)
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +31,7 @@ def test_twice_weekly_pacific_schedule():
 @pytest.mark.parametrize("include_cn2502", [False, True])
 def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch, include_cn2502):
     stores = sorted(REMOTE_COLLECTION_STORES)
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", ",".join(stores))
     mapping = {str(index): store for index, store in enumerate(stores, start=1)}
     if include_cn2502:
         mapping["99"] = "CN2502"
@@ -63,6 +67,7 @@ def test_schedules_eight_only_with_eight_or_nine_store_identity_map(monkeypatch,
 
 def test_does_not_schedule_with_missing_mapped_store(monkeypatch):
     stores = sorted(REMOTE_COLLECTION_STORES)
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", ",".join(stores))
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_COLLECTION_ENABLED", "0")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_SCHEDULE_ENABLED", "0")
     monkeypatch.setenv("SZZSBJ_WALMART_REMOTE_APPROVED_STORES", "HK2613")

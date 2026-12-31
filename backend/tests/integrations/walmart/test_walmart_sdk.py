@@ -12,7 +12,7 @@ class FakeGateway:
         self.calls: list[tuple[str, str, str | None]] = []
 
     def execute(
-        self, *, store_code: str, request: object, approval_ref: str | None
+        self, *, store_code: str, request: object, approval_ref: str | None, actor
     ) -> WalmartResult:
         self.calls.append((store_code, request.key, approval_ref))
         return WalmartResult(status_code=200, data={"mock": True})
@@ -45,7 +45,12 @@ def test_sdk_denies_without_live_gateway() -> None:
 def test_mock_sdk_read() -> None:
     fake = FakeGateway()
     client = WalmartClient(registry(), gateway=fake, allowed_stores=frozenset({"HK2615"}))
-    assert client.call("HK2615", "listItems").data == {"mock": True}
+    with pytest.raises(WalmartPlanError, match="WALMART_ACTOR_INVALID"):
+        client.call("HK2615", "listItems")
+    assert fake.calls == []
+    assert client.call("HK2615", "listItems", actor={"kind": "system", "uid": "fixture"}).data == {
+        "mock": True
+    }
     assert fake.calls == [("HK2615", "listItems", None)]
 
 
@@ -63,6 +68,7 @@ def test_write_needs_scope_and_approval() -> None:
         body={"sku": "fictional"},
         allow_writes=True,
         approval_ref="offline-mock-only",
+        actor={"kind": "system", "uid": "fixture"},
     )
     assert result.status_code == 200
     assert len(fake.calls) == 1
@@ -70,5 +76,5 @@ def test_write_needs_scope_and_approval() -> None:
 
 def test_cn2502_is_not_disabled_but_has_no_egress() -> None:
     client = WalmartClient(registry(), allowed_stores=frozenset({"CN2502"}))
-    with pytest.raises(WalmartPlanError, match="WALMART_EXIT_UNAVAILABLE"):
+    with pytest.raises(WalmartPlanError, match="WALMART_PROTECTED_GATEWAY_UNAVAILABLE"):
         client.call("CN2502", "listItems")

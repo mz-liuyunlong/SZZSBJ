@@ -13,10 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.integrations.walmart.routed_scf import create_scoped_client
-from app.integrations.walmart.tencent_api import TemporaryTencentIdentity, TencentApiClient
+from app.integrations.walmart.gateway import Actor
 from app.integrations.walmart.unified_api import (
-    WalmartReadAPI,
     capability_summary,
     load_unified_registry,
 )
@@ -79,6 +77,13 @@ def _response_record_count(payload: Any) -> int | None:
     return None
 
 
+def _production():
+    from app.db.session import get_session_factory
+    from app.modules.walmart_scf.persistence import build_production_gateway
+
+    return build_production_gateway(get_session_factory())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Walmart read-only gateway preflight")
     parser.add_argument("--store", help="One store code; required for prepare/live")
@@ -118,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_stores=frozenset({args.store}),
                 configured_stores=frozenset({args.store}),
             )
-            planned = WalmartReadAPI(client).prepare(args.store, args.operation, params=params)
+            planned = client.prepare(args.store, args.operation, params=params)
             print(
                 json.dumps(
                     {
@@ -140,16 +145,19 @@ def main(argv: list[str] | None = None) -> int:
             or os.getenv("SZZSBJ_WALMART_TEST_STORE") != args.store
         ):
             raise ValueError("WALMART_LIVE_PROBE_DISABLED")
-        functions = json.loads(os.getenv("SZZSBJ_WALMART_SCF_FUNCTION_BY_STORE", "{}"))
-        if not isinstance(functions, dict) or set(functions) != {args.store}:
-            raise ValueError("WALMART_STORE_GATEWAY_UNAVAILABLE")
-        client = create_scoped_client(
-            registry,
-            allowed_stores=frozenset({args.store}),
-            function_by_store=functions,
-            cloud_api=TencentApiClient(TemporaryTencentIdentity.from_environment()),
+        operation = registry.get(args.operation)
+        if operation.method != "GET" or operation.is_write:
+            raise ValueError("WALMART_LIVE_PROBE_DISABLED")
+        result = _production().call(
+            args.store,
+            args.operation,
+            params=params,
+            actor=Actor.system(
+                "server-probe", operations=[args.operation], store_codes=[args.store]
+            ),
         )
-        result = WalmartReadAPI(client).call(args.store, args.operation, params=params)
+        if not result.ok:
+            raise ValueError("WALMART_PROBE_FAILED")
         record_count = _response_record_count(result.data)
         data_status = (
             "UNVERIFIED" if record_count is None else "NONEMPTY" if record_count > 0 else "EMPTY"

@@ -81,7 +81,7 @@ local policy_sha = ''
 local policy_revision = ''
 if contract_scope ~= '' then
     local policy = lookup_policy(KEYS[1], contract_scope)
-    if not policy then return 5 end
+    if not policy or (policy.probe_kid and #KEYS ~= 4) then return 5 end
     policy_sha = policy.manifest_sha256
     policy_revision = tostring(policy.revision)
 end
@@ -160,7 +160,7 @@ return 1
 def security_mode(env: Mapping[str, str]) -> str:
     """Legacy compatibility is not a protected release or an approval."""
     mode = env.get(MODE_ENV, "protected-contracts")
-    if mode not in ("legacy", "halted", "protected-read", "protected-contracts"):
+    if mode not in ("halted", "protected-contracts"):
         return "halted"
     return mode
 
@@ -195,6 +195,9 @@ class CloudSafetyGate:
         except Exception:
             raise ContractError("WALMART_CLOUD_CONTROL_UNAVAILABLE") from None
         return cls(client)
+
+    def seller_pin(self, store: str) -> bytes | None:
+        return self._redis.hget(_KEYS[0], "seller-client:" + store)
 
     def admit(
         self,

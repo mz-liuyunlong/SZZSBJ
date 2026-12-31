@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
 
 import pytest
 
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.unified_api import (
     WalmartIntegrationError,
-    WalmartReadAPI,
     capability_summary,
     load_unified_registry,
 )
@@ -21,7 +19,7 @@ class FakeGateway:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def execute(self, *, store_code: str, request: object, approval_ref: str | None):
+    def execute(self, *, store_code: str, request: object, approval_ref: str | None, actor):
         self.calls.append(request.key)
         return WalmartResult(
             status_code=200, data={"payload": {"inventory": []}, "headers": {"totalCount": 0}}
@@ -37,25 +35,20 @@ def test_catalog_is_not_an_approval() -> None:
     assert summary["approved_read_operations"] == 0
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}))
     with pytest.raises(ValueError, match="WALMART_OPERATION_NOT_APPROVED"):
-        WalmartReadAPI(client).prepare("HK2615", "wfs_inventory")
+        client.prepare("HK2615", "wfs_inventory")
 
 
 def test_approved_contract_executes_via_fake_gateway() -> None:
     fake = FakeGateway()
     registry = load_unified_registry(frozenset({"wfs_inventory"}))
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}), gateway=fake)
-    api = WalmartReadAPI(client)
+    api = client
     assert api.prepare("HK2615", "wfs_inventory", params={"limit": 1}).method == "GET"
-    assert api.call("HK2615", "wfs_inventory").status_code == 200
-    assert fake.calls == ["wfs_inventory"]
-    result = api.original_worker(
-        "HK2615",
-        endpoints=("wfs_inventory",),
-        from_date=date(2026, 10, 1),
-        to_date=date(2026, 10, 2),
+    assert (
+        api.call("HK2615", "wfs_inventory", actor={"kind": "system", "uid": "fixture"}).status_code
+        == 200
     )
-    assert result["manifest"]["status"] == "SUCCESS"
-    assert "SHA256SUMS" in result["artifacts"]
+    assert fake.calls == ["wfs_inventory"]
 
 
 def test_custom_reviewed_openapi_is_hash_pinned(tmp_path) -> None:
@@ -85,11 +78,11 @@ def test_custom_reviewed_openapi_is_hash_pinned(tmp_path) -> None:
         contract_sha256=digest,
     )
     client = WalmartClient(registry, allowed_stores=frozenset({"HK2615"}))
-    assert WalmartReadAPI(client).prepare(
-        "HK2615", "officialRead", params={"cursor": "NEXT"}
-    ).query == {"cursor": "NEXT"}
+    assert client.prepare("HK2615", "officialRead", params={"cursor": "NEXT"}).query == {
+        "cursor": "NEXT"
+    }
     with pytest.raises(ValueError, match="WALMART_PARAM_NOT_ALLOWED"):
-        WalmartReadAPI(client).prepare("HK2615", "officialRead", params={"unreviewed": "x"})
+        client.prepare("HK2615", "officialRead", params={"unreviewed": "x"})
     with pytest.raises(WalmartIntegrationError, match="CONTRACT_SNAPSHOT_CHANGED"):
         load_unified_registry(
             frozenset({"officialRead"}),
@@ -139,27 +132,19 @@ def test_live_probe_verifies_nonempty_wfs_data_without_exposing_records(
 ) -> None:
     from app.integrations.walmart import server_probe
 
-    class NonemptyGateway:
-        def execute(self, *, store_code, request, approval_ref):
-            assert store_code == "HK2615"
-            assert request.key == "wfs_inventory"
+    class ProbeGateway:
+        def call(self, store, key, *, actor, params):
+            assert store == "HK2615" and key == "wfs_inventory"
+            assert actor.store_codes == {store} and actor.operations == {key}
             return WalmartResult(
-                status_code=200,
-                data={"payload": {"inventory": [{"sku": "private-fixture-SKU"}]}},
+                status_code=200, data={"payload": {"inventory": [{"sku": "private-fixture-SKU"}]}}
             )
 
-    registry = load_unified_registry(frozenset({"wfs_inventory"}))
-    client = WalmartClient(
-        registry,
-        allowed_stores=frozenset({"HK2615"}),
-        gateway=NonemptyGateway(),
-    )
-    monkeypatch.setattr(server_probe, "create_scoped_client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(server_probe, "_production", ProbeGateway)
     monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "wfs_inventory")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
     monkeypatch.setenv("SZZSBJ_WALMART_ALLOW_PROBE", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_TEST_STORE", "HK2615")
-    monkeypatch.setenv("SZZSBJ_WALMART_SCF_FUNCTION_BY_STORE", '{"HK2615":"synthetic-function"}')
     assert (
         server_probe.main(
             ["--store", "HK2615", "--operation", "wfs_inventory", "--live", "--require-data"]
@@ -176,18 +161,17 @@ def test_live_probe_verifies_nonempty_wfs_data_without_exposing_records(
 def test_live_probe_empty_list_is_not_data_success(monkeypatch, capsys) -> None:
     from app.integrations.walmart import server_probe
 
-    registry = load_unified_registry(frozenset({"wfs_inventory"}))
-    client = WalmartClient(
-        registry,
-        allowed_stores=frozenset({"HK2615"}),
-        gateway=FakeGateway(),
-    )
-    monkeypatch.setattr(server_probe, "create_scoped_client", lambda *args, **kwargs: client)
+    class ProbeGateway:
+        def call(self, store, key, *, actor, params):
+            assert store == "HK2615" and key == "wfs_inventory"
+            assert actor.store_codes == {store} and actor.operations == {key}
+            return WalmartResult(status_code=200, data={"payload": {"inventory": []}})
+
+    monkeypatch.setattr(server_probe, "_production", ProbeGateway)
     monkeypatch.setenv("SZZSBJ_WALMART_APPROVED_READ_KEYS", "wfs_inventory")
     monkeypatch.setenv("SZZSBJ_WALMART_LIVE_MODE", "owner-approved-read-only")
     monkeypatch.setenv("SZZSBJ_WALMART_ALLOW_PROBE", "1")
     monkeypatch.setenv("SZZSBJ_WALMART_TEST_STORE", "HK2615")
-    monkeypatch.setenv("SZZSBJ_WALMART_SCF_FUNCTION_BY_STORE", '{"HK2615":"synthetic-function"}')
     assert (
         server_probe.main(
             ["--store", "HK2615", "--operation", "wfs_inventory", "--live", "--require-data"]
@@ -231,10 +215,8 @@ def test_coverage_distinguishes_candidate_aliases_and_excluded_token():
 
 
 def test_catalog_parity_across_server_and_cloud_modes(monkeypatch):
-    from app.integrations.walmart import scf_runtime
     from app.integrations.walmart.cloud_contracts import (
         ALL_WRITE_KEYS,
-        LEGACY_WRITE_KEYS,
         builtin_non_get_registry,
         pinned_shape,
     )
@@ -248,20 +230,17 @@ def test_catalog_parity_across_server_and_cloud_modes(monkeypatch):
     extensions = {op.key for op in reviewed_public_operations()}
     packaged = set(registry.keys()) - extensions
     reads = frozenset(key for key in packaged if not registry.get(key).is_write)
-    cloud = scf_runtime._load_registry(reads, ALL_WRITE_KEYS, protected_only=True)
-    legacy = scf_runtime._load_registry(reads, LEGACY_WRITE_KEYS)
+    cloud = load_unified_registry(reads, approved_write_keys=ALL_WRITE_KEYS)
     closed = load_unified_registry()
     nonget = builtin_non_get_registry()
     assert set(cloud.keys()) == packaged == set(closed.keys())
-    assert set(legacy.keys()) == reads | LEGACY_WRITE_KEYS
     assert set(nonget.keys()) == {key for key in packaged if registry.get(key).method != "GET"}
     assert extensions.isdisjoint(cloud.keys())
-    assert extensions.isdisjoint(legacy.keys())
     assert extensions.isdisjoint(nonget.keys())
     for key in extensions:
         assert registry.get(key).wire is not None
         with pytest.raises(ValueError, match="WALMART_APPROVED_OPERATION_UNKNOWN"):
-            scf_runtime._load_registry(frozenset({key}))
+            load_unified_registry(frozenset({key}))
     assert all(not closed.get(key).enabled for key in closed.keys())
     for key in sorted(packaged):
         op = registry.get(key)
@@ -271,4 +250,4 @@ def test_catalog_parity_across_server_and_cloud_modes(monkeypatch):
         if op.method != "GET":
             assert pinned_shape(contract_dict(op)) == pinned_shape(contract_dict(nonget.get(key)))
     with pytest.raises(ValueError, match="WALMART_WRITE_NOT_AUTHORIZED"):
-        scf_runtime._load_registry(reads, ALL_WRITE_KEYS)
+        load_unified_registry(ALL_WRITE_KEYS)

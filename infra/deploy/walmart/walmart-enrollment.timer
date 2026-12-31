@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new independently approved Walmart stores
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+Unit=walmart-enrollment.service
+
+[Install]
+WantedBy=timers.target

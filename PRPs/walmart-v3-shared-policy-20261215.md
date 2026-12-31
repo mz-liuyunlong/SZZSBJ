@@ -79,40 +79,9 @@ Walmart API。保留 VPC/NAT/EIP/SSM，不擅自改变网络、凭证及店铺�
 | 8321a9d3 | 撤销偏离 | 删除 remote V3 重写、恢复旧调度保护 |
 | 76c685bb | 撤销 child 部分 | 移除 child 专属路由/测试，保留有效公共修复 |
 
-## 4. 旧业务迁移清单（不在本 PR 扩展实现）
+## 当前执行方式
 
-| 业务 | 现状 / 旧入口 | 后续迁移验收 |
-| --- | --- | --- |
-| PMC WFS 建货件 | pmc_wfs gateway / walmart_gateway / store-server | 创建、回查、箱唛、箱子占用/未知结果 |
-| 财务 WFS 费用 | wfs_fees report_sync store_route / steps | 列表、创建、状态、ZIP、评价加速器 |
-| 远程采集 | walmart remote_pipeline / remote_dispatch / walmart_remote | 库存、货件、商品、库存流水；分页/GTIN/JSONL/CSV/恢复 |
-| SEM | sem_ads sync / integration_sync handler | V3 候选已存在；旧 generic 过渡路径，独立验收 |
-| Recon 财务回款 | walmart_bills recon_payout_sync | V3 候选已存在；旧 generic 路径，独立验收 |
-| Scoped inventory/通用读 | walmart_scf service/unified/paging/tasks | V3 候选已存在；旧 stable read 路径，独立验收 |
-| 其他旧入口 | generic/read/write factories、旧 SCF 版本/Token broker、手工脚本 | 完整生产调用者、任务、脚本、IAM 清点，未验收即阻断 |
-
-以上为审阅代码的已知入口，不代表已完成生产所有调用者清点。
-后续逐业务单独批准，统一复用 SCF 公共 gateway，保留历史账本和产物恢复。
-
-## 5. 过渡与最终关闭
-
-legacy 仅保留未迁移现有业务；protected-shared-coexist 为默认过渡模式，
-公共新调用只选择 protected-shared SCF alias，不因异常切换旧路。
-已存在的候选适配器需独立验收，不用全局 strict 强迫其他业务停跑。
-全部旧业务迁移验收后经负责人批准启用 protected-shared 最终模式，
-关闭旧版本、别名、权限、Token broker、旧任务入口；不自动回退。
-应用层拒绝不替代云端真实权限验收。
-
-### 2026-12-16 默认启用 V3
-
-- 新公共入口默认使用 `SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE=protected-shared-coexist`
-  和 `SZZSBJ_WALMART_SCF_PROTOCOL=3`。保留单独的旧业务入口，不自动把未迁移业务切换或停用。
-  显式 legacy 配置仍生效。部署前核对并移除主项目过期的 legacy / V1 覆盖值。
-- 新执行器默认 `SZZSBJ_WALMART_CLOUD_SECURITY_MODE=protected-contracts` 和
-  `SZZSBJ_WALMART_CLOUD_CONTRACT_POLICY_SOURCE=shared`。仅更新受保护别名，
-  旧别名保留已验收版本。独立旧运行环境须明确声明兼容模式。
-- 预先验证签名公钥、共享重放库、集中策略、店铺身份、固定出口、审批目录、请求预算及分页恢复库。
-  不自动授予 live、写权限或网络审批。配置缺失拒绝新请求，禁止失败后改走旧通道。
+仅允许 [V3 受保护网关](walmart-v3-enrollment.md)。失败暂停核验，禁止降级。
 
 ## 6. 验收标准
 
@@ -132,7 +101,7 @@ legacy 仅保留未迁移现有业务；protected-shared-coexist 为默认过渡
 6. 更新 PR、PRP、任务登记及集成规范。保持 Draft 至完整审核。
 7. 后续上线验收逐店实际 alias/hash、现有 VPC/NAT/EIP、SSM、
    CAM/Redis 隔离、跨实例 replay、真实 API 兼容与权限。所有旧业务
-   迁移完成后才关闭旧通道。
+   逐店检查实际执行版本及审计。
 
 任何超范围的新业务、网络、凭证或架构变更必须先更新 PRP，说明影响
 和验收标准，经负责人批准，否则停止。

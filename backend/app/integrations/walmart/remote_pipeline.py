@@ -24,9 +24,9 @@ from app.integrations.walmart.gtin_input import (
 from app.integrations.walmart.remote_daily import convert_verified_run
 from app.integrations.walmart.remote_dispatch import (
     ALLOWED_KEYS,
-    REMOTE_COLLECTION_STORES,
     RUN_PATTERN,
     DispatchRejected,
+    collection_stores,
     verify_result,
 )
 from app.integrations.walmart.remote_recovery import _converted_files
@@ -34,8 +34,7 @@ from app.integrations.walmart.remote_recovery import _converted_files
 
 def require_v3():
     try:
-        if public_execution_mode(os.environ) == "legacy":
-            raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED")
+        public_execution_mode(os.environ)
     except GatewayError:
         raise DispatchRejected("REMOTE_V3_EXECUTOR_REQUIRED") from None
     root = Path(os.getenv("SZZSBJ_WALMART_REMOTE_ARCHIVE_ROOT", ""))
@@ -56,7 +55,7 @@ def _gateway():
 
 def authorize_reads(code, operations):
     require_v3()
-    if code not in REMOTE_COLLECTION_STORES:
+    if code not in collection_stores():
         raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")
     actor = Actor.system(
         "walmart-remote-collection", operations=frozenset(operations), store_codes=frozenset({code})
@@ -509,6 +508,7 @@ def collect_store_read_only(
     """An existing local archive can be converted without any platform request."""
     import fcntl
 
+    from app.integrations.walmart.cohort import reviewed_source
     from app.modules.walmart_remote.store_mapping import remote_store_code_for
 
     require_v3()
@@ -518,7 +518,8 @@ def collect_store_read_only(
         or not store_id
         or not store_id.isdecimal()
         or not source_account_ref
-        or store_code not in REMOTE_COLLECTION_STORES
+        or reviewed_source() not in (None, source_account_ref)
+        or store_code not in collection_stores()
         or remote_store_code_for(store_id) != store_code
     ):
         raise DispatchRejected("REMOTE_STORE_NOT_APPROVED")

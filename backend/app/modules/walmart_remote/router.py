@@ -16,12 +16,10 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, success_respo
 from app.core.auth import PREVIEW_PRINCIPAL_ID, Principal
 from app.core.permissions import require_any_permission
 from app.db.session import get_db_session
-from app.integrations.walmart.planner import STORE_ROUTES
 from app.integrations.walmart.remote_dispatch import (
     ALLOWED_KEYS,
-    REMOTE_COLLECTION_STORES,
-    STORES,
     DispatchRejected,
+    collection_stores,
 )
 from app.integrations.walmart.remote_pipeline import authorize_reads, require_v3
 from app.modules.data_pages.models import LingxingStoreDimension
@@ -94,7 +92,7 @@ def list_remote_stores(
         mapping = {}
     try:
         require_v3()
-        approved = REMOTE_COLLECTION_STORES
+        approved = collection_stores()
     except DispatchRejected:
         approved = frozenset()
     rows = session.scalars(
@@ -104,10 +102,15 @@ def list_remote_stores(
             LingxingStoreDimension.source_account_ref.in_(account_scope),
         )
     ).all()
+    from app.integrations.walmart.cohort import reviewed_source
+
+    source = reviewed_source()
     choices: list[StoreChoice] = []
     for item in rows:
+        if source and source != item.source_account_ref:
+            continue
         code = mapping.get(item.store_id)
-        if code not in STORES or code not in STORE_ROUTES:
+        if code is None:
             continue
         if not (item.store_name or "").startswith(code + "-"):
             continue
@@ -165,7 +168,7 @@ def create_job(
         verified_source_account_scope=account_scope,
         store_code=store,
     )
-    if store not in REMOTE_COLLECTION_STORES:
+    if store not in collection_stores():
         raise ApiError(code="REMOTE_STORE_DISABLED", status_code=503)
     if len(set(payload.operations)) != len(payload.operations):
         raise ApiError(code="REMOTE_OPERATION_INVALID", status_code=422)
@@ -300,7 +303,7 @@ def request_remote_recovery(
         require_v3()
     except DispatchRejected as error:
         raise ApiError(code=str(error), status_code=503) from None
-    if item.store_code != code or code not in REMOTE_COLLECTION_STORES:
+    if item.store_code != code or code not in collection_stores():
         raise ApiError(code="REMOTE_STORE_DISABLED", status_code=503)
     try:
         recover_remote_job.apply_async(

@@ -6,13 +6,9 @@ Walmart credentials, Walmart tokens, or store-specific SSM secrets.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Mapping
 from typing import Any, Protocol
 
 from app.integrations.walmart.client import WriteGuard, remaining_seconds
-from app.integrations.walmart.routed_scf import create_scoped_client
-from app.integrations.walmart.tenc_sts_identity import CachedScfAssumeRoleIdentity
 from app.integrations.walmart.tencent_api import (
     DEFAULT_TC_TIMEOUT_SECONDS,
     MAX_BYTES,
@@ -20,7 +16,6 @@ from app.integrations.walmart.tencent_api import (
     TencentApiClient,
     guarded_options,
 )
-from app.integrations.walmart.unified_api import WalmartReadAPI, load_unified_registry
 
 
 class IdentityProvider(Protocol):
@@ -62,41 +57,3 @@ class RefreshingScfApi(TencentApiClient):
             scf_response_limit=self._scf_response_limit,
             scf_read_timeout=self._scf_read_timeout,
         ).request("scf", payload, **options)
-
-
-def make_walmart_read_api(
-    *,
-    allowed_stores: frozenset[str],
-    approved_read_keys: frozenset[str],
-    function_by_store: Mapping[str, str],
-    cvm_role: str,
-    target_role_arn: str,
-    function_qualifier: str = "stable",
-    identity_provider: IdentityProvider | None = None,
-) -> WalmartReadAPI:
-    """Construct a WalmartReadAPI for independently authorized store scope.
-
-    The caller MUST source allowed_stores from verified server-side
-    authorization, never from untrusted request data.  Production must use a
-    reviewed immutable function version alias, not $LATEST.
-    """
-    from app.integrations.walmart.gateway import require_legacy_execution
-
-    require_legacy_execution(os.environ)
-    if not allowed_stores or not approved_read_keys:
-        raise ValueError("WALMART_APPROVAL_MISSING")
-    if not function_qualifier or function_qualifier == "$LATEST":
-        raise ValueError("WALMART_STABLE_VERSION_REQUIRED")
-    provider = identity_provider or CachedScfAssumeRoleIdentity(
-        cvm_role=cvm_role,
-        target_role_arn=target_role_arn,
-    )
-    registry = load_unified_registry(approved_read_keys)
-    client = create_scoped_client(
-        registry,
-        allowed_stores=allowed_stores,
-        function_by_store=function_by_store,
-        cloud_api=RefreshingScfApi(provider),
-        function_qualifier=function_qualifier,
-    )
-    return WalmartReadAPI(client)

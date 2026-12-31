@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.api import ApiError
-from app.integrations.walmart import gateway as walmart_gateway_routes
 from app.integrations.walmart.client import WalmartClient, WalmartResult
 from app.integrations.walmart.gateway import (
     GatewayError,
@@ -41,7 +40,6 @@ NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
 def synthetic_store_route(monkeypatch):
     """HK9901 is a made-up store: give it a route for this module only (documentation-range
     address, no credential), so no test names a real store (#413 review P3-1)."""
-    monkeypatch.setitem(walmart_gateway_routes.STORE_ROUTES, STORE, (STORE, "192.0.2.1"))
 
 
 class ScriptedTransport:
@@ -371,7 +369,7 @@ def test_protected_factory_ignores_retired_business_switches(monkeypatch, mode):
     monkeypatch.setattr(session, "get_session_factory", lambda: factory)
     monkeypatch.setattr(persistence, "build_production_gateway", build)
     monkeypatch.setattr(public, "reviewed_store_id_map", lambda: {STORE_ID: STORE})
-    monkeypatch.setenv(public.PUBLIC_EXECUTION_MODE_ENV, "protected-shared-coexist")
+    monkeypatch.delenv(public.PUBLIC_EXECUTION_MODE_ENV, raising=False)
     for name in ("WFS_CREATION_MODE", "WFS_V3_EXCLUSIVE", "WFS_V3_LABELS"):
         if mode is None:
             monkeypatch.delenv(name, raising=False)

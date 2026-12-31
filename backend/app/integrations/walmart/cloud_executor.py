@@ -22,23 +22,12 @@ from app.integrations.walmart.contracts import (
     Operation,
     PreparedRequest,
 )
-from app.integrations.walmart.generic_protocol import validate_path
 from app.integrations.walmart.https_transport import TransportRejected
+from app.integrations.walmart.marketplace_path import validate_path
 from app.integrations.walmart.operations_catalog import PROTECTED_WRITE_KEYS
 from app.integrations.walmart.scf_bridge import _contains_secret_key
 
 RISK_LEVELS = ("read", "write")
-
-
-class CallPolicy(Protocol):
-    def authorize(
-        self,
-        *,
-        store_code: str,
-        operation_key: str,
-        is_write: bool,
-        approval_ref: str | None,
-    ) -> bool: ...
 
 
 class CloudTransport(Protocol):
@@ -107,9 +96,6 @@ def _reviewable_revision(operation: Operation, previous: Operation | None, *, ri
 class WalmartCloudExecutor:
     """Runtime executor; never serialize credentials, tokens or raw exceptions.
 
-    Event protocol v1: read-only contract (non-2xx is an error, JSON only).
-    Event protocol v2: adds ``accept`` ("json" | "pdf"); a provider 4xx/5xx comes back as
-    ``success=True`` with ``provider_error`` so the caller can show Walmart's reason.
     Event protocol v3: the event carries the signed contract itself. The executor verifies
     the signature (``verifier``), rebuilds the operation from the contract, re-validates
     the request with the same contract code, and applies a per-store risk ceiling
@@ -119,9 +105,7 @@ class WalmartCloudExecutor:
     def __init__(
         self,
         *,
-        registry: ContractRegistry,
         store_allowlist: frozenset[str],
-        policy: CallPolicy,
         transport: CloudTransport,
         verifier: ContractVerifier | None = None,
         max_risk: str = "read",
@@ -138,9 +122,7 @@ class WalmartCloudExecutor:
         ):
             raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
         self._shared_contract_policy = shared_contract_policy
-        self._registry = registry
         self._stores = store_allowlist
-        self._policy = policy
         self._transport = transport
         self._verifier = verifier
         self._max_risk = max_risk
@@ -162,100 +144,11 @@ class WalmartCloudExecutor:
     def _handle_approved(self, event: object) -> dict[str, Any]:
         if not isinstance(event, dict):
             raise ContractError("WALMART_EVENT_INVALID")
-        if event.get("version") == 3:
+        if type(event.get("version")) is int and event.get("version") == 3:
             if len(public_wire.json_bytes(event)) > public_wire.INLINE_EVENT_MAX:
                 raise ContractError("WALMART_REQUEST_TOO_LARGE")
             return self._handle_signed(event)
-        if self._shared_contract_policy:
-            raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
-        allowed_fields = {
-            "version",
-            "operation",
-            "store_code",
-            "api_key",
-            "method",
-            "path",
-            "query",
-            "body",
-            "approval_ref",
-            "accept",
-        }
-        version = event.get("version")
-        if set(event) - allowed_fields or version not in (1, 2):
-            raise ContractError("WALMART_EVENT_INVALID")
-        accept = event.get("accept", "json")
-        if version == 1 and "accept" in event:
-            raise ContractError("WALMART_EVENT_INVALID")
-        if accept not in ("json", "pdf", "zip"):
-            raise ContractError("WALMART_EVENT_INVALID")
-        if event.get("operation") != "marketplace_call":
-            raise ContractError("WALMART_EVENT_INVALID")
-        if event.get("method") != "GET":
-            # Legacy v1 / v2 events are read-only: POST / PUT / PATCH / DELETE are refused
-            # here, before the contract is prepared and before any token or request. Writes
-            # and read-semantic POSTs only run through signed v3 contracts, which the cloud
-            # pins to its own built-in contracts (cloud_contracts).
-            raise ContractError("WALMART_LEGACY_READ_ONLY")
-        store = event.get("store_code")
-        key = event.get("api_key")
-        if not isinstance(store, str) or store not in self._stores:
-            raise ContractError("WALMART_STORE_NOT_AUTHORIZED")
-        if not isinstance(key, str):
-            raise ContractError("WALMART_API_NOT_REGISTERED")
-        approval = event.get("approval_ref")
-        if approval is not None and (
-            not isinstance(approval, str) or not 1 <= len(approval) <= 128
-        ):
-            raise ContractError("WALMART_APPROVAL_INVALID")
-        request = self._registry.prepare(
-            key, params=event.get("query"), body=event.get("body"), allow_writes=True
-        )
-        if request.method != event.get("method") or request.path != event.get("path"):
-            raise ContractError("WALMART_OPERATION_MISMATCH")
-        if accept != getattr(request, "response_kind", "json"):
-            raise ContractError("WALMART_OPERATION_MISMATCH")
-        if request.is_write and not approval:
-            raise ContractError("WALMART_WRITE_APPROVAL_REQUIRED")
-        if not self._policy.authorize(
-            store_code=store,
-            operation_key=key,
-            is_write=request.is_write,
-            approval_ref=approval,
-        ):
-            raise ContractError("WALMART_OWNER_POLICY_DENIED")
-        status, data = self._transport.execute(store_code=store, request=request)
-        if type(status) is not int or not 100 <= status <= 599:
-            raise ContractError("WALMART_PROVIDER_ERROR")
-        provider_ok = 200 <= status < 300
-        if not provider_ok and version == 1:
-            raise ContractError("WALMART_PROVIDER_ERROR")
-        if _contains_secret_key(data):
-            raise ContractError("WALMART_PROVIDER_SENSITIVE_RESPONSE")
-        try:
-            serialized = json.dumps(data, separators=(",", ":"))
-        except (TypeError, ValueError):
-            raise ContractError("WALMART_PROVIDER_RESPONSE_INVALID") from None
-        limit = MAX_RESULT_BYTES_V2 if version == 2 else MAX_RESULT_BYTES_V1
-        if len(serialized.encode("utf-8")) > limit:
-            raise ContractError("WALMART_PROVIDER_RESPONSE_TOO_LARGE")
-        if not provider_ok:
-            return {
-                "success": True,
-                "status_code": status,
-                "store_code": store,
-                "api_key": key,
-                "data": None,
-                "provider_error": data,
-            }
-        return {
-            "success": True,
-            "status_code": status,
-            "store_code": store,
-            "api_key": key,
-            "data": data,
-        }
-
-    # ----- protocol v3 -------------------------------------------------------------
+        raise ContractError("WALMART_CLOUD_POLICY_REQUIRED")
 
     def _handle_signed(self, event: dict[str, Any]) -> dict[str, Any]:
         allowed_fields = {

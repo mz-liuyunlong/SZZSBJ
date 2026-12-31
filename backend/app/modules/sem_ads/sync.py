@@ -35,7 +35,6 @@ from app.integrations.walmart.gateway import (
     WalmartGateway,
 )
 from app.integrations.walmart.unified_api import reviewed_registry
-from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
 from app.modules.sem_ads.models import (
     WalmartSemBillingRecord,
     WalmartSemPerformanceDaily,
@@ -515,17 +514,11 @@ class ProtectedSemCall:
         self,
         gateway: WalmartGateway | None,
         session_factory: Callable[[], Session],
-        *,
-        migrated: frozenset[str] = frozenset({"*"}),
     ) -> None:
-        self._migrated = migrated
         self._gateway = gateway
         self._dispatch_beat: Callable[[], None] | None = None
         self._session_factory = session_factory
         self._ledger = DbWriteLedger(session_factory)
-
-    def routes_gateway(self, code: str) -> bool:
-        return uses_gateway(self._migrated, code)
 
     def _production_gateway(self) -> WalmartGateway:
         if self._gateway is None:
@@ -583,12 +576,6 @@ class ProtectedSemCall:
         extra = {"approval_ref": key, "idempotency_key": key} if key else {}
         self._ensure_task_lease()
         try:
-            if not self.routes_gateway(store_code):
-                from app.integrations.walmart.generic_client import call_walmart
-
-                return call_walmart(
-                    store_code, method, path, query=query, body=body, response_kind=response_kind
-                )
             gateway = self._production_gateway()
             actor = Actor.system(
                 "walmart-sem-sync", operations=_SEM_OPERATIONS, store_codes=gateway.stores
@@ -618,8 +605,6 @@ class ProtectedSemCall:
 
     def verify_report_receipt(self, request: WalmartSemReportRequest, data: Any) -> None:
         """Close only this persisted, authoritatively identified SEM report claim."""
-        if not self.routes_gateway(request.store_code):
-            return
         start, end = request.data_start_date, request.data_end_date
         if start is None or end is None:
             return
@@ -672,18 +657,12 @@ class ProtectedSemCall:
 
 
 def production_call() -> WalmartCall:
-    migrated = gateway_stores("SEM")
-    if not migrated:
-        from app.integrations.walmart.generic_client import call_walmart
-
-        return call_walmart
-
     from app.db.session import get_session_factory
 
-    return ProtectedSemCall(None, get_session_factory(), migrated=migrated)
+    return ProtectedSemCall(None, get_session_factory())
 
 
 def production_store_codes(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    from app.integrations.walmart.gateway import reviewed_store_id_map
+    from app.integrations.walmart.gateway import active_store_id_map
 
-    return reviewed_store_id_map(environ)
+    return active_store_id_map(environ)

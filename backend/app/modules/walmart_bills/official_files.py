@@ -184,16 +184,9 @@ def archive(root: Path, store: str, code: str, day: date, data: bytes) -> Origin
 
 
 def archive_stores() -> dict[str, str]:
-    from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
     from app.modules.walmart_bills.recon_payout_sync import production_store_codes
 
-    routes = gateway_stores("RECON")
-    # No file credentials for CN2502, including during a future wildcard rollout.
-    return {
-        key: code
-        for key, code in production_store_codes().items()
-        if code != "CN2502" and uses_gateway(routes, code)
-    }
+    return production_store_codes()
 
 
 def main() -> int:

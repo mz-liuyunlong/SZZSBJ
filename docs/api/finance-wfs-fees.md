@@ -84,23 +84,6 @@ WFS 费用与评价报名使用 walmart-finance-wfs。已切店按审核映射�
   文件行记 `archive_skipped = true`、`storage_path` 为空。手动上传不变。
 - **解析警告**：三种已知说明（配送费不入表、仓储费汇总行没日期、店铺周汇总记公司）记在任务 `warnings`、`known = true`，不当失败。
 
-## 同步（已移除，2026-11-24）
-
-> 2026-12-12 起由上面的「自动拉取」取代；下面是 PR 2 旧通道的记录。
-
-PR 2（#346）的沃尔玛接口拉取走的是「生产 → 店铺服务器 SSH」通道，该通道已废弃（Mac 密钥删除、唯一通道改为云函数 GET JSON，不能下载报表文件），线上从未跑通。随结算利润 v3 PR-0 移除：`/sync/status`、`/sync` 接口与页面「同步」按钮、任务中心登记 `walmart` / `walmartWfsFeeReports` 与其 handler、远端执行器 / 运行器、登记脚本。
-保留：0091 的表（`ops_walmart_wfs_report_jobs`、`fact_walmart_wfs_inbound_items`，不删不改）、ZIP 解析与导入服务层（页面导入继续用）；入库货件明细与按货件分摊代码标「不启用」。权限键 `action:finance:wfs-fees:sync` 保留登记、无接口使用。
-当时三类报表（结算、仓储费、入库运输）都从卖家后台下载后页面导入，每月一次。
-
-### 结算报表里的店铺周汇总行（PR-0，2026-11-24）
-
-- 结算报表只有配送费（`FulfillmentFee`）行不入表（配送费从领星账单订单行取）；仓储费（`StorageFee`）、入库运费（`InboundTransportationFee`）的店铺周汇总行（无 GTIN）入表，归属 `company`，只用于和领星账单的现金核对，不进结算利润。
-- 真实结算报表里的仓储费汇总行**没有交易日期**（一份跨多期的文件只有一行）：无法归到账单期，跳过不入表，导入提示写「仓储费汇总行没有交易日期 N 行，未入表」，不再拒收整份文件；入库运费按货件的行带日期，照常入表。其他类型缺日期仍拒收。
-- 入库运输按同来源、同店和货件号匹配专报期间内的结算交易。原额合计须精确相等并唯一指向可确认的账期。仅匹配成功的结算行被替换，分摊子行跟随专报原行。缺失、跨期或金额不一致时专报保留未归期，剩余结算汇总不代表专报已齐。仓储仍按同店同账单期替换。`extra.superseded_by_file` 记顶掉它的文件 id，列表（默认）、合计、核对都不再算它；报表行被标 missing 后汇总行自动回来。接口 `superseded_by_file_id` 字段给页面。
-- 核对（`mart_walmart_wfs_fee_checks`）两边都不含配送费；重传空报表（按商品行全部标 missing）后，该期核对也重算，回到汇总行口径。
-- 账单期（`report_key`）只在导入时按当时已同步的领星账单归期，之后不自动补：**先同步沃尔玛账单，再导 WFS 报表**。账单晚到的，重导同一份文件即可重新归期并重算顶掉标记。
-- 上线步骤：线上任务中心若已登记 `walmart` / `walmartWfsFeeReports` 接口，停用（`is_enabled=false`）或归档；按票据重导 16 个历史结算 CSV（同一份文件重传只补行、不重复入账）。
-
 ## 账期核对查询（切片一）
 
 GET `/api/finance/wfs-fees/periods/reconciliation` 只读，operationId 为 reconcileFinanceWfsPeriods。保留原 /periods 作为筛选器。统一响应 data.items 含店铺、账期、起止、账单日、currency_code、bill_amount、report_amount、delta、双方笔数、分类差异数 differences、待归属笔数 unresolved、缺失来源 missing_sources 与 categories 分类明细。金额精确十进制字符串，缺侧和无法比较的差额为 null。meta 记录来源与表。

@@ -47,8 +47,7 @@ def get_creation_gateway() -> CreationGateway:
     from app.modules.walmart_scf.persistence import build_production_gateway
 
     try:
-        if public_execution_mode(os.environ) == "legacy":
-            raise ValueError
+        public_execution_mode(os.environ)
         factory = get_session_factory()
         walmart = build_production_gateway(factory)
         return WalmartCreationGateway(walmart, store_map=reviewed_store_id_map(), factory=factory)

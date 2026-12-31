@@ -48,6 +48,8 @@ local function current()
             end
         end
         if redis.call('HGET', KEYS[1], row.key) ~= '1' then return 'KEY_INACTIVE:' .. row.store end
+        if row.seller_pin and redis.call('HGET',KEYS[1],'seller-client:' .. row.store)
+            ~= row.seller_pin then return 'SELLER_CHANGED' end
         local raw = redis.call('HGET', KEYS[1], 'policy:' .. row.store)
         if not raw or #raw > 65536 then return 'POLICY_UNAVAILABLE:' .. row.store end
         values[#values+1] = raw
@@ -67,6 +69,10 @@ local fields = {ARGV[1], ARGV[3]}
 for _, change in ipairs(cjson.decode(ARGV[4])) do
     fields[#fields+1] = 'policy:' .. change.store
     fields[#fields+1] = change.snapshot
+    if change.seal_enrollment then
+        fields[#fields+1] = 'enrollment:' .. change.store
+        fields[#fields+1] = 'active'
+    end
 end
 -- Redis script errors do not roll back previous commands. Audit the intent
 -- first, then write the complete batch and consumer marker in the last command.
@@ -357,6 +363,7 @@ def sync_deployment(
         }
     marker = _marker(pins, release, policies)
     summary = {
+        "previous_release": previous,
         "release": release,
         "stores": len(rules),
         "operations": len(registry.keys()),

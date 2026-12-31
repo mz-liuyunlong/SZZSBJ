@@ -30,7 +30,7 @@ Windows 设置非敏感的 `RELEASE_HOST` 为本机受信 SSH 别名，`python i
 
 仓库提供编排器和 SSH 入口模板 `release-control`。现网专用操作由站点维护，未配置前不能使用此入口切换。Linux 发布机以独立受信身份运行，使用系统级 systemd、受保护的工作目录和本机 Docker。`/var/lib/release-checkouts/<SHA>` 须由运维预置为审核过的完整检出，禁止业务账号写入。`systemd-run` 使用独立单元执行准备、发布和恢复。确认单元能找到 Python、uv、Docker、gh、受信的 Git origin 和对应身份，不把发布凭据转发给业务容器。先在隔离站点演练 `plan → prepare → deploy → verify`，包括排空超时、策略回执丢失和前端回退，再另行审批是否启用。保留原手册和受保护站点入口。
 
-`site.json` 的 `stores` 为已复核的八个店铺代码，拒绝重复、缺店和 CN2502。只有验证共享限流额度且明确设置 `two_stores_approved` 为布尔真，才并行两家店；默认单店串行。`operations` 按该次批准的登记填写。策略清单变化走原有人工评审流程。
+`site.json` 的 `stores` 为已复核的基线名单。未指定 `active_snapshot` 时按基线发布。配置后按受信快照中的 active 名单发布和回验，覆盖全部基线，且与 rules.stores 键集合一致，店号唯一，范围 1 至 200 家。CN2502 按同一流程审核，只有映射不能启用。只有验证共享限流额度且明确设置 `two_stores_approved` 为布尔真，才并行两家店；默认单店串行。`operations` 按该次批准的登记填写。策略清单变化走原有人工评审流程。
 
 发布负责人核对完整清单、版本差异、回退路径和风险后，由独立授权流程写入受保护的 `/etc/release-control/approvals/<SHA>.json`。字段 `manifest` 为准备输出的 SHA256，`deploy` 为布尔真，`expires` 为 Unix 到期秒数。迁移还须单独确认 `migration` 等于清单中的 `head`。禁止自动生成批准记录或使用其他版本批准。
 

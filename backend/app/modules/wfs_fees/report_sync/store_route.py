@@ -10,8 +10,7 @@ from typing import Any, Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.integrations.walmart.gateway import Actor, GatewayError, reviewed_store_id_map
-from app.modules.finance_walmart.routing import gateway_stores, uses_gateway
+from app.integrations.walmart.gateway import Actor, GatewayError, active_store_id_map
 from app.modules.wfs_fees.report_sync.walmart import REPORT_OPERATIONS
 
 GATEWAY_ACTOR = "walmart-finance-wfs"
@@ -20,7 +19,7 @@ PAUSED: Final = "WFS_REPORT_PAUSED"
 
 
 def routed_gateway(code: str) -> bool:
-    return uses_gateway(gateway_stores("WFS"), code)
+    return code in eligible_stores().values()
 
 
 def eligible_stores(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -30,27 +29,13 @@ def eligible_stores(env: Mapping[str, str] | None = None) -> dict[str, str]:
 def runnable_stores(env: Mapping[str, str] | None = None) -> tuple[dict[str, str], str | None]:
     env = os.environ if env is None else env
     try:
-        migrated = gateway_stores("WFS", env)
+        from app.integrations.walmart.gateway import reviewed_store_id_map
+
+        if not reviewed_store_id_map(env):
+            return {}, "WFS_REPORT_MAPPING_MISSING"
+        stores = active_store_id_map(env)
     except GatewayError as error:
         return {}, error.code
-    if not migrated:
-        return {}, "WFS_REPORT_ALLOWLIST_EMPTY"
-    try:
-        mapping = reviewed_store_id_map(env)
-    except GatewayError:
-        return {}, "WFS_REPORT_MAPPING_MISSING"
-
-    if not mapping:
-        return {}, "WFS_REPORT_MAPPING_MISSING"
-    # Automatic authorization can cover fewer stores than the shared ID map.
-    approved = set(mapping.values())
-    if env.get("SZZSBJ_WALMART_GATEWAY_AUTHORIZATION") == "all-authorized-v3":
-        approved.intersection_update(env.get("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "").split(","))
-    stores = {
-        key: code
-        for key, code in mapping.items()
-        if code in approved and uses_gateway(migrated, code)
-    }
     return stores, None if stores else "WFS_REPORT_GATEWAY_REQUIRED"
 
 

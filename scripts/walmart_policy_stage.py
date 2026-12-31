@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Independent publisher for an already registered eight-store deployment.
+"""Independent publisher for an already registered reviewed deployment.
 
 Existing host entries (do not overwrite or run alongside this replacement):
   /usr/local/sbin/szzsbj-release-policy-stage preview|apply SHA
@@ -65,7 +65,9 @@ def check_stopped():
         "ControlPID": "0",
     }
     for unit in UNITS:
-        lines = output(["systemctl", "show", unit + ".service", "-p", ",".join(expected)])
+        lines = output(
+            ["systemctl", "show", unit + ".service", "-p", ",".join(expected)]
+        )
         state = dict(line.split("=", 1) for line in lines.splitlines())
         require(state == expected, "STOP_REQUIRED " + unit)
 
@@ -97,12 +99,15 @@ def run_stage(action, target):
     owner = Path(os.environ["OWNER_BACKEND"])
     rules = Path(os.environ["OWNER_RULES"])
     digest = os.environ["PINNED_DIGEST"]
-    require(all(p.is_absolute() for p in (backend, owner, rules)), "ABSOLUTE_PATH_REQUIRED")
+    require(
+        all(p.is_absolute() for p in (backend, owner, rules)), "ABSOLUTE_PATH_REQUIRED"
+    )
     require(re.fullmatch("[0-9a-f]{64}", digest), "INVALID_PIN")
     require(not os.environ.get("CI"), "NO_CI_PUBLISHER")
     require(
         not any(
-            k.startswith("SZZSBJ_WALMART_") and k not in (PUBLISHER, PUBLIC_KEYS)
+            k.startswith("SZZSBJ_WALMART_")
+            and k not in (PUBLISHER, PUBLIC_KEYS, "SZZSBJ_WALMART_ACTIVE_SNAPSHOT")
             for k in os.environ
         ),
         "PUBLISHER_ENV_NOT_ISOLATED",
@@ -130,8 +135,11 @@ def run_stage(action, target):
         plan = json.load(handle)
         stores = plan["stores"]
         require(
-            plan["schema"] == 2 and isinstance(stores, dict) and len(stores) == 8,
-            "EXPECTED_EIGHT_STORES",
+            plan["schema"] == 2
+            and isinstance(stores, dict)
+            and 1 <= len(stores) <= 200
+            and all(re.fullmatch(r"(?:CN|HK)[0-9]{4}", s) for s in stores),
+            "INVALID_REVIEWED_STORES",
         )
         env = {
             **TOOLS,
@@ -139,6 +147,29 @@ def run_stage(action, target):
             PUBLISHER: os.environ[PUBLISHER],
             PUBLIC_KEYS: os.environ[PUBLIC_KEYS],
         }
+
+        snapshot = "SZZSBJ_WALMART_ACTIVE_SNAPSHOT"
+        if path := os.getenv(snapshot):
+            require(
+                not Path(path).with_suffix(".pending").exists(), "ENROLLMENT_PENDING"
+            )
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+                info = os.fstat(source.fileno())
+                require(
+                    info.st_uid == 0
+                    and not info.st_mode & 0o022
+                    and info.st_size <= 131072,
+                    "INVALID_SNAPSHOT",
+                )
+                scope = json.load(source)
+            require(stores.items() <= scope["rules"]["stores"].items(), "STORE_REMOVED")
+            stores = scope["rules"]["stores"]
+            require(
+                len(scope["active"]) == len(stores)
+                and set(scope["active"]) == set(stores),
+                "INVALID_ACTIVE_SCOPE",
+            )
+            env[snapshot] = path
 
         def invoke(write=False):
             flag = "--sync-deployment" if write else "--preview-deployment"
@@ -161,12 +192,14 @@ def run_stage(action, target):
             count, version = result["operations"], result["registry"]
             require(version == expected, "FILE_STAGE_REGISTRY_MISMATCH")
             valid = (
-                {"PUBLISHED", "CHECKPOINTED", "UNCHANGED"} if write else {"PREVIEW", "UNCHANGED"}
+                {"PUBLISHED", "CHECKPOINTED", "UNCHANGED"}
+                if write
+                else {"PREVIEW", "UNCHANGED"}
             )
             require(
                 status in valid
                 and result["release"] == target
-                and result["stores"] == 8
+                and result["stores"] == len(stores)
                 and type(count) is int
                 and 1 <= count <= 256
                 and re.fullmatch("[0-9a-f]{16}", version)
@@ -175,9 +208,17 @@ def run_stage(action, target):
                 and (status == "PREVIEW" or bool(changed) == (status == "PUBLISHED")),
                 "INVALID_RECEIPT",
             )
-            print(
-                f"STATUS={status} STORES=8 OPERATIONS={count} CHANGED_STORES={len(changed)} REGISTRY={version}"
+            previous = result["previous_release"]
+            require(
+                isinstance(previous, str) and re.fullmatch("[a-f0-9]{40}", previous),
+                "INVALID_PREVIOUS",
             )
+            print(f"PREVIOUS={previous}")
+            print(f"STATUS={status}")
+            print(f"STORES={len(stores)}")
+            print(f"OPERATIONS={count}")
+            print(f"CHANGED_STORES={len(changed)}")
+            print(f"REGISTRY={version}")
             return result
 
         preview = invoke()
@@ -189,7 +230,10 @@ def run_stage(action, target):
             print("RELEASE_POLICY_WRITE=START", flush=True)
             applied = invoke(write=True)
             require(
-                all(applied[key] == preview[key] for key in ("registry", "operations", "changed")),
+                all(
+                    applied[key] == preview[key]
+                    for key in ("registry", "operations", "changed")
+                ),
                 "PLAN_CHANGED_VERIFY_STATE",
             )
             preview = invoke()

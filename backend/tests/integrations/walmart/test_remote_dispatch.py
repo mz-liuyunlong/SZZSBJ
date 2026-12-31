@@ -8,15 +8,16 @@ import json
 import pytest
 
 from app.integrations.walmart.remote_dispatch import (
-    REMOTE_COLLECTION_STORES,
     DispatchRejected,
+    collection_stores,
     verify_result,
 )
 
 
-def test_collection_scope():
-    assert len(REMOTE_COLLECTION_STORES) == 8
-    assert "CN2502" not in REMOTE_COLLECTION_STORES
+def test_collection_scope(monkeypatch):
+    monkeypatch.setenv("SZZSBJ_WALMART_SCF_STORE_ID_MAP", '{"1":"HK2701","2":"CN2502"}')
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "CN2502")
+    assert collection_stores() == {"CN2502"}
 
 
 def test_verifies_manifest_hash_and_detects_tamper(tmp_path):

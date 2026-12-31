@@ -1,5 +1,6 @@
 """Offline switch tests. All site, Docker and gateway calls are simulated."""
 
+import json
 import tempfile
 import threading
 import time
@@ -13,7 +14,7 @@ from release_host import SERVICES, checksum
 
 OLD = "a" * 40
 NEW = "b" * 40
-CODES = [f"TS{n:04d}" for n in range(8)]
+CODES = [f"CN{n:04d}" for n in range(8)]
 
 
 class TestSwitch(unittest.TestCase):
@@ -87,6 +88,24 @@ class TestSwitch(unittest.TestCase):
             mock = patch.object(rs, name, return_value="dist")
             mock.start()
             self.addCleanup(mock.stop)
+
+    def test_dynamic_release_after_enrollment(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("release_host.trusted", side_effect=Path),
+        ):
+            path = Path(tmp) / "active.json"
+            config = {"active_snapshot": str(path), "stores": CODES}
+            for names in [CODES, CODES + ["CN2502"], CODES + ["CN2502", "HK2701"]]:
+                path.write_text(
+                    json.dumps(
+                        {"active": names, "rules": {"stores": dict.fromkeys(names)}}
+                    )
+                )
+                self.assertEqual(rs.stores(config), names)
+            path.with_suffix(".pending").touch()
+            with self.assertRaises(ValueError):
+                rs.stores(config)
 
     def test_approval_bound_to_schema_and_manifest(self):
         a = {"manifest": checksum(encoded(self.m)), "deploy": True, "expires": 100}
@@ -241,6 +260,8 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(len(set(calls)), 24)
         self.assertLessEqual(peak, 2)
         self.h.config["stores"] = ["CN2502", *CODES[1:]]
+        self.assertIn("CN2502", rs.stores(self.h.config))
+        self.h.config["stores"] = [CODES[1], *CODES[1:]]
         with self.assertRaises(ValueError):
             rs.probe_stores(self.h)
 

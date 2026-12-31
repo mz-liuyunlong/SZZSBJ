@@ -47,7 +47,9 @@ def test_resume_117_to_118(tmp_path, monkeypatch):
     assert read(tmp_path, []) == (ids, [])
 
 
-@pytest.mark.parametrize("store", sorted(p.REMOTE_COLLECTION_STORES))
+@pytest.mark.parametrize(
+    "store", sorted(frozenset("CN2501 CN2601 CN2602 CN2603 HK2612 HK2613 HK2614 HK2615".split()))
+)
 def test_only_affected_gtin_is_refreshed(tmp_path, monkeypatch, store):
     monkeypatch.setattr(p.time, "sleep", lambda _: None)
     g = Mock()
@@ -174,7 +176,9 @@ def test_interrupted_promotion_finishes_without_get(tmp_path, monkeypatch):
     assert not (tmp_path / ".movement-ready").exists()
 
 
-@pytest.mark.parametrize("store", sorted(p.REMOTE_COLLECTION_STORES))
+@pytest.mark.parametrize(
+    "store", sorted(frozenset("CN2501 CN2601 CN2602 CN2603 HK2612 HK2613 HK2614 HK2615".split()))
+)
 def test_interrupted_refresh_keeps_peak_and_all_ids(tmp_path, monkeypatch, store):
     monkeypatch.setattr(p.time, "sleep", lambda _: None)
     g = Mock()
@@ -213,7 +217,9 @@ def test_invalid_drift_page_cannot_erase_new_total(tmp_path, monkeypatch):
     assert read(tmp_path, [page(3, [1, 2, 3])]) == ([1, 2, 3], [0])
 
 
-@pytest.mark.parametrize("store", sorted(p.REMOTE_COLLECTION_STORES))
+@pytest.mark.parametrize(
+    "store", sorted(frozenset("CN2501 CN2601 CN2602 CN2603 HK2612 HK2613 HK2614 HK2615".split()))
+)
 @pytest.mark.parametrize(
     "rows", [[{"qty": 2}, {"qty": 2}], [{"id": 1}, {}], [{"id": False}], [{"id": "  "}]]
 )

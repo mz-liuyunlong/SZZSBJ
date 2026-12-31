@@ -12,6 +12,7 @@ import copy
 import logging
 import time
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from uuid import uuid4
@@ -60,13 +61,15 @@ MAX_PDF_BYTES = 4 * 1024 * 1024
 MAX_ZIP_BYTES = 3 * 1024 * 1024 + 512 * 1024
 
 
+_approved_event: ContextVar[str | None] = ContextVar("signed_walmart_event", default=None)
+
+
+def signed_dispatch(event):
+    return _approved_event.get() == sha256_hex(event)
+
+
 class ProtectedScfBridge:
     """Build an approved cloud invocation and enforce a typed result envelope.
-
-    Protocol version 1 (default) is the read-only contract: any non-2xx is rejected and
-    the provider body is dropped. Version 2 is used for write operations: the executor
-    returns Walmart's error body on non-2xx and a base64 PDF for label operations.
-
     Version 3 sends the signed contract itself (see ``contract_signing``); the cloud side
     then needs no per-operation allowlist. It requires a ``signer`` and an ``actor``.
     """
@@ -75,21 +78,18 @@ class ProtectedScfBridge:
         self,
         invoker: CloudInvoker,
         *,
-        version: int = 1,
+        version: int = 3,
         signer: ContractSigner | None = None,
         function_name: str | None = None,
         owner_approval: OwnerApproval | None = None,
     ) -> None:
-        if version not in (1, 2, 3):
+        if type(version) is not int or version != 3:
             raise GatewayRejected("WALMART_BRIDGE_VERSION_INVALID")
-        if version == 3 and (signer is None or not function_name):
+        if signer is None or not function_name:
             raise GatewayRejected("WALMART_SIGNER_REQUIRED")
         self._invoker = invoker
-        self._version = version
         self._signer = signer
         self._function_name = function_name
-        if owner_approval is not None and version != 3:
-            raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         self._owner_approval = owner_approval
 
     def execute(
@@ -102,49 +102,41 @@ class ProtectedScfBridge:
         write_guard: WriteGuard | None = None,
     ) -> SafeResult:
         write_options(actor, request.method, write_guard)
-        if request.wire is not None and (self._version != 3 or self._owner_approval is None):
+        if request.wire is not None and (self._owner_approval is None):
             raise GatewayNotDispatched("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
-        if request.key in PROTECTED_WRITE_KEYS and (
-            self._version != 3 or self._owner_approval is None
-        ):
+        if request.key in PROTECTED_WRITE_KEYS and (self._owner_approval is None):
             raise GatewayRejected("WALMART_OWNER_APPROVAL_PROTOCOL_REQUIRED")
         if request.is_write and not approval_ref:
             raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
-        if self._version == 3:
-            event = self._signed_event(
-                store_code=store_code, request=request, approval_ref=approval_ref, actor=actor
-            )
-        else:
-            event = {
-                "version": self._version,
-                "operation": "marketplace_call",
-                "store_code": store_code,
-                "api_key": request.key,
-                "method": request.method,
-                "path": request.path,
-                "query": dict(request.query),
-                "body": request.body,
-                "approval_ref": approval_ref,
-            }
-            if self._version == 2:
-                event["accept"] = request.response_kind
-        if self._version == 3:
-            encoded = public_wire.json_bytes(event)
-            if len(encoded) > public_wire.INLINE_EVENT_MAX:
-                raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
-            # ClientContext is JSON inside a TC3 JSON envelope. Reject oversized
-            # escaped envelopes locally, before approval and actual invocation.
-            if (
-                request.wire is not None
-                and len(public_wire.json_bytes({"ClientContext": encoded.decode("utf-8")})) + 1024
-                > 6_000_000
-            ):
-                raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
+        probe = actor == {"kind": "system", "uid": "enrollment"} and request.key == "wfs_inventory"
+        if probe:
+            if self._owner_approval is None or request.method != "GET":
+                raise GatewayNotDispatched("WALMART_SHARED_APPROVAL_REQUIRED")
+            approval_ref = "enrollment:files:" + uuid4().hex
+        event = self._signed_event(
+            store_code=store_code, request=request, approval_ref=approval_ref, actor=actor
+        )
+        encoded = public_wire.json_bytes(event)
+        if len(encoded) > public_wire.INLINE_EVENT_MAX:
+            raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
+        # ClientContext is JSON inside a TC3 JSON envelope. Reject oversized
+        # escaped envelopes locally, before approval and actual invocation.
+        if (
+            request.wire is not None
+            and len(public_wire.json_bytes({"ClientContext": encoded.decode("utf-8")})) + 1024
+            > 6_000_000
+        ):
+            raise GatewayNotDispatched("WALMART_REQUEST_TOO_LARGE")
         write_options(actor, request.method, write_guard)
-        if self._owner_approval is not None and (request.is_write or request.method != "GET"):
+        if self._owner_approval is not None and (
+            probe or request.is_write or request.method != "GET"
+        ):
             if not approval_ref:
                 raise GatewayRejected("WALMART_WRITE_APPROVAL_REQUIRED")
             try:
+                # The owner must see this exact upload before granting the signed request.
+                if probe:
+                    file_stage.probe_upload(store_code, event["auth"]["request_id"], executor=False)
                 expected_digest = sha256_hex(event)
                 approved_digest = self._owner_approval(copy.deepcopy(event))
                 if approved_digest != expected_digest or time.time() >= event["auth"]["expires_at"]:
@@ -153,6 +145,7 @@ class ProtectedScfBridge:
                 # The invoker has not been called. An approval failure must not
                 # strand the business idempotency key in an unknown state.
                 raise GatewayNotDispatched("WALMART_CLOUD_APPROVAL_DENIED") from None
+        token = _approved_event.set(sha256_hex(event))
         try:
             result = self._invoker.invoke(
                 event, **write_options(actor, request.method, write_guard)
@@ -161,31 +154,28 @@ class ProtectedScfBridge:
             raise
         except Exception:
             raise GatewayRejected("WALMART_GATEWAY_UNAVAILABLE") from None
+        finally:
+            _approved_event.reset(token)
         if not isinstance(result, Mapping):
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if result.get("success") is not True:
             status = result.get("status")
-            if (
-                self._version == 3
-                and isinstance(status, str)
-                and status
-                in {
-                    "WALMART_CLOUD_APPROVAL_DENIED",
-                    "WALMART_CLOUD_CONTRACT_DENIED",
-                    "WALMART_CLOUD_KEY_DENIED",
-                    "WALMART_CLOUD_QUOTA_DENIED",
-                    "WALMART_CLOUD_CONTROL_UNAVAILABLE",
-                    "WALMART_CLOUD_HALTED",
-                    "WALMART_CLOUD_POLICY_REQUIRED",
-                    "WALMART_RISK_CEILING_DENIED",
-                    "WALMART_CONTRACT_MISMATCH",
-                    "WALMART_REPLAY_STORE_REQUIRED",
-                    "WALMART_PROVIDER_ERROR",
-                    "WALMART_PROVIDER_RESPONSE_INVALID",
-                    "WALMART_EXECUTOR_FAILURE",
-                    "WALMART_OPERATION_MISMATCH",
-                }
-            ):
+            if isinstance(status, str) and status in {
+                "WALMART_CLOUD_APPROVAL_DENIED",
+                "WALMART_CLOUD_CONTRACT_DENIED",
+                "WALMART_CLOUD_KEY_DENIED",
+                "WALMART_CLOUD_QUOTA_DENIED",
+                "WALMART_CLOUD_CONTROL_UNAVAILABLE",
+                "WALMART_CLOUD_HALTED",
+                "WALMART_CLOUD_POLICY_REQUIRED",
+                "WALMART_RISK_CEILING_DENIED",
+                "WALMART_CONTRACT_MISMATCH",
+                "WALMART_REPLAY_STORE_REQUIRED",
+                "WALMART_PROVIDER_ERROR",
+                "WALMART_PROVIDER_RESPONSE_INVALID",
+                "WALMART_EXECUTOR_FAILURE",
+                "WALMART_OPERATION_MISMATCH",
+            }:
                 logging.getLogger(__name__).warning(
                     "SCF rejected store=%s operation=%s request_id=%s reason=%s",
                     store_code,
@@ -197,8 +187,7 @@ class ProtectedScfBridge:
         # The generic error decoder discards data. Never schedule a negative
         # report read-back when the response also carries possible acceptance.
         if (
-            self._version == 3
-            and request.key == "report_request_create"
+            request.key == "report_request_create"
             and result.get("status_code") == 429
             and (
                 result.get("data") is not None
@@ -209,7 +198,7 @@ class ProtectedScfBridge:
             raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
         if result.get("store_code") != store_code or result.get("api_key") != request.key:
             raise GatewayRejected("WALMART_GATEWAY_SCOPE_MISMATCH")
-        if self._version == 3 and (
+        if (
             result.get("protocol") != 3
             or result.get("contract_sha256") != sha256_hex(request.contract)
             or result.get("request_id") != event["auth"]["request_id"]
@@ -218,13 +207,11 @@ class ProtectedScfBridge:
         code = result.get("status_code")
         if type(code) is not int or code < 100 or code > 599:
             raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
-        if self._version == 3 and request.key == "report_request_create" and code == 400:
+        if request.key == "report_request_create" and code == 400:
             # The normal error decoder discards data. Never discard contradictory
             # acceptance evidence before the gateway classifies a rejection.
             if result.get("data") is not None or result.get("report_request_id") is not None:
                 raise GatewayRejected("WALMART_GATEWAY_RESPONSE_INVALID")
-        if self._version == 1 and not 200 <= code <= 299:
-            raise GatewayRejected("WALMART_PROVIDER_NOT_SUCCESSFUL")
         if request.wire is not None:
             if file_stage.staged_profile(request.wire) and 200 <= code < 300:
                 if result.get("data") is not None:
@@ -239,9 +226,7 @@ class ProtectedScfBridge:
             reply = _decode_public_result(result, code=code, request=request)
         else:
             reply = decode_safe_result(result, code=code, response_kind=request.response_kind)
-        if self._version == 3:
-            return replace(reply, request_id=event["auth"]["request_id"])
-        return reply
+        return replace(reply, request_id=event["auth"]["request_id"])
 
     def _signed_event(
         self,
@@ -299,7 +284,7 @@ class ProtectedScfBridge:
 
 
 def decode_safe_result(result: Mapping[str, Any], *, code: int, response_kind: str) -> SafeResult:
-    """Decode the common bounded JSON/PDF/ZIP result for legacy and generic calls."""
+    """Decode the common bounded JSON/PDF/ZIP result for protected V3 calls."""
     data = result.get("data")
     provider_error = result.get("provider_error")
     if _contains_secret_key(data) or _contains_secret_key(provider_error):

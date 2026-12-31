@@ -764,9 +764,6 @@ def test_g05_send_and_b06_paused(factory, task_center, monkeypatch, phase, stage
 
     seed_original = seed
     monkeypatch.setattr(sys.modules[__name__], "seed", two_boxes)
-    monkeypatch.setitem(
-        w.walmart_gateway_routes.STORE_ROUTES, STORE_CODE, (STORE_CODE, "192.0.2.1")
-    )
     monkeypatch.setenv("WFS_CREATION_MODE", "off")
     monkeypatch.setenv("WFS_V3_EXCLUSIVE", "0")
     monkeypatch.setenv("WFS_V3_LABELS", "0")
@@ -1106,9 +1103,6 @@ def test_pmc_alternate_create_key_cannot_replay_unknown_order(factory, monkeypat
     from app.modules.walmart_scf.persistence import DbAuditSink, DbWriteLedger
     from tests.modules.pmc_wfs import test_creation_walmart as w
 
-    monkeypatch.setitem(
-        w.walmart_gateway_routes.STORE_ROUTES, STORE_CODE, (STORE_CODE, "192.0.2.1")
-    )
     attempts, receipts = [], []
 
     class Receiver:

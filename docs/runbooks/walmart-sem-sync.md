@@ -2,7 +2,7 @@
 
 ## 财务公共网关切换（本地验证，生产另批）
 
-共存模式 protected-shared-coexist 下，按批准的店号设置 `<项目前缀>_FINANCE_WALMART_GATEWAY_SEM`，多店用英文逗号分隔。空值保留原线路，星号覆盖所有店，单店试点不用星号。严格模式 protected-shared 强制全量使用公共网关。旧模式禁止配置迁移店。已迁移店失败时禁止回退旧线路。
+所有已授权店铺统一走 protected-shared 签名 V3。禁止降级，失败按店报告。
 
 SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下载走同一条线路。保留 35 天范围和历史请求号。遇到同店未决申请时，日常任务记录 WALMART_WRITE_PENDING_REVIEW 并顺延，补拉返回忙碌。验收时分别核对两个报错店的云端别名、拒绝原因、扣费页数与日报覆盖。仅凭 EVENT_INVALID 无法确定根因。
 
@@ -18,7 +18,7 @@ SEM 广告使用 walmart-sem-sync。扣费查询、报表申请、状态和下�
 | `ods_walmart_sem_performance_daily` | SEM 效果报表：日期 × 广告活动 × 商品的展示、点击、花费、销售额 |
 | `ods_walmart_sem_report_requests` | 效果报表请求的状态和日期范围（提交 → 下载 / 失败 / 过期） |
 
-本次 V3 切换候选使用 `protected-shared` 公共执行网关（须经负责人批准及云端验收后正式启用）；严格模式禁止旧通道及失败回退。只允许以下四个已审核路径；扣费 POST 是只读查询，提交报表 POST 会创建报表请求，必须独立精确授权、持久账本和后续回查：
+所有 SEM 报表与账单操作均由受限任务身份调用 V3。失败先查审计与报表申请记录。
 
 - `POST /v3/advertising/sem/billing-history`（扣费记录）
 - `POST /v3/reports/reportRequests?reportType=SEM_PERFORMANCE&reportVersion=v1`（提交报表请求；只是生成报表，不改卖家数据）

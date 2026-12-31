@@ -72,9 +72,9 @@ def test_invalid_request_id_denied_without_redis(request_id: str) -> None:
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("protected-read", "protected-read"),
+        ("protected-read", "halted"),
         ("protected-contracts", "protected-contracts"),
-        ("legacy", "legacy"),
+        ("legacy", "halted"),
         ("halted", "halted"),
         ("unknown", "halted"),
         ("", "halted"),

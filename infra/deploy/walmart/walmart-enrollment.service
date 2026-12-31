@@ -1,0 +1,17 @@
+[Unit]
+Description=Reconcile owner-approved Marketplace V3 stores
+After=network-online.target docker.service
+ConditionPathExists=/etc/walmart-enrollment/owner.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/walmart-enrollment/backend
+EnvironmentFile=/etc/walmart-enrollment/owner.env
+ExecStart=/opt/walmart-enrollment/backend/.venv/bin/python -EBs -m scripts.run_walmart_enrollment
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/walmart-enrollment
+TimeoutStartSec=30min

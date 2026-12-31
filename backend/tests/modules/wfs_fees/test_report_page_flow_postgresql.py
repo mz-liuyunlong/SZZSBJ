@@ -75,7 +75,7 @@ def settings(tmp_path: Path) -> Settings:
 # 上海 2026-12-13 10:00：11 月 14 至 27 日仓储账期已结束
 T0 = datetime(2026, 12, 13, 2, 0, tzinfo=UTC)
 A = S.STORE_A
-STORES = {A: "ZZ1"}
+STORES = {A: "HK9901"}
 ENV: dict[str, str] = {}
 STORAGE_CSV = S.storage([(S.GTIN_1, "SKU-1", "1.00", "1.00", "0")])
 

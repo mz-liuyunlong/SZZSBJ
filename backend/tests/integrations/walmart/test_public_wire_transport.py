@@ -86,10 +86,8 @@ def transport(monkeypatch, media, data, *, status=200):
     )
     return (
         WalmartHttpsTransport(
-            proxy_by_store={},
             secret_resolver=Secrets(),
             direct_bound_store=STORE,
-            protected_contracts=True,
         ),
         sent,
     )
@@ -215,10 +213,8 @@ def test_presigned_download_stays_same_origin_and_uses_no_bearer(monkeypatch):
         httpx, "Client", lambda **kw: original_client(transport=httpx.MockTransport(handler), **kw)
     )
     http = WalmartHttpsTransport(
-        proxy_by_store={},
         secret_resolver=Secrets(),
         direct_bound_store=STORE,
-        protected_contracts=True,
     )
     reg = registry(
         kind="file",

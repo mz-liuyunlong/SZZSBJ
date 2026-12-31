@@ -564,7 +564,7 @@ def test_legacy_hosts_cannot_authorize_or_exclude_gateway_stores():
         ENV_STORE_MAP: '{"1001":"HK2612","1002":"HK2613"}',
     }
     assert store_route.eligible_stores(env) == {}
-    env["SZZSBJ_FINANCE_WALMART_GATEWAY_WFS"] = "HK2613"
+    env["SZZSBJ_WALMART_AUTO_APPROVAL_STORES"] = "HK2613"
     env["FINANCE_WFS_REPORT_STORES"] = "HK2612"
     assert store_route.eligible_stores(env) == {"1002": "HK2613"}
     assert store_route.gate(None, "HK2613", "1001", env) == store_route.PAUSED

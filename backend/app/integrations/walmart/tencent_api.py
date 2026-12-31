@@ -150,18 +150,18 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
     This is the Walmart-specific TC3 client, not a general SCF invoker.
     Strict mode admits only reviewed per-store targets in the default namespace.
     """
-    mode = os.environ.get(
-        "SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist"
-    ).strip()
-    if mode not in ("legacy", "protected-shared-coexist", "protected-shared"):
+    if (
+        os.environ.get("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared").strip()
+        != "protected-shared"
+    ):
         raise TencentApiRejected("WALMART_PUBLIC_EXECUTION_MODE_INVALID")
     target = _store_function(payload)
     if target is not None and target.group(2) != "executor":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
-    if mode != "protected-shared":
-        return
     if target is None or payload.get("Namespace", "default") != "default":
         raise TencentApiRejected("WALMART_USE_PUBLIC_GATEWAY")
+    from app.integrations.walmart.scf_bridge import signed_dispatch
+
     store = target.group(1)
     try:
         event = json.loads(payload["ClientContext"])
@@ -175,6 +175,7 @@ def _require_protected_marketplace_invocation(payload: dict[str, Any]) -> None:
                 and event.get("version") == 3
                 and event.get("store_code") == store.upper()
                 and event.get("function_name") == payload.get("FunctionName")
+                and signed_dispatch(event)
             )
         ):
             return
@@ -225,6 +226,9 @@ def _send_extensions(guard, timeout):
 
 class TencentApiClient:
     """One allowlisted Tencent action per service, with bounded responses."""
+
+    class EnrollmentNotConfigured(TencentApiRejected):
+        """Only an explicit missing enrollment record may enter the waiting state."""
 
     def __init__(
         self,
@@ -294,6 +298,17 @@ class TencentApiClient:
                         content.extend(chunk)
                     response_data = json.loads(content)
             item = response_data["Response"]
+            if (
+                service == "ssm"
+                and isinstance(item, dict)
+                and isinstance(item.get("Error"), dict)
+                and item["Error"].get("Code") == "ResourceNotFound"
+                and re.fullmatch(
+                    r"walmart-enrollment-(?:HK|CN)[0-9]{4}", payload.get("SecretName", "")
+                )
+                and payload.get("VersionId") == "v1"
+            ):
+                raise self.EnrollmentNotConfigured("WALMART_ENROLLMENT_WAITING")
             if not isinstance(item, dict) or "Error" in item:
                 raise TencentApiRejected("TC_REMOTE_REJECTED")
             return item

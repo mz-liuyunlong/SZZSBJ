@@ -14,14 +14,13 @@ class Gateway:
         self.calls = []
         self.payloads = list(payloads or [{"inventory": []}])
 
-    def call(self, store_code, operation, *, params=None):
+    def call(self, store_code, operation, *, params=None, actor=None):
         self.calls.append((store_code, operation, params))
         return WalmartResult(200, self.payloads.pop(0))
 
 
 def setup(monkeypatch):
-    for store in ("HK0002", "HK0003"):
-        monkeypatch.setitem(unified.STORE_ROUTES, store, (store, None))
+    monkeypatch.setenv("SZZSBJ_WALMART_AUTO_APPROVAL_STORES", "HK0002,HK0003")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_READ_ENABLED", "1")
     monkeypatch.setenv(
         "SZZSBJ_WALMART_SCF_STORE_ID_MAP",
@@ -53,6 +52,11 @@ def test_account_mapping_and_scope(monkeypatch):
         operation="wfs_inventory",
         params={"limit": 1},
         gateway=client,
+        actor=unified.Actor.system(
+            "test",
+            operations=frozenset({"wfs_inventory"}),
+            store_codes=frozenset({"HK0003", "HK0002"}),
+        ),
     )
     assert client.calls == [("HK0003", "wfs_inventory", {"limit": 1})]
     with pytest.raises(ApiError, match="DATA_SCOPE_DENIED"):
@@ -63,6 +67,11 @@ def test_account_mapping_and_scope(monkeypatch):
             verified_source_account_scope=frozenset({"account-a"}),
             operation="wfs_inventory",
             gateway=client,
+            actor=unified.Actor.system(
+                "test",
+                operations=frozenset({"wfs_inventory"}),
+                store_codes=frozenset({"HK0003", "HK0002"}),
+            ),
         )
     assert len(client.calls) == 1
 
@@ -78,6 +87,11 @@ def test_operation_denied(monkeypatch):
             verified_source_account_scope=frozenset({"account-a"}),
             operation="orders_list",
             gateway=client,
+            actor=unified.Actor.system(
+                "test",
+                operations=frozenset({"wfs_inventory"}),
+                store_codes=frozenset({"HK0003", "HK0002"}),
+            ),
         )
     assert not client.calls
 
@@ -93,6 +107,11 @@ def test_secret_response_blocked(monkeypatch):
             verified_source_account_scope=frozenset({"account-a"}),
             operation="wfs_inventory",
             gateway=client,
+            actor=unified.Actor.system(
+                "test",
+                operations=frozenset({"wfs_inventory"}),
+                store_codes=frozenset({"HK0003", "HK0002"}),
+            ),
         )
 
 
@@ -108,6 +127,11 @@ def test_offset_paging(monkeypatch):
         items_path=("inventory",),
         page_size=2,
         gateway=client,
+        actor=unified.Actor.system(
+            "test",
+            operations=frozenset({"wfs_inventory"}),
+            store_codes=frozenset({"HK0003", "HK0002"}),
+        ),
     )
     assert len(records) == 3
     assert [x[2] for x in client.calls] == [
@@ -130,6 +154,11 @@ def test_no_partial_pages(monkeypatch):
             page_size=2,
             max_pages=1,
             gateway=client,
+            actor=unified.Actor.system(
+                "test",
+                operations=frozenset({"wfs_inventory"}),
+                store_codes=frozenset({"HK0003", "HK0002"}),
+            ),
         )
 
 
@@ -154,6 +183,11 @@ def test_cursor_paging(monkeypatch):
         params={"createdStartDate": "2026-10-01"},
         page_size=2,
         gateway=client,
+        actor=unified.Actor.system(
+            "test",
+            operations=frozenset({"wfs_inventory"}),
+            store_codes=frozenset({"HK0003", "HK0002"}),
+        ),
     )
     assert len(rows) == 2
     assert client.calls[1][2]["nextCursor"] == "cursor-1"
@@ -180,6 +214,11 @@ def test_cursor_loop_fails_closed(monkeypatch):
             cursor_field="nextCursor",
             params={"createdStartDate": "2026-10-01"},
             gateway=client,
+            actor=unified.Actor.system(
+                "test",
+                operations=frozenset({"wfs_inventory"}),
+                store_codes=frozenset({"HK0003", "HK0002"}),
+            ),
         )
 
 
@@ -190,7 +229,6 @@ def test_protected_read_uses_verified_actor_without_legacy_fallback(monkeypatch)
 
     setup(monkeypatch)
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
-    monkeypatch.setattr(unified, "_gateway", lambda: pytest.fail("legacy fallback"))
     monkeypatch.setattr(db_session, "get_session_factory", lambda: object())
     calls = []
 
@@ -217,23 +255,6 @@ def test_protected_read_uses_verified_actor_without_legacy_fallback(monkeypatch)
     assert calls == [("HK0003", "wfs_inventory", {"limit": 1}, actor)]
 
 
-def test_coexistence_preserves_existing_scoped_read_route(monkeypatch):
-    setup(monkeypatch)
-    monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared-coexist")
-    client = Gateway()
-    result = unified.approved_read(
-        source_account_ref="account-a",
-        store_id="store-a",
-        verified_store_scope=frozenset({"store-a"}),
-        verified_source_account_scope=frozenset({"account-a"}),
-        operation="wfs_inventory",
-        params={"limit": 1},
-        gateway=client,
-    )
-    assert result.ok
-    assert client.calls == [("HK0003", "wfs_inventory", {"limit": 1})]
-
-
 def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
     from app.db import session as db_session
     from app.integrations.walmart.gateway import Actor
@@ -242,7 +263,6 @@ def test_protected_reviewed_post_requires_grant_and_valid_body(monkeypatch):
     setup(monkeypatch)
     monkeypatch.setenv("SZZSBJ_WALMART_PUBLIC_EXECUTION_MODE", "protected-shared")
     monkeypatch.setenv("SZZSBJ_WALMART_SCF_APPROVED_READ_KEYS", "review_accelerator_items")
-    monkeypatch.setattr(unified, "_gateway", lambda: pytest.fail("legacy fallback"))
     monkeypatch.setattr(db_session, "get_session_factory", lambda: object())
     calls = []
 

@@ -61,7 +61,7 @@ def _check_publisher_stage(store_count: int) -> None:
     stage = os.environ.get(APPROVED_ENV)
     if REDIS_ENV in os.environ or stage not in {"0", "1"}:
         raise PolicyMismatch("INVALID_PUBLISHER_FILE_STAGE")
-    if store_count == 8 and stage != "1":
+    if not 1 <= store_count <= 200 or stage != "1":
         raise PolicyMismatch("FILE_STAGE_REQUIRED")
 
 
@@ -119,6 +119,11 @@ def main() -> int:
         if args.check:
             print("RULES_SHA256=" + digest)
             return 0
+        from app.integrations.walmart.cohort import SNAPSHOT, owner_scope
+
+        path = os.environ.get(SNAPSHOT)
+        baseline = rules
+        rules = owner_scope(baseline, path)
         public = os.environ["SZZSBJ_WALMART_CONTRACT_PUBLIC_KEYS"]
         for store, rule in rules.items():
             verifier = ContractVerifier.from_env_json(
@@ -169,8 +174,29 @@ def main() -> int:
         with mailbox_client(os.environ[_OWNER]) as client:
             if args.follow_deployment:
                 rules = deployed_rules(client, registry, rules)
-            worker = OwnerWorker(rules, registry, public)
+            worker = OwnerWorker(
+                rules, registry, public, allow_enrollment=bool(path and args.follow_deployment)
+            )
+            refresh = 0.0
+            loaded = None
             while True:
+                if path and args.follow_deployment and time.monotonic() >= refresh:
+                    refresh = time.monotonic() + 3
+                    try:
+                        info = os.stat(path)
+                        stamp = (info.st_ino, info.st_ctime_ns, info.st_size)
+                        if stamp != loaded:
+                            updated = owner_scope(baseline, path)
+                            worker = OwnerWorker(
+                                deployed_rules(client, registry, updated),
+                                registry,
+                                public,
+                                allow_enrollment=True,
+                            )
+                            loaded = stamp
+                    except Exception:
+                        # A rejected snapshot must not keep authorizing removed stores.
+                        raise ValueError("WALMART_COHORT_INVALID") from None
                 state = worker.step(client)
                 if state == "idle":
                     time.sleep(0.1)
