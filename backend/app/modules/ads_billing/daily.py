@@ -333,6 +333,13 @@ class Bridge:
                 fail(db, run, "offline")
                 continue
             code = run.source_account_ref[4:]
+            try:
+                official_store(db, code)
+            except ValueError:
+                if rid in outstanding:
+                    self.redis.xdel(self.jobs, outstanding[rid])
+                fail(db, run, "validation")
+                continue
             if not db.scalar(
                 text("select 1 from gov_ads_billing_attempts where run_id=:id"), {"id": rid}
             ):
@@ -545,11 +552,22 @@ def transfer() -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["enable", "disable"])
+    parser.add_argument("mode", choices=["enable", "disable", "check"])
     parser.add_argument("stores", nargs="+", choices=list(ADVERTISERS))
     parser.add_argument("--commit", action="store_true")
     args = parser.parse_args()
     with get_session_factory()() as session:
+        if args.mode == "check":
+            failed = False
+            for code in args.stores:
+                try:
+                    official_store(session, code)
+                except ValueError:
+                    failed = True
+                    print(code, "unconfirmed or mismatched")
+                else:
+                    print(code, "confirmed")
+            raise SystemExit(int(failed))
         configure(session, args.stores, args.mode == "enable")
         session.flush()
         if args.commit:

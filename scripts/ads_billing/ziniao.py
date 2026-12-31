@@ -13,7 +13,8 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ADV = "497124"
+from pilot_config import ADV, STORE
+
 ORIGIN = "https://advertising.walmart.com"
 BASE = ORIGIN + "/business/api/billing"
 
@@ -28,9 +29,7 @@ def require(condition):
 
 
 def project(item, detail, advertiser=ADV):
-    require(
-        str(item["advertiserId"]) == advertiser and detail["id"] == item["invoiceId"]
-    )
+    require(str(item["advertiserId"]) == advertiser and detail["id"] == item["invoiceId"])
     require(
         not item.get("disputed")
         and not item.get("creditMemoInvoiceIds")
@@ -66,7 +65,7 @@ def project(item, detail, advertiser=ADV):
 
 def read_export(root, start, end):
     """Read a completed Windows export without loading the browser adapter."""
-    (folder,) = [p for p in root.glob("CN2501-*") if p.is_dir()]
+    (folder,) = [p for p in root.glob(f"{STORE}-*") if p.is_dir()]
     manifest = folder / "store_status.json"
     listing = folder / "payment_activity_raw.json"
     stamp = manifest.stat().st_mtime_ns
@@ -93,8 +92,7 @@ def read_export(root, start, end):
     )
     summary = folder / "payment_activity_summary.csv"
     require(
-        summary.resolve().is_relative_to(root.resolve())
-        and summary.stat().st_mtime_ns <= stamp
+        summary.resolve().is_relative_to(root.resolve()) and summary.stat().st_mtime_ns <= stamp
     )
     with summary.open(encoding="utf-8-sig", newline="") as stream:
         verified = [row["Invoice ID"] for row in csv.DictReader(stream)]
@@ -102,21 +100,17 @@ def read_export(root, start, end):
     require(len(set(ids)) == len(ids) and sorted(ids) == sorted(verified))
     invoices = []
     for row, key in zip(rows, ids, strict=True):
-        require(
-            key.isdecimal()
-            and start <= date.fromisoformat(row["transactionDate"]) <= end
-        )
+        require(key.isdecimal() and start <= date.fromisoformat(row["transactionDate"]) <= end)
         detail = read(folder / "invoice_details_json" / f"{key}_details.json")
         invoices.append(project(row, detail))
     require(
         sum(len(i["lines"]) for i in invoices) == status["item_rows"]
-        and sum(Decimal(i["amount"]) for i in invoices)
-        == Decimal(status["total_amount"])
+        and sum(Decimal(i["amount"]) for i in invoices) == Decimal(status["total_amount"])
         and manifest.stat().st_mtime_ns == stamp
     )
     return {
         "source": "windows_export",
-        "store_code": "CN2501",
+        "store_code": STORE,
         "advertiser_id": ADV,
         "currency_code": "USD",
         "start": start.isoformat(),
@@ -139,15 +133,13 @@ def collect(driver, adapter, start, end):
         responses = adapter.js_text_batch(driver, urls)
         require(len(responses) == len(urls))
         require(
-            all(r["status"] == 200 and r["url"] == u for r, u in zip(responses, urls))
+            all(r["status"] == 200 and r["url"] == u for r, u in zip(responses, urls, strict=True))
         )
         return [json.loads(r["text"], parse_float=str) for r in responses]
 
     def window(lo, hi):
         obj = read(
-            [
-                f"{BASE}/advertisers/{ADV}/transactions?transactionFrom={lo}&transactionTo={hi}"
-            ]
+            [f"{BASE}/advertisers/{ADV}/transactions?transactionFrom={lo}&transactionTo={hi}"]
         )[0]
         rows = obj["items"]
         require(obj.get("total") in (0, len(rows)) and not obj.get("hasNextPage"))
@@ -179,17 +171,14 @@ def collect(driver, adapter, start, end):
     for index in range(0, len(items), 2):
         time.sleep(4)
         details = read(
-            [
-                f"{BASE}/advertiser/{ADV}/invoice/{i}/details"
-                for i in ids[index : index + 2]
-            ]
+            [f"{BASE}/advertiser/{ADV}/invoice/{i}/details" for i in ids[index : index + 2]]
         )
         invoices.extend(
-            project(i, d) for i, d in zip(items[index : index + 2], details)
+            project(i, d) for i, d in zip(items[index : index + 2], details, strict=True)
         )
         progress(f"Details {len(invoices)}/{len(items)}")
     return {
-        "store_code": "CN2501",
+        "store_code": STORE,
         "advertiser_id": ADV,
         "currency_code": "USD",
         "start": start.isoformat(),
@@ -207,23 +196,17 @@ def capture(folder, start, end):
     spec.loader.exec_module(adapter)
     adapter.log = lambda *_: None
     require(adapter.BASE_IPC == "http://127.0.0.1:16851")
-    stores = json.loads(
-        (folder / "browser_list_cache.json").read_text(encoding="utf-8")
-    )
-    (store,) = [s for s in stores if s["browserName"].startswith("CN2501-")]
+    stores = json.loads((folder / "browser_list_cache.json").read_text(encoding="utf-8"))
+    (store,) = [s for s in stores if s["browserName"].startswith(f"{STORE}-")]
     key = store["browserOauth"]
     import ast
 
-    source = ast.parse(
-        (folder / "run_billing_full_flow.py").read_text(encoding="utf-8-sig")
-    )
+    source = ast.parse((folder / "run_billing_full_flow.py").read_text(encoding="utf-8-sig"))
     (bound,) = [
         ast.literal_eval(stmt.value)
         for stmt in source.body
         if isinstance(stmt, ast.Assign)
-        and any(
-            isinstance(t, ast.Name) and t.id == "TARGET_OAUTH" for t in stmt.targets
-        )
+        and any(isinstance(t, ast.Name) and t.id == "TARGET_OAUTH" for t in stmt.targets)
     ]
     require(key and key == bound)
     running = adapter.ipc("getRunningInfo")
@@ -231,7 +214,7 @@ def capture(folder, start, end):
     from selenium import webdriver
     from selenium.webdriver.chrome.service import Service
 
-    progress("Opening assigned CN2501 environment")
+    progress(f"Opening assigned {STORE} environment")
     sb = adapter.ipc(
         "startBrowser",
         timeout=180,
@@ -248,9 +231,7 @@ def capture(folder, start, end):
     root = Path(sb["browserPath"])
     binary = (root.parent if root.is_file() else root) / "webdriver.exe"
     opts = webdriver.ChromeOptions()
-    opts.add_experimental_option(
-        "debuggerAddress", "127.0.0.1:" + str(int(sb["debuggingPort"]))
-    )
+    opts.add_experimental_option("debuggerAddress", "127.0.0.1:" + str(int(sb["debuggingPort"])))
     service = Service(executable_path=str(binary))
     try:
         driver = webdriver.Chrome(service=service, options=opts)
@@ -263,9 +244,7 @@ def capture(folder, start, end):
             "//button[contains(.,'打开账号')] | //div[@role='button'][contains(.,'打开账号')]",
         )
         if not clicked:
-            adapter.click_first_native(
-                driver, "//*[normalize-space(text())='打开账号']"
-            )
+            adapter.click_first_native(driver, "//*[normalize-space(text())='打开账号']")
         progress("Waiting for existing Seller Center session")
         for _ in range(150):
             h = adapter.find_seller_handle(driver)
@@ -293,7 +272,6 @@ if __name__ == "__main__":
             )
         print(json.dumps(data))
     except (Exception, SystemExit) as e:  # noqa: BLE001 - never emit provider exception data
-        progress(
-            f"Capture stopped: {type(e).__name__} at line {e.__traceback__.tb_next.tb_lineno if e.__traceback__.tb_next else 0}"
-        )
+        frame = e.__traceback__.tb_next
+        progress(f"Capture stopped: {type(e).__name__} at line {frame.tb_lineno if frame else 0}")
         sys.exit(1)

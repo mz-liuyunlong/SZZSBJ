@@ -18,7 +18,7 @@ from app.modules.integration_sync.models import (
 from app.modules.integration_sync.repository import IntegrationSyncRepository
 from app.modules.integration_sync.schemas import SyncRunRead
 
-from .schemas import HANDLER, KEY, PATH, REF
+from .schemas import HANDLER, KEY, PATH, REF, STORE
 
 
 def local() -> bool:
@@ -36,7 +36,7 @@ def register(session: Session) -> None:
             provider="walmart",
             interface_key=KEY,
             method="POST",
-            display_name="沃尔玛 ADS 账单同步 · CN2501",
+            display_name=f"沃尔玛 ADS 账单同步 · {STORE}",
             endpoint_path=PATH,
             request_kind="offset_page",
             handler_key=HANDLER,

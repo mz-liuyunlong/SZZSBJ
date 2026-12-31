@@ -107,12 +107,37 @@ def exercise(db: Session, bridge: daily.Bridge, worker) -> None:
           values(:id,'primary','Walmart',:sid,:name,'CNY',now(),now(),now())"""),
             dict(id=uuid4(), sid=str(n + 101), name=c + "-测试"),
         )
+        db.execute(
+            text("""INSERT INTO dim_walmart_advertisers
+              (id, source_account_ref, advertiser_id, store_id, synced_at, created_at, updated_at)
+              VALUES (:id, 'primary', :adv, :sid, now(), now(), now())"""),
+            dict(id=uuid4(), adv=ADVERTISERS[c], sid=str(n + 101)),
+        )
+        db.execute(
+            text("""INSERT INTO biz_walmart_ad_account_store_mapping
+              (source_account_ref, advertiser_id, store_id, mapping_status,
+               evidence_json, confirmed_at)
+              VALUES ('primary', :adv, :sid, 'confirmed', '{}', now())"""),
+            dict(adv=ADVERTISERS[c], sid=str(n + 101)),
+        )
         db.add(
             IntegrationSyncConfig(
                 interface_id=interface.id, source_account_ref="ads:" + c, page_size=500, max_pages=1
             )
         )
     db.flush()
+    # The existing directory alone cannot authorize an unconfirmed billing account.
+    code = next(iter(ADVERTISERS))
+    for status in ("unmapped", "ambiguous", "rejected"):
+        with db.begin_nested() as savepoint:
+            db.execute(
+                text("""UPDATE biz_walmart_ad_account_store_mapping SET mapping_status=:status
+                        WHERE source_account_ref='primary' AND advertiser_id=:adv"""),
+                dict(status=status, adv=ADVERTISERS[code]),
+            )
+            with pytest.raises(ValueError, match="store mapping"):
+                daily.official_store(db, code)
+            savepoint.rollback()
     daily.configure(db, list(ADVERTISERS), True)
     db.flush()
     now = utc_now()

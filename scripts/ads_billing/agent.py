@@ -86,14 +86,18 @@ def capture(folder, job, export):
 
 
 def run(folder: Path, pending: Path, export=None):
+    from pilot_config import ADV, STORE
+
     if pending.exists():
         job, data = json.loads(protect(pending.read_bytes(), decrypt=True))
+        if (job["store_code"], job["advertiser_id"]) != (STORE, ADV):
+            raise ValueError("Unexpected pending task")
     else:
         job = api("claim", body={})
         if not job:
             print("No assignment")
             return
-        if (job["store_code"], job["advertiser_id"]) != ("CN2501", "497124"):
+        if (job["store_code"], job["advertiser_id"]) != (STORE, ADV):
             raise ValueError("Unexpected task")
         print("Claimed", job["run_id"], flush=True)
         stop = threading.Event()
@@ -176,7 +180,9 @@ if __name__ == "__main__":
     import msvcrt
 
     # A second launcher must not race a pending upload or start another session.
-    pending = args.pending.resolve()
+    from pilot_config import STORE
+
+    pending = args.pending.with_name(args.pending.name.replace("{store}", STORE)).resolve()
     with pending.with_suffix(".lock").open("a+b") as lock:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)

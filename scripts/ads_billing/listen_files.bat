@@ -12,5 +12,5 @@ if /I "%~1"=="once" set "MODE="
 if not defined ADS_EXPORT_ROOT set "ADS_EXPORT_ROOT=D:\ziniao_downloads\by_store"
 for /f "delims=" %%P in ('uv python find --offline 3.13') do set "PYTHON_BIN=%%P"
 if not defined PYTHON_BIN exit /b 4
-"%PYTHON_BIN%" -B -u "%~dp0agent.py" "%~dp0." "%DIR%\CN2501-files.pending" --from-files "%ADS_EXPORT_ROOT%" %MODE%
+"%PYTHON_BIN%" -B -u "%~dp0agent.py" "%~dp0." "%DIR%\{store}-files.pending" --from-files "%ADS_EXPORT_ROOT%" %MODE%
 exit /b %errorlevel%
