@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, MagicMock
+from unittest.mock import MagicMock, Mock
 from uuid import uuid4
-
-import pytest
 
 from app.modules.alert_scripts import cards, service, tasks
 from app.modules.iam.feishu_service import FeishuService
