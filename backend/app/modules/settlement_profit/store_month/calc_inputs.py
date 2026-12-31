@@ -4,4 +4,4 @@
 
 from typing import Final
 
-CALC_VERSION: Final = "2026-12-31.sample.1"  # 样品费按整月销售额分摊
+CALC_VERSION: Final = "2026-12-30.archive.1"  # 预留金只核对应付，不计入利润

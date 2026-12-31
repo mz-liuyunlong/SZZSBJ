@@ -6,11 +6,13 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| FIN-SAMPLE | 样品费录入分摊 | 后端工程师 | review | finance-sample-fees | codex/finance-sample-fees | 68afac16 | PRPs/finance-sample-fees.md | 结算利润、迁移、测试及文档 | #658 | — | PostgreSQL、pytest、Vitest、Playwright | active | 不部署 | 评审 | docs/delivery/finance-sample-fees/CODEX_HANDOFF.md |
+| FIN-SAMPLE | 样品费录入分摊 | 后端工程师 | review | finance-sample-fees | codex/finance-sample-fees | b132fa21 | PRPs/finance-sample-fees.md | 结算利润、迁移、测试及文档 | #658 | — | PostgreSQL、pytest、Vitest、Playwright | active | 不部署 | 评审 | docs/delivery/finance-sample-fees/CODEX_HANDOFF.md |
 | PLAN-EXPORT-1230 | 商品计划销量与导出 | 后端工程师 | review | plan-export-1230 | codex/plan-export-1230 | 7b20d767 | PRPs/operation-plan-export.md | 商品计划销量与导出、接口、权限、测试及文档 | — | — | PostgreSQL、pytest、Playwright | active | 未部署 | 评审 | .planning/current/plan-export/progress.md |
+| FIN-EXPORT-1231 | 结算利润全量导出与个人列模板 | 后端工程师 | approved | fin-export-1231 | codex/fin-export-1231 | 68afac16 | PRPs/fin-export-1231.md | 结算利润、列配置、权限、测试文档 | — | — | 见交接 | active | 未部署 | 评审 | 不改利润 |
 | ADS-GROUP-1230 | SP 广告组商品 ID | 后端工程师 | review | ads-group-item-ids-1230 | feat/ads-group-item-ids-1230 | a869862c | PRPs/ads-group-items.md | 广告组查询、投放管理、测试、文档 | #640 | — | 本地 PostgreSQL、Vitest、Playwright | active | 未部署 | 评审 | .planning/current/ads-group-items/CODEX_HANDOFF.md |
 | TRACKING-PERIOD-1230 | 打品详情周期 | 后端工程师 | review | tracking-period-1230 | codex/tracking-period-1230 | 7b20d767 | PRPs/tracking-period.md | 打品详情周期、接口、权限、测试及文档 | — | — | PostgreSQL、pytest、Playwright | active | 未部署 | 评审 | .planning/current/tracking-period/progress.md |
 | FIN-SELLER-COST | 自发货海外仓采购价和头程 | 后端工程师 | review | seller-cost-1230 | fix/seller-overseas-cost-1230 | 205b4d4f | PRPs/seller-overseas-cost.md | 销售出库同步、订单审核计算及验证 | — | — | 隔离 PostgreSQL、pytest | active | 无上线、无生产回填 | 评审 | .planning/current/seller-cost/CODEX_HANDOFF.md |
+| FIN-OR-MISSING-REF | 订单审核无来源预填 | 后端工程师 | review | missing-reference-1231 | feat/order-missing-reference-1231 | 68afac16 | PRPs/order-review-missing-reference.md | 单行参考、成本格、测试及文档 | — | — | 隔离库、Vitest、Playwright | active | 无历史回写、未上线 | 评审 | docs/delivery/order-review-missing-reference/CODEX_HANDOFF.md |
 | FIN-OR-FIXED-AVG | 订单审核固定值三个月均值预填 | 后端工程师 | review | review-fixed-avg | docs/order-review-fixed-avg | 4b57dc36 | PRPs/order-review-fixed-average.md | 订单行查询、订单审核页、相关测试及文档 | — | — | 隔离库、Vitest、Playwright | active | 无历史回写、未上线 | 评审 | docs/delivery/order-review-fixed-average/CODEX_HANDOFF.md |
 | PMC-WFS-RBAC-1226 | 待创建货件按角色授权 | 后端工程师 | review | pmc-wfs-role-1226 | codex/pmc-wfs-role-actions | 86c7e218 | PRPs/pmc-wfs-creation.md | PMC 货件网关、权限回归和说明 | — | — | 见 PR | active | 不改生产、云端或真实建单 | 评审 | 247 隔离验收 |
 | PERF-SEM-STORES | SEM 店铺下拉优化 | 后端工程师 | review | perf-sem | codex/perf-sem-stores | 1db3b0b1 | 现有查询优化 | 查询、模型索引、迁移、测试、说明 | — | — | 本地 PostgreSQL 和权限测试 28 + 24 通过 | active | 未发布 | 评审 | docs/api/ads-sem.md |
@@ -213,3 +215,7 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### OPS-SPLIT-1230 · 七容器自动发布预检修复
 
 延续[已确认拆分方案](../../PRPs/sync-worker-split.md)。后端工程师，fix/split-release-checks-1230，工作树后缀 split-checks-1230，基线 d971447a。仅改发布脚本和隔离演练，先在 247 验证。
+
+### FIN-WFS-SPLIT-PO-1231 · 订单审核拆单成本匹配
+
+后端工程师，fix/wfs-split-po-1231，工作树后缀 wfs-split-po-1231，基线 9072defc。延续[结算利润补数方案](../../PRPs/profit8-recovery.md)和原成本来源规则，限修复匹配、测试、只读试算和提交 PR。本次不合并、不发布、不回写。

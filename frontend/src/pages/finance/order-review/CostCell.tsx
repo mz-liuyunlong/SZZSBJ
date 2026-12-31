@@ -9,7 +9,7 @@ import { EditOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, InputNumber, Modal, Popover, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import { useRef, useState, type ReactNode } from "react";
-import { COST_FIELD_KEY, COST_FIELD_TEXT, ROOT_KEY, errorText, getLineCostHistory, putLineCost, type ApiCostHistoryItem, type ApiLine, type CostField } from "./orderReviewApi";
+import { COST_FIELD_KEY, COST_FIELD_TEXT, ROOT_KEY, errorText, getLineCostHistory, getMissingReference, putLineCost, type ApiCostHistoryItem, type ApiLine, type CostField } from "./orderReviewApi";
 import { cellEditState, cellPrefill, localTime, queuedText, requestKeyFor, type RequestKeySlot } from "./orderReviewView";
 
 // 历史和提示统一显示两位；编辑和提交保留四位。
@@ -75,12 +75,26 @@ function HistoryModal({ line, open, onClose }: { line: ApiLine; open: boolean; o
 export default function CostCell({ line, field, canEdit, value, onSaved }: { line: ApiLine; field: CostField; canEdit: boolean; value: ReactNode; onSaved: () => void }) {
   const [messageApi, holder] = message.useMessage();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<number | null>(null);
+  const [input, setDraft] = useState<number | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const lastSubmit = useRef<RequestKeySlot["current"]>(null);
   const state = cellEditState(line, field, canEdit);
   const entry = line.cost_entry;
+  // undefined 表示尚未编辑。即使用户清空输入，也不能被晚到的参考值覆盖。
+  const missing = field !== "last_leg" && line.fulfillment_type === "wfs" && line.line_kind === "sale"
+    && ["pending", "rejected"].includes(line.review_status)
+    && line[field] == null && entry?.[COST_FIELD_KEY[field]] == null
+    && line.cost_sources.length > 0 && line.cost_sources.every((s) =>
+      s.kind === "missing" || (s.kind === "entry" && s.source_kind === "missing"));
+  const reference = useQuery({
+    queryKey: [...ROOT_KEY, "missing-reference", line.id, line.version, entry?.id],
+    queryFn: () => getMissingReference(line.id),
+    enabled: open && missing && !!state && !state.reason,
+    staleTime: 60_000, retry: false, refetchOnWindowFocus: false,
+  });
+  const unit = missing ? reference.data?.[field] : null;
+  const draft = input === undefined ? (unit ? Number(unit.amount) : null) : input;
   // 「录」只标在这条录入真正录了值的那几格
   const marked = !!entry && entry[COST_FIELD_KEY[field]] != null;
   // 只有旧的发货单 / 出库单范围录入（PR-B 之前录的）：在采购价格上标一个灰色「录」，同样能点开历史
@@ -112,10 +126,18 @@ export default function CostCell({ line, field, canEdit, value, onSaved }: { lin
   ) : (
     <Popover
       trigger="click" open={open} destroyOnHidden
-      onOpenChange={(next) => { setOpen(next); if (next) setDraft(cellPrefill(line, field)); }}
+      onOpenChange={(next) => { setOpen(next); if (next) setDraft(missing ? undefined : cellPrefill(line, field)); }}
       title={`${label}（¥ / 件，按订单录）`}
       content={(
         <Space direction="vertical" size={8}>
+          {missing && (
+            <Typography.Text type="secondary" className="fin-or__cell-hint">
+              {reference.isFetching ? "查询参考单价中，可直接输入" :
+                reference.isError || reference.data?.source === "unavailable" ? "参考查询暂不可用，请手动输入" :
+                unit ? `${reference.data?.basis} · 参考 ¥${amountText(unit.amount)}/件，请核实后保存` :
+                "无可用参考单价，请手动输入"}
+            </Typography.Text>
+          )}
           {line.fixed_value_suggestion?.amounts[field] && (
             <Typography.Text type="secondary" className="fin-or__cell-hint">
               {line.fixed_value_suggestion.amounts[field]?.reason ?? "已填入近三月平均单价，请核实后保存"}

@@ -1,4 +1,7 @@
 import SampleFees from "./SampleFees";
+import { backendDownload } from "@/api/backendApi";
+import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
+import { useAccountTableViews } from "@/components/report-table/useAccountTableViews";
 import { ITS_FEE_NAME } from "../walmartFeeNames";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, DatePicker, Input, Modal, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
@@ -45,6 +48,9 @@ function Money({ row, column, cur = "USD" }: { row: ApiProfitRow; column: keyof 
   return parts && Object.keys(parts).length ? <FeeDetails field={column} cur={cur} row={row} title={title}>{money}</FeeDetails> : money;
 }
 
+const defaultKeys = ["store", "item", "sku", "quantity", "sales", "revenue", "income", "refund", "promotion", "subsidy", "commission", "wfs_fee", "return_fee", "tax", "mcf", "storage", "transfer", "review", "other_wfs", "disposal", "offsite", "sem", "platform", "cost_usd", "company", "net", "net_margin", "profit_usd", "margin"];
+const fixedKeys = defaultKeys.slice(0, 3);
+
 function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const [cur, setCur] = useState<"USD" | "CNY">("USD");
   const [month, setMonth] = useState(previousMonth());
@@ -64,6 +70,11 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
   const refresh = useSpRefresh();
   const me = useQuery({ queryKey: ["auth", "current-user"], queryFn: fetchCurrentUser, staleTime: 5 * 60 * 1000 });
   const canRead = me.isSuccess && hasPermission(me.data?.permissions, getPagePermissionKey(page));
+  const canExport = hasPermission(me.data?.permissions, "action:finance:settlement-profit:export");
+  const [configOpen, setConfigOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const views = useAccountTableViews("/api/finance/settlement-profit/table-views", defaultKeys,
+    text => void messageApi.error(text), canRead ? String(me.data?.id ?? "current") : null);
   const canRecalc = hasPermission(me.data?.permissions, RECALC_PERMISSION);
   const storeParam = stores.length ? stores.join(",") : undefined;
   const [sort, setSort] = useState<ProfitSort>(null);
@@ -138,7 +149,7 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     className: amount == null ? "" : Number(amount) < 0 ? "fin-sp__loss" : "fin-sp__profit",
   });
   const percent = (v?: string | null) => v == null ? "—" : (Number(v) * 100).toFixed(2) + "%";
-  const columns: ProColumns<ApiProfitRow>[] = [
+  const allColumns: ProColumns<ApiProfitRow>[] = [
     { key: "store", title: "店铺", width: 190, fixed: "left", ellipsis: true, render: (_, r) => <span title={r.store_name ?? r.store_id}>{r.store_name ?? r.store_id}</span> },
     { key: "item", title: "ItemID", width: 140, fixed: "left", render: (_, r) => (r.item_id ?? <Tooltip title="Listing 没对上，补映射后重算会回到商品上"><Tag color="orange" bordered={false}>未匹配 ItemID · {r.msku}</Tag></Tooltip>) },
     { key: "sku", title: "SKU", fixed: "left", width: 130, ellipsis: true, render: (_, r) => r.sku ?? "—" },
@@ -181,6 +192,32 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
     { key: "margin", fixed: "right", onCell: (r) => profitCell(r.profit_margin), title: "结算利润率", width: 110, align: "right", render: (_, r) => r.sales_revenue_usd == null ? <ProfitReason kind="margin" /> : percent(r.profit_margin) },
   ];
 
+  const byKey = new Map(allColumns.map(c => [String(c.key), c]));
+  const columns = views.applied.map((key, index) => {
+    const c = byKey.get(key)!;
+    if (c.fixed === "right" && views.applied.slice(index + 1).some(k => byKey.get(k)?.fixed !== "right")) {
+      return { ...c, fixed: undefined };
+    }
+    return c;
+  });
+  const fields = allColumns.map(c => ({ key: String(c.key), title: String(c.title) }));
+  const canDownload = !exporting && !busy && !views.saving && !views.loading && !views.failed &&
+    !summary.isFetching && !summary.isPlaceholderData && !summary.error && !!summary.data?.total;
+  const download = async () => {
+    if (!canDownload) return;
+    setExporting(true);
+    try {
+      await backendDownload("/api/finance/settlement-profit/export", "结算利润.xlsx", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...filter, currency: cur, sort_key: sort?.key, sort_order: sort?.order, columns: views.applied }),
+      });
+    } catch (error) {
+      void messageApi.error(spErrorText(error));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   // 只先显示与正式列表口径相同的字段。旧快照的利润率分母不同，不可短暂展示。
   const fx = summary.error ? undefined : summary.data;
   const initialKeys = new Set(["store", "item", "sku", "quantity", "cost_usd", "profit_usd"]);
@@ -205,7 +242,13 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
       <Space className="finance-board__toolbar-actions" size={8}>
         <SampleFees key={month} month={month} options={storeOptions} initialStore={stores.length === 1 ? stores[0] : undefined}
           userId={me.data?.id} editable={canRecalc && hasPermission(me.data?.permissions, "action:finance:settlement-profit:adjust")} />
+        {canExport && <Tooltip title="按当前筛选和列配置导出全部页，最多 5 万行">
+          <Button loading={exporting} disabled={!canDownload} onClick={download}>导出 Excel</Button>
+        </Tooltip>}
         {canRecalc && <Button type="primary" onClick={openRecalc}>重算</Button>}
+        <Button loading={views.loading} onClick={() => views.failed ? views.retry() : setConfigOpen(true)}>
+          {views.failed ? "重试列配置" : "列配置"}
+        </Button>
       </Space>
     </>
   );
@@ -260,6 +303,14 @@ function SettlementProfitPage({ page }: { page: NavigationPage }) {
           </DetailScope.Provider>
         )}
       </FinanceBoardFrame>
+      {configOpen && <RuntimeColumnConfigDrawer open views={views} fixedKeys={fixedKeys}
+        defaultKeys={defaultKeys} appliedKeys={views.applied} onClose={() => setConfigOpen(false)}
+        groups={[
+          { title: "商品", fields: fields.slice(0, 4) },
+          { title: "收入与退款", fields: fields.slice(4, 10) },
+          { title: "费用与成本", fields: fields.slice(10, 25) },
+          { title: "利润", fields: fields.slice(25) },
+        ]} />}
       <Modal open={recalcOpen} title="重算结算利润" okText="确认重算" cancelText="取消"
         confirmLoading={busy} okButtonProps={{ disabled: !validScope }} cancelButtonProps={{ disabled: busy }}
         onOk={() => void runRecalc()} onCancel={() => { if (!busy) setRecalcOpen(false); }} destroyOnHidden>

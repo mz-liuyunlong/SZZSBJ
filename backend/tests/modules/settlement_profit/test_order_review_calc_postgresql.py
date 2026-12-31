@@ -871,9 +871,44 @@ def period_lookups(
         listings=load_store_listings(session, source_account_ref=ACCOUNT, store_id=STORE),
     )
     if preload:
-        lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+        lookups.preload(n for g in groups for n in g.lookup_numbers())
         lookups.preload_originals(groups)
     return lookups, groups, rows
+
+
+def test_split_po_reacts_to_later_flow_and_repeated_recalc(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_all(session)
+    extra = session.scalar(
+        select(WalmartBillLine).where(
+            WalmartBillLine.store_id == STORE,
+            WalmartBillLine.report_key == PERIOD,
+            WalmartBillLine.lx_line_id == "1",
+        )
+    )
+    assert extra
+    extra.amount_type = "Product Price"
+    extra.amount = Decimal("12")
+    extra.purchase_order_no = "PO-B"
+    session.flush()
+    original = DbLookups.preload
+
+    def preload(lookups: DbLookups, numbers: Any) -> None:
+        requested = set(numbers)
+        assert requested == {ORDER, "PO-B"}
+        original(lookups, requested)
+
+    monkeypatch.setattr(DbLookups, "preload", preload)
+    calc = OrderReviewCalculator(session, source_account_ref=ACCOUNT)
+    first = calc.recalc_period(STORE, PERIOD)
+    assert current_lines(session)[0].cost_total_cny is None
+    FLOWS["PO-B"] = [flow()]
+    second = calc.recalc_period(STORE, PERIOD, skip_if_fingerprint=first.fingerprint)
+    assert second.status == "calculated" and second.fingerprint != first.fingerprint
+    assert current_lines(session)[0].cost_total_cny == Decimal("13")
+    again = calc.recalc_period(STORE, PERIOD, skip_if_fingerprint=second.fingerprint)
+    assert again.status == "unchanged"
 
 
 def test_preloaded_lookups_give_the_same_lines_without_per_row_queries(session: Session) -> None:

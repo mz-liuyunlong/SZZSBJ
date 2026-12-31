@@ -1445,6 +1445,29 @@ def test_display_bills_matches_original_across_periods(session):
     assert _display_bills(session, STORE, keys) == expected
 
 
+def sample_export(session, currency):
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    from app.modules.settlement_profit.store_month.export import ProfitExportRequest, workbook
+
+    request = ProfitExportRequest(
+        bill_month=MONTH,
+        currency=currency,
+        sort_key="sample",
+        sort_order="ascend",
+        columns=["store", "item", "sku", "sample", "profit_usd"],
+    )
+    data, count = workbook(session, request, [STORE])
+    assert count == 1
+    with ZipFile(BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    header, row = root.findall(".//{*}row")
+    assert "".join(header[3].itertext()) == "样品费"
+    return {c.attrib["r"]: "".join(c.itertext()) for c in row}
+
+
 def test_sample_fee_lifecycle(session):
     from app.modules.settlement_profit.store_month import sample_fees as fees
     from app.modules.settlement_profit.store_month.calc import PeriodRecalcError
@@ -1459,6 +1482,12 @@ def test_sample_fee_lifecycle(session):
     assert fees.change(session, save, "finance", "sample-1").replayed
     assert rows(session)[0].settlement_profit_usd == original - 10
     assert rows(session)[0].sample_fee_cny == -71
+    for currency, expected in [("USD", -10), ("CNY", -71)]:
+        cells = sample_export(session, currency)
+        assert Decimal(cells["D2"]) == expected
+        assert Decimal(cells["E2"]) == getattr(
+            rows(session)[0], "settlement_profit_" + currency.lower()
+        )
     from app.modules.settlement_profit.store_month.paging import PageRequest
 
     filters = dict(
@@ -1536,6 +1565,7 @@ def test_sample_pending_and_failed_recalc_roll_back(session, monkeypatch):
     save = fees.Save(**data, version=0, amount="71", currency_code="CNY")
     result = fees.change(session, save, "finance", "sample-pending")
     assert result.status == "pending_fx" and result.allocated_usd is None
+    assert not sample_export(session, "USD").get("D2")
     assert "sample_fee_pending" in rows(session)[0].data_gaps
     session.execute(
         update(SettlementOrderLine).where(SettlementOrderLine.store_id == STORE).values(sales_usd=0)
@@ -1600,3 +1630,102 @@ def test_sample_http_recalculates_with_authorized_store(session, monkeypatch):
     assert result.json()["data"]["status"] == "revoked"
     after = client.get(base + "/summary", params=scope).json()["data"]
     assert Decimal(after["store_profit"]["profit_usd"]) == 20
+
+
+def test_profit_export_all_pages_and_currency(session):
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+
+    from app.modules.settlement_profit.store_month.export import ProfitExportRequest, workbook
+
+    session.add(
+        LingxingFxRate(
+            rate_month="2026-10", currency_code="USD", my_rate=Decimal("7"), source="seed"
+        )
+    )
+
+    seed_period(session, P1, P1_DATE, P1_DATE, P1_DATE)
+    seed_bill(
+        session,
+        P1,
+        P1_DATE,
+        [("Sale", "Purchase", "Product Price", str(100 + i), f"sale-{i}") for i in range(103)],
+    )
+    for i in range(103):
+        seed_line(session, P1, f"sale-{i}", f"00999{i:04}", str(100 + i), "0", msku=f"extra-{i}")
+    session.flush()
+    session.scalar(
+        select(WalmartBillPeriod).filter_by(store_id=STORE, report_key=P1)
+    ).line_count = 103
+    session.flush()
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    payload = ProfitExportRequest(
+        bill_month=MONTH,
+        currency="USD",
+        sort_key="sales",
+        sort_order="descend",
+        columns=["store", "item", "sku", "sales", "cost_usd", "profit_usd", "margin"],
+    )
+    assert workbook(session, payload.model_copy(update={"q": "009990000"}), [STORE])[1] == 1
+    for currency in ["USD", "CNY"]:
+        data, count = workbook(session, payload.model_copy(update={"currency": currency}), [STORE])
+        assert count == 103
+        with ZipFile(BytesIO(data)) as archive:
+            root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        rows = root.findall(".//{*}row")
+        assert len(rows) == 104
+        assert rows[1][1].attrib["t"] == "inlineStr"
+        assert "".join(rows[1][1].itertext()) == "009990102"
+        assert "".join(rows[-1][1].itertext()) == "009990000"
+        cells = {c.attrib["r"]: "".join(c.itertext()) for c in rows[1]}
+        assert Decimal(cells["E2"]) == (3 if currency == "USD" else 21)
+        if currency == "USD":
+            assert Decimal(cells["D2"]) == 202
+            assert Decimal(cells["F2"]) == 199
+        else:
+            assert Decimal(cells["D2"]) == 1414
+
+
+def test_profit_personal_layout_and_export_route(session, engine):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.core.api import install_api_foundation
+    from app.core.auth import Principal, get_optional_principal
+    from app.db.session import get_db_session
+    from app.modules.settlement_profit.store_month.router import router
+
+    api = FastAPI()
+    install_api_foundation(api)
+    api.include_router(router)
+    user = "991"
+    api.dependency_overrides[get_optional_principal] = lambda: Principal(
+        user, frozenset({"*"}), True
+    )
+    api.dependency_overrides[get_db_session] = lambda: session
+    client = TestClient(api)
+    path = "/api/finance/settlement-profit/table-views"
+    keys = ["store", "item", "sku", "sample", "net"]
+    assert client.put(path, json={"keys": keys, "name": "精简"}).status_code == 200
+    assert client.put(path, json={"keys": keys}).json()["data"]["applied"] == keys
+    user = "992"
+    assert client.get(path).json()["data"] == {"applied": None, "templates": []}
+    user = "991"
+    assert client.get(path).json()["data"]["templates"][0]["keys"] == keys
+
+    def fresh_session():
+        with Session(engine) as db:
+            yield db
+
+    api.dependency_overrides[get_db_session] = fresh_session
+    response = client.post(
+        "/api/finance/settlement-profit/export",
+        json={
+            "store_id": STORE,
+            "bill_month": "2039-01-01",
+            "currency": "USD",
+            "columns": keys,
+        },
+    )
+    assert response.status_code == 422 and response.json()["error"]["code"] == "PROFIT_EXPORT_EMPTY"

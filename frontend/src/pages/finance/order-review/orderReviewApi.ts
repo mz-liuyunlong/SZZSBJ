@@ -24,6 +24,7 @@ export interface ApiPeriod {
   final_passed_count: number; rejected_count: number; calc_version: number | null; calculated_at: string | null;
 }
 export interface ApiCostSource {
+  source_kind?: string;
   kind: string; quantity?: string | null; msku?: string | null; scope_ref?: string | null;
   purchase_cny?: string | null; head_cny?: string | null; last_leg_cny?: string | null;
   reasons?: string[]; entry_id?: string | null; entry_kind?: string | null;
@@ -257,6 +258,14 @@ export interface ApiCostHistoryItem {
   actor_id: string; actor_name?: string | null; created_at: string; replaces_entry_id?: string | null;
   revoked_by?: string | null; revoked_by_name?: string | null; revoked_at?: string | null; revoke_reason?: string | null;
 }
+interface CostReference {
+  source: "history" | "order" | "none" | "unavailable";
+  basis: string;
+  purchase: ApiMoney | null;
+  head: ApiMoney | null;
+}
+export const getMissingReference = async (id: string) =>
+  (await backendRequest<CostReference>(`${BASE}/lines/${encodeURIComponent(id)}/missing-reference`)).data;
 export const getLineCostHistory = async (lineKey: string) =>
   (await backendRequest<{ items: ApiCostHistoryItem[] }>(`${BASE}/lines/${encodeURIComponent(lineKey)}/cost-history`)).data.items;
 export const getCostEntry = async (entryId: string) => (await backendRequest<ApiCostEntry>(`${BASE}/cost-entries/${entryId}`)).data;

@@ -141,6 +141,9 @@ export function isReadDenied(error: unknown): boolean {
 const CODE_TEXT: Record<string, string> = {
   SAMPLE_VERSION: "费用已被修改，已重新加载，请核对后再操作。",
   SAMPLE_PERIOD: "该店铺的账期已变化，请刷新核对。",
+  PROFIT_EXPORT_PENDING: "账期明细未齐，请核对后再导出。",
+  PROFIT_EXPORT_LIMIT: "超过 5 万行，请缩小筛选范围。",
+  PROFIT_EXPORT_EMPTY: "当前筛选没有可导出的商品。",
   STORE_MONTH_BASE_REQUIRED: "其他账期缺少分期结果或跨期归属已变，请选择全部账期重算。",
   STORE_MONTH_PERIOD_INVALID: "账期已变化，请刷新后重新选择。",
   STORE_MONTH_RECALC_BUSY: "这家店这个月正在重算或被修改，稍后再试",

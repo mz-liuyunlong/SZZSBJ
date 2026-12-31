@@ -284,6 +284,7 @@ _REL_NS: Final = "http://schemas.openxmlformats.org/officeDocument/2006/relation
 _PKG_REL_NS: Final = "http://schemas.openxmlformats.org/package/2006/relationships"
 _SHEET_TYPE: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 MONEY_STYLE: Final = 2
+PERCENT_STYLE: Final = 3
 XLSX_MEDIA_TYPE: Final = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -388,10 +389,11 @@ def write_xlsx(sheet_name: str, columns: Sequence[Column], rows: Iterable[Any]) 
             '<fill><patternFill patternType="gray125"/></fill></fills>'
             '<borders count="1"><border/></borders>'
             '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
-            '</cellStyleXfs><cellXfs count="3">'
+            '</cellStyleXfs><cellXfs count="4">'
             '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
             '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
             '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+            '<xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
             '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/>'
             "</cellStyles></styleSheet>",
         )

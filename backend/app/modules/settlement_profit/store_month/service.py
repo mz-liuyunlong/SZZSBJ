@@ -23,6 +23,7 @@ from app.modules.settlement_profit.models import (
     SettlementReconcileStorePeriod,
     SettlementStoreMonthItem,
 )
+from app.modules.settlement_profit.order_review.export import EXPORT_MAX_ROWS
 from app.modules.settlement_profit.store_month.calc import (
     NOT_IN_BILL,
     PeriodRecalcError,
@@ -345,11 +346,16 @@ def summary(
     income_view: bool = False,
     platform_view: bool = False,
     presentation: PageRequest | None = None,
+    export_all: bool = False,
 ) -> SummaryData:
     if bill_month.day != 1:
         raise StoreMonthError(422, ERR_MONTH, "账单月要用当月 1 号")
     page = max(1, page)
-    page_size = max(1, min(MAX_PAGE_SIZE, page_size))
+    if export_all:
+        # 只允许服务内部导出使用，普通 summary 仍受 2000 行上限保护。
+        page, page_size = 1, EXPORT_MAX_ROWS
+    else:
+        page_size = max(1, min(MAX_PAGE_SIZE, page_size))
     income_view = income_view or platform_view
     split_fees = split_fees or income_view
     index, records = _snapshots(session, bill_month, store_ids, period)
@@ -603,8 +609,8 @@ def reconcile(
         detail.pop("period_rollup_v1", None)
         detail.pop("fee_parts_v1", None)
         detail.pop("income_v1", None)
-        detail.pop("platform_fees_v1", None)
         detail.pop("sample_fee_v1", None)
+        detail.pop("platform_fees_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(
@@ -910,6 +916,8 @@ def _display_page(
             unsplit += 1
         if income_view:
             legacy += int(row.income_status == "legacy")
+        if page_size == EXPORT_MAX_ROWS and total >= EXPORT_MAX_ROWS:
+            raise StoreMonthError(422, "PROFIT_EXPORT_LIMIT", "超过 5 万行，请缩小筛选范围")
         if projection:
             projection.add(row)
         if start <= total < start + page_size:

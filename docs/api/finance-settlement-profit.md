@@ -111,6 +111,8 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 
 ## 样品费（迁移 0168）
 
+个人列模板和导出均接受 sample。按所选币种输出已分摊金额，待分摊时 Excel 单元格留空。
+
 沿用 /api/finance/settlement-profit 和标准响应。查询需要 page:finance:settlement-profit:view、primary 来源和 finance_store 店铺范围。写入还需要 action:finance:settlement-profit:adjust 与 action:finance:settlement-profit:recalc。使用现有登录身份，不能指定操作人。
 
 |方法和相对路径|参数|用途|
@@ -122,3 +124,18 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 写入传 Idempotency-Key。相同操作者和参数重复请求返回当前账本，replayed 为真。新请求必须传最新版本号（包括撤销版本）。无权 403，版本过期、重算中、锁账、WFS 门禁或幂等冲突 409，无账期或参数不合法 422，重算超时 503。失败不提交费用。返回 history、locked、allocated_usd、allocated_cny、status（empty、allocated、pending_sales、pending_fx、pending_recalc、revoked）。金额按原精度返回，页面显示两位。
 
 有生效记录的店铺需整月重算。汇总行和合计 sample_fee_usd、sample_fee_cny 为带符号金额。按整月商品正销售额分摊后按商品各期正销售额拆分，最大余数法处理尾差。使用账单月 USD 资金汇率，原币与换算币分别分配。期间快照 sample_fee_v1 保存版本、月汇率及分摊小计。缺汇率或无正销售额时保留录入，商品标记 sample_fee_pending，店铺利润不可定稿。已分摊费用在各自利润视图扣减一次，账单核对不变。未录入或已撤销不扣费。
+
+
+## 商品列表导出和个人模板
+
+以下路径相对于 /api/finance/settlement-profit，均要求 page:finance:settlement-profit:view。
+
+- POST /export 另需 action:finance:settlement-profit:export、primary 来源与财务店铺范围。未选店时限授权店铺，显式越权返回 403。成功返回私有、禁止缓存的 XLSX 附件。JSON 请求示例如下。
+
+```json
+{"bill_month":"2026-11-01","currency":"USD","columns":["store","item","sku","sales","profit_usd","margin"],"hide_zero":true,"sort_key":"sales","sort_order":"descend"}
+```
+
+可选 store_id（多个数字用逗号分隔）、period（列表原值）、q（精确匹配）、hide_zero（默认 true）、成对的 sort_key 和 sort_order。币种 USD 或 CNY。列键沿用列表排序键，前三列固定，其余不可重复。禁止 page 和 page_size。读取正式商品列表所有页，保留现有财务口径。错误使用统一响应，409 PROFIT_EXPORT_PENDING 表示明细待核，422 PROFIT_EXPORT_EMPTY 或 PROFIT_EXPORT_LIMIT 表示无结果或超过 50000 行。
+
+- GET /table-views 返回 data.applied 和 data.templates。PUT 请求 {"keys":["store","item","sku","sales"]} 应用列，附加 name 则另存个人模板，同名返回 409。DELETE 请求 {"name":"我的模板"} 只删除本人模板。写入后返回最新配置。权限主体和页面由服务端决定。

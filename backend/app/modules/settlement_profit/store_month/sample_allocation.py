@@ -14,6 +14,7 @@ from .allocate import largest_remainder
 from .compute import StoreMonthOut
 from .fee_parts import key
 
+SAMPLE_RULE_VERSION = 1
 SNAPSHOT = "sample_fee_v1"
 ZERO = Decimal("0")
 
@@ -60,7 +61,7 @@ def allocate(out: StoreMonthOut, entry: SampleFeeEntry, rate: Decimal | None) ->
         fx_rate=str(rate) if rate else None,
         fx_date=str(entry.bill_month),
         fx_source="lingxing.my_rate",
-        rule_version=1,
+        rule_version=SAMPLE_RULE_VERSION,
     )
     if status != "allocated":
         out.warnings.append(status)
