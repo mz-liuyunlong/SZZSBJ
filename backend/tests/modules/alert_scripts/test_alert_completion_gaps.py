@@ -59,8 +59,8 @@ def test_product_tag_helpers_recognize_variant_and_abnormal() -> None:
     assert is_listing_abnormal(None) is False
 
 
-def test_clearance_excluded_keys_reads_running_and_done() -> None:
-    assert service._clearance_excluded_keys(_FakeSession(scalar=False)) == set()
+def test_clearance_excluded_keys_preserves_account_store_item_identity() -> None:
+    assert service._clearance_excluded_keys(_FakeSession()) == set()
     session = _FakeSession(scalar=True, rows=[("a", "s", "i"), ("b", "s", "j")])
     assert service._clearance_excluded_keys(session) == {("a", "s", "i"), ("b", "s", "j")}
     assert session.execute_called == 1
@@ -76,8 +76,6 @@ class _RoutingSession(_FakeSession):
         sql = str(statement)
         if "max(business_date_la)" in sql:
             return self.latest
-        if "to_regclass('biz_clearance_applications')" in sql:
-            return True
         return None
 
     def execute(self, statement, params=None):
@@ -269,7 +267,7 @@ def test_send_group_interactive_card_rejects_invalid_chat_id(monkeypatch) -> Non
     assert raised.value.reason_code == "invalid_chat_id"
 
 
-def test_prod09_deliver_uses_group_interactive_card(monkeypatch) -> None:
+def test_prod09_deliver_uses_red_interactive_card(monkeypatch) -> None:
     chat = "oc_" + "b" * 32
     sender = Mock(enabled=True)
     monkeypatch.setattr(tasks.FeishuService, "from_settings", lambda: sender)
@@ -278,10 +276,11 @@ def test_prod09_deliver_uses_group_interactive_card(monkeypatch) -> None:
     evaluation = service.Evaluation("PROD-09", broadcasts={"PROD-09": "card text"})
     summary = dict(confirmed=[], delivered=0, failed=0, deduplicated=0, broadcast_unconfigured=[])
     tasks._deliver(MagicMock(), evaluation, "2026-12-28", summary)
-    sender.send_group_interactive_card.assert_called_once()
-    kwargs = sender.send_group_interactive_card.call_args.kwargs
+    sender.send_notice_text.assert_called_once()
+    kwargs = sender.send_notice_text.call_args.kwargs
     assert kwargs["chat_id"] == chat
-    assert kwargs["card"]["header"]["title"]["content"] == "【下架待归档清理提醒】"
+    assert kwargs["card"]["header"]["template"] == "red"
+    assert kwargs["card"]["header"]["title"]["content"] == "下架待归档清理提醒"
     assert "card text" in kwargs["card"]["elements"][0]["text"]["content"]
-    sender.send_notice_text.assert_not_called()
+    sender.send_group_interactive_card.assert_not_called()
     assert summary["delivered"] == 1

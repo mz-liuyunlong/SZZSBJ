@@ -7,7 +7,8 @@ import {
   SettingOutlined,
 } from "@ant-design/icons";
 import { Button, Card, Tabs, Tooltip, Typography, message } from "antd";
-import { useEffect, useMemo, useState, type Key } from "react";
+import { useEffect, useMemo, useRef, useState, type Key } from "react";
+import { useSearchParams } from "react-router-dom";
 import PageShell from "@/components/page/PageShell";
 import RuntimeColumnConfigDrawer from "@/components/report-table/RuntimeColumnConfigDrawer";
 import {
@@ -30,6 +31,7 @@ import {
 } from "@/pages/warehouse/wfsFeeAlertApi";
 import {
   createWfsFeeAlertInitialFilters,
+  createWfsFeeAlertFiltersFromSearch,
   defaultWfsDetectionWindow,
   filterWfsFeeAlertRows,
   fixedWfsFeeAlertColumnKeys,
@@ -69,8 +71,11 @@ const defaultColumnWidths: Record<string, number> = Object.fromEntries(wfsFeeAle
 const columnGroups = [{ title: "WFS费用异常字段", fields: wfsFeeAlertColumnFields }];
 function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState("cases");
-  const [filters, setFilters] = useState<WfsFeeAlertFilters>(createWfsFeeAlertInitialFilters);
+  const [filters, setFilters] = useState<WfsFeeAlertFilters>(
+    () => createWfsFeeAlertFiltersFromSearch(searchParams) ?? createWfsFeeAlertInitialFilters(),
+  );
   const [toolbarResetKey, setToolbarResetKey] = useState(0);
   const [statisticsVisible, setStatisticsVisible] = useState(true);
   const [columnConfigOpen, setColumnConfigOpen] = useState(false);
@@ -84,6 +89,8 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const [rows, setRows] = useState<WfsFeeAlertRow[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [settledRangeKey, setSettledRangeKey] = useState<string | null>(null);
+  const deepLinkCaseId = searchParams.get("case_id");
+  const deepLinkOpenedRef = useRef("");
   const [rangeStart, rangeEnd] = filters.dateRange;
   const requestedRangeKey = JSON.stringify([rangeStart, rangeEnd]);
   const loading = settledRangeKey !== requestedRangeKey;
@@ -157,6 +164,15 @@ function WfsFeeAlertPage({ page, permissions }: WfsFeeAlertPageProps) {
   const owners = useMemo(() => [...new Set(rows.map((row) => row.owner))], [rows]);
   const reasons = useMemo(() => [...new Set(rows.map((row) => row.reason))], [rows]);
   const filteredRows = useMemo(() => filterWfsFeeAlertRows(rows, filters), [rows, filters]);
+
+  useEffect(() => {
+    if (!deepLinkCaseId || loading || deepLinkOpenedRef.current === deepLinkCaseId) return;
+    const matched = rows.find((row) => row.id === deepLinkCaseId);
+    if (matched) {
+      deepLinkOpenedRef.current = deepLinkCaseId;
+      setDetailRow(matched);
+    }
+  }, [deepLinkCaseId, loading, rows]);
 
   const resetPageAndSelection = () => {
     setCurrentPage(1);

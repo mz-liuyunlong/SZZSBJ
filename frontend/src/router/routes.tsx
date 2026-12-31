@@ -5,7 +5,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import AuthLayout from "@/layouts/auth/AuthLayout";
 import MainLayout from "@/layouts/MainLayout";
 import { clearTabWorkspaceStorage } from "@/layouts/useTabWorkspace";
@@ -38,6 +38,7 @@ import OperationPlanPage from "@/pages/operations/OperationPlanPage";
 import SyncTaskPage from "@/pages/data-center/SyncTaskPage";
 import WalmartRemotePage from "@/pages/data-center/WalmartRemotePage";
 import ApprovalWorkspacePage from "@/pages/data-center/approval-workspace/ApprovalWorkspacePage";
+import { Arr05FillModal } from "@/pages/data-center/approval-workspace/components/Arr05WorkbenchModals";
 import ApiDocsPage from "@/pages/data-center/ApiDocsPage";
 import DataImportPage from "@/pages/data-center/DataImportPage";
 import FinancePageSwitch from "@/pages/finance/FinancePageSwitch";
@@ -87,6 +88,14 @@ function shouldShowOnboardingAfterLogin() {
   return window.sessionStorage.getItem("szzsbj_show_onboarding_after_login") === "1";
 }
 
+function isAlertCardReturnPath(path: string): boolean {
+  return (
+    path.startsWith("/alert-actions/arr05") ||
+    path.startsWith("/data-center/approval-workspace") ||
+    path.startsWith("/warehouse/wfs-fee-alert")
+  );
+}
+
 function clearShowOnboardingAfterLogin(): void {
   try {
     sessionStorage.removeItem("szzsbj_show_onboarding_after_login");
@@ -110,9 +119,28 @@ function LoginRoute({
   onLogin,
 }: Pick<AppRoutesProps, "mockLoggedIn" | "onLogin">) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirect = new URLSearchParams(location.search).get("redirect");
+  const [loginTarget, setLoginTarget] = useState<string | null>(null);
+  const safeRedirect =
+    redirect &&
+    redirect.startsWith("/") &&
+    !redirect.startsWith("//") &&
+    isAlertCardReturnPath(redirect)
+      ? redirect
+      : null;
+
+  if (mockLoggedIn) {
+    return (
+      <Navigate
+        replace
+        to={loginTarget ?? safeRedirect ?? DEFAULT_BUSINESS_PATH}
+      />
+    );
+  }
 
   return (
-    <AuthRoute mockLoggedIn={mockLoggedIn}>
+    <AuthLayout>
       <LoginPage
         onLogin={(user) => {
           const shouldOpenOnboarding = shouldShowOnboardingAfterLogin();
@@ -120,18 +148,18 @@ function LoginRoute({
           // 登录后开启新的页面标签会话，不恢复旧的 Listing 等标签。
           // 仅清除标签记录，不清除身份凭证或业务数据。
           clearTabWorkspaceStorage();
+          const target =
+            safeRedirect ??
+            (shouldOpenOnboarding
+              ? "/help/onboarding"
+              : firstAccessibleBusinessPath(user));
+          setLoginTarget(target);
           onLogin(user);
           clearShowOnboardingAfterLogin();
-
-          navigate(
-            shouldOpenOnboarding
-              ? "/help/onboarding"
-              : firstAccessibleBusinessPath(user),
-            { replace: true },
-          );
+          navigate(target, { replace: true });
         }}
       />
-    </AuthRoute>
+    </AuthLayout>
   );
 }
 
@@ -145,7 +173,17 @@ function BusinessRoute({
   const resolution = resolveRoute(location.pathname);
 
   if (!mockLoggedIn) {
-    return <Navigate replace to="/login" />;
+    const fullPath = location.pathname + location.search;
+    return (
+      <Navigate
+        replace
+        to={
+          isAlertCardReturnPath(location.pathname)
+            ? `/login?redirect=${encodeURIComponent(fullPath)}`
+            : "/login"
+        }
+      />
+    );
   }
 
   const activeUser = currentUser ?? DEFAULT_AUTH_USER;
@@ -173,6 +211,12 @@ function BusinessRoute({
       activeUser.permissions,
     )
   ) {
+    // Card recipients can submit their own reason without mounting the workbench.
+    const target = new URLSearchParams(location.search).get("arr05_target")?.trim();
+    if (location.pathname === "/data-center/approval-workspace" && target) {
+      return <Arr05FillModal key={target} target={target} open
+        onClose={() => navigate(defaultPath, { replace: true })} />;
+    }
     return <Navigate replace to={defaultPath} />;
   }
 
@@ -273,6 +317,17 @@ function BusinessRoute({
   );
 }
 
+function Arr05ActionRoute() {
+  const location = useLocation();
+  const target = new URLSearchParams(location.search).get("target") ?? "";
+  return (
+    <Navigate
+      replace
+      to={`/data-center/approval-workspace?arr05_target=${encodeURIComponent(target)}`}
+    />
+  );
+}
+
 function AppRoutes({ mockLoggedIn, currentUser, onLogin, onLogout }: AppRoutesProps) {
   return (
     <Routes>
@@ -299,6 +354,10 @@ function AppRoutes({ mockLoggedIn, currentUser, onLogin, onLogout }: AppRoutesPr
       <Route
         path="/help/onboarding"
         element={<OnboardingGuidePage />}
+      />
+      <Route
+        path="/alert-actions/arr05"
+        element={<Arr05ActionRoute />}
       />
       <Route
         path="*"

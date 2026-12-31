@@ -44,7 +44,6 @@ interface Props {
   selected?: ApprovalItem;
   canReview: boolean;
   canAdmin: boolean;
-  canNewProductReview?: boolean;
   canSupplement: boolean;
   canPurchaseSupplement: boolean;
   onClose(): void;
@@ -74,7 +73,6 @@ function ApprovalDetailDrawerInner({
   directReviewAction,
   canReview,
   canAdmin,
-  canNewProductReview=false,
   canSupplement,
   canPurchaseSupplement,
   onClose,
@@ -123,10 +121,8 @@ function ApprovalDetailDrawerInner({
   const reviewView = isEvaluationReview && selected ? reviewPresentation(shown ?? selected, selected) : undefined;
   const reviewDetailState = shown ? 'ready' : failedDetailId === selected?.id || detail ? 'error' : 'loading';
   const mayApprove = Boolean(
-    shown && !shown.requires_verification && (shown.status === "submitted" || (shown.case_review && shown.status === "info_required")) &&
-    shown.can_review && !shown.data_changed &&
-    (shown.approval_type === "wfs_case_abandon" ? canReview :
-      shown.approval_type === "new_product_evaluation_review" ? canNewProductReview : canAdmin),
+    shown && shown.approval_type !== "arr05_reason" && !shown.requires_verification && (shown.status === "submitted" || (shown.case_review && shown.status === "info_required")) &&
+    canReview && shown.can_review && shown.approval_type === selected?.approval_type && !shown.data_changed,
   );
   // Derived review action opens the decision modal without a state update in an effect.
   const resolvedAction: ReviewAction | undefined = action ?? (
@@ -203,7 +199,11 @@ function ApprovalDetailDrawerInner({
     }
   };
 
-  const detailName = shown?.approval_type === "wfs_case_abandon" ? "WFS费用" : "业务审批";
+  const detailName = shown?.approval_type === "wfs_case_abandon"
+    ? "WFS费用"
+    : shown?.approval_type === "arr05_reason"
+      ? "ARR-05 原因"
+      : "业务审批";
   const riskLevel = shown?.risk_level ?? selected?.risk_level;
   const isWfs = shown?.approval_type === "wfs_case_abandon";
 
@@ -218,7 +218,7 @@ function ApprovalDetailDrawerInner({
       destroyOnHidden
       onClose={onClose}
       styles={{ header: { display: "none" }, body: { padding: 0, overflow: "hidden" }, footer: { padding: 0 } }}
-      footer={shown && !isEvaluationReview ? <div className="approval-review__footer">
+      footer={shown && !isEvaluationReview && shown.approval_type !== "arr05_reason" ? <div className="approval-review__footer">
         <div className="approval-review__footer-context">
           <strong>{shown.title}</strong>
           <span>{`申请人 ${shown.applicant_name || "申请人待核实"} · ${timeText(shown.submitted_at)}`}</span>

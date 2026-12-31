@@ -1,7 +1,8 @@
 import type { NewProductListing } from "@/pages/products/new-product/newProductBusinessApi";
-export type ApprovalTab = "pending" | "approved" | "rejected";
+export type ApprovalTab = "pending" | "my_submissions" | "approved" | "rejected";
 export type ApprovalView = "mine" | "created" | "all";
 export const approvalTabs: { label: string; value: ApprovalTab }[] = [
+ { label: "我的提交", value: "my_submissions" },
  { label: "待审批", value: "pending" },
  { label: "已审批", value: "approved" },
  { label: "驳回记录", value: "rejected" },

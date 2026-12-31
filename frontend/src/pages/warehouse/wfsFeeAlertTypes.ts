@@ -162,6 +162,33 @@ export const createWfsFeeAlertInitialFilters = (): WfsFeeAlertFilters => ({
   keyword: "",
 });
 
+export const createWfsFeeAlertFiltersFromSearch = (
+  params: URLSearchParams,
+): WfsFeeAlertFilters | null => {
+  const keys = ["case_id", "store", "owner", "msku", "status", "date_from", "date_to"];
+  if (!keys.some((key) => params.get(key))) return null;
+  const filters = createWfsFeeAlertInitialFilters();
+  const store = params.get("store");
+  const owner = params.get("owner");
+  const msku = params.get("msku");
+  const status = params.get("status");
+  const dateFrom = params.get("date_from");
+  const dateTo = params.get("date_to");
+  if (store) filters.stores = [store];
+  if (owner) filters.owners = [owner];
+  if (msku) {
+    filters.searchField = "msku";
+    filters.keyword = msku;
+  }
+  if (status) filters.statuses = [status as WfsFeeAlertCaseStatus];
+  // When opening one specific case, avoid a server-side date-window mismatch on
+  // the timestamp boundary: load the bounded filters and open the case by id.
+  if (!params.get("case_id") && dateFrom && dateTo) {
+    filters.dateRange = [dateFrom, dateTo];
+  }
+  return filters;
+};
+
 export const formatWfsMoney = (value: number, currency: WfsFeeAlertCurrency) => {
   const converted = currency === "CNY" ? value * WFS_FEE_ALERT_USD_TO_CNY_RATE : value;
   const symbol = currency === "CNY" ? "¥" : "$";

@@ -14,6 +14,7 @@ from app.modules.ai_runtime.general_routes import router as ai_runtime_router
 from app.modules.ai_runtime.listing_routes import router as ai_listing_router
 from app.modules.ai_runtime.skill_library_routes import router as skill_library_router
 from app.modules.alert_scripts.report_router import router as performance_report_router
+from app.modules.alert_scripts.action_router import router as alert_actions_router
 from app.modules.approvals.router import router as approvals_router
 from app.modules.business_connectors.router import router as business_connectors_router
 from app.modules.business_rules.router import router as business_rules_router
@@ -121,6 +122,7 @@ def create_app() -> FastAPI:
     application.include_router(data_pages_router)
     application.include_router(sales_table_views_router)
     application.include_router(performance_report_router)
+    application.include_router(alert_actions_router)
     application.include_router(iam_router)
     application.include_router(rbac_router)
     application.include_router(integration_sync_router)

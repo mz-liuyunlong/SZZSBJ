@@ -18,6 +18,7 @@ from app.core.api import ApiError, ErrorCode
 from app.modules.data_pages.models import ListingArchiveState
 
 from . import service as original
+from . import visibility
 from .lifecycle_v28 import publish_approved_lifecycle
 
 
@@ -210,32 +211,50 @@ def list_applications(
     page: int,
     page_size: int,
     status: str | None = None,
+    applicant_id: str | None = None,
+    workbench_tab: str | None = None,
+    view_all: bool = False,
+    approval_admin: bool = False,
 ):
     if read is write:
         return original.list_applications(
-            read, accounts, actor, reviewer=reviewer, page=page, page_size=page_size, status=status
+            read,
+            accounts,
+            actor,
+            reviewer=reviewer,
+            page=page,
+            page_size=page_size,
+            status=status,
+            applicant_id=applicant_id,
+            workbench_tab=workbench_tab,
+            view_all=view_all,
+            approval_admin=approval_admin,
         )
     params = {"accounts": list(accounts), "offset": (page - 1) * page_size, "limit": page_size}
-    where = "source_account_ref=ANY(:accounts)"
+    where = "a.source_account_ref=ANY(:accounts) AND " + visibility.condition(
+        params, actor, reviewer, workbench_tab, view_all, approval_admin
+    )
+    if applicant_id is not None:
+        where += " AND a.applicant_ref=:applicant_id"
+        params["applicant_id"] = applicant_id
     if status:
         if status == "approved":
-            where += " AND status IN ('running','done','expired')"
+            where += " AND a.status IN ('running','done','expired')"
         elif status == "pending":
-            where += " AND status='pending'"
+            where += " AND a.status='pending'"
         elif status == "rejected":
-            where += " AND status='rejected'"
+            where += " AND a.status='rejected'"
         else:
-            where += " AND status=:status"
+            where += " AND a.status=:status"
             params["status"] = status
     total = int(
-        write.scalar(text(f"SELECT COUNT(*) FROM biz_clearance_applications WHERE {where}"), params)
-        or 0
+        write.scalar(text(f"SELECT COUNT(*) FROM {visibility.SOURCE} WHERE {where}"), params) or 0
     )
     rows = (
         write.execute(
             text(f"""
-        SELECT * FROM biz_clearance_applications
-        WHERE {where} ORDER BY submitted_at DESC,id DESC
+        SELECT {visibility.FIELDS} FROM {visibility.SOURCE}
+        WHERE {where} ORDER BY a.submitted_at DESC,a.id DESC
         LIMIT :limit OFFSET :offset
     """),
             params,
@@ -348,7 +367,6 @@ def list_applications(
                 ),
                 "wfs_available_quantity": current("wfs_available_quantity"),
                 "current_risk": None,
-                "can_review": bool(reviewer and r["status"] == "pending"),
             }
         )
         results.append(data)
@@ -363,11 +381,23 @@ def application_detail(
     actor: str,
     *,
     reviewer: bool,
+    view_all: bool = False,
+    approval_admin: bool = False,
 ) -> dict:
     if read is write:
-        result = original.application_detail(read, app_id, accounts, actor, reviewer=reviewer)
+        result = original.application_detail(
+            read,
+            app_id,
+            accounts,
+            actor,
+            reviewer=reviewer,
+            view_all=view_all,
+            approval_admin=approval_admin,
+        )
     else:
-        row = original._application_row(write, app_id, accounts)
+        row = visibility.detail_row(
+            write, app_id, accounts, actor, reviewer, view_all, approval_admin
+        )
         events = (
             write.execute(
                 text("""
@@ -518,6 +548,7 @@ def review_application(
     note: str,
     expected_version: int,
     *,
+    allow_self: bool = False,
     approved_qty: int | None = None,
     due: date | None = None,
 ) -> dict:
@@ -532,6 +563,7 @@ def review_application(
             expected_version,
             approved_qty=approved_qty,
             due=due,
+            allow_self=allow_self,
         )
     if decision not in {"approved", "rejected"} or (decision == "rejected" and not note.strip()):
         original.invalid(422)
@@ -544,6 +576,8 @@ def review_application(
             status_code=409,
             message="系统自动清货须由原业务流程核验，不允许直接操作",
         )
+    if not allow_self and row["applicant_ref"] == actor:
+        original.denied()
     if row["status"] != "pending" or row["version"] != expected_version:
         original.invalid()
     approval = (

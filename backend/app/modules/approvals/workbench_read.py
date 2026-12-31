@@ -15,6 +15,7 @@ from app.core.api import ApiError, SuccessEnvelope, success_response
 from app.core.auth import Principal
 from app.core.permissions import has_permission, is_approval_admin, require_permission
 from app.db.session import get_db_session
+from app.modules.approvals.access import can_view_all, is_arr05_reviewer
 from app.modules.approvals.applicant_names import attach_approval_names, attach_clearance_names
 from app.modules.approvals.new_product_purchase_bridge import NewProductPurchaseBridge
 from app.modules.approvals.schemas import (
@@ -79,11 +80,12 @@ def _merge_page(query, groups):
         "new_product_evaluation_review": {"newProduct"},
         "wfs_case_abandon": {"wfs"},
         "finance_exception": {"finance"},
+        "arr05_reason": {"arr05"},
     }
     active = (
-        set(k for k, _, _ in groups if k != "finance")
+        {k for k, _, _ in groups}
         if not query.approval_type
-        else selected.get(query.approval_type, set())
+        else selected.get(query.approval_type, {"filtered_other"})
     )
     offset = (query.page - 1) * query.page_size
     result = []
@@ -96,7 +98,8 @@ def _merge_page(query, groups):
         first, n = fetch(1, first_size)
         if n < 0 or len(first) > first_size or len(first) > n:
             raise ApiError(code="WORKBENCH_SOURCE_INVALID", status_code=409)
-        counts[name] = n
+        if name != "filtered_other":
+            counts[name] = n
         if name not in active:
             continue
         take = min(remaining, max(0, n - skip))
@@ -127,7 +130,8 @@ def _merge_page(query, groups):
         result,
         total,
         {
-            "all": sum(n for k, n in counts.items() if k != "finance"),
+            "all": sum(counts.values()),
+            "arr05": counts.get("arr05", 0),
             "purchase": counts.get("np_purchase", 0)
             + counts.get("np_replenishment", 0)
             + counts.get("purchase", 0),
@@ -167,13 +171,14 @@ def _clearance_row(row):
             "rejected": "rejected",
             "running": "approved",
             "done": "approved",
+            "expired": "approved",
         }.get(row["status"], "withdrawn"),
         risk_level=row["risk_at_submission"],
         amount=None,
         currency_code=None,
         submitted_at=row["submitted_at"],
-        reviewed_at=row.get("approved_at"),
-        reviewed_by=None,
+        reviewed_at=row.get("reviewed_at") or row.get("approved_at"),
+        reviewed_by=row.get("reviewed_by"),
         reason=row["reason"],
         can_review=bool(row.get("can_review")),
         clearance_details={
@@ -197,6 +202,8 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
     timings = {} if timings is None else timings
     field_access = approval_field_access(principal)
     admin = is_approval_admin(principal)
+    view_all = can_view_all(principal)
+    arr05_reviewer = is_arr05_reviewer(session, principal)
     reviewer = admin or has_permission(principal, "action:products:new-product-analysis:review")
     wfs_reviewer = has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review")
     clearance_reviewer = has_permission(principal, "action:products:clearance-center:review")
@@ -221,7 +228,11 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
                     reviewer=clearance_reviewer,
                     page=p,
                     page_size=s,
-                    status=query.tab,
+                    status=None if query.tab == "my_submissions" else query.tab,
+                    applicant_id=principal.user_id if query.tab == "my_submissions" else None,
+                    workbench_tab=query.tab,
+                    view_all=view_all,
+                    approval_admin=admin,
                 )
 
             if query.risk_level or query.keyword.strip():
@@ -257,7 +268,7 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
                     "view": "all" if admin and query.view == "mine" else query.view,
                 }
             )
-            data, meta = bridge.list(q, accounts, principal.user_id, reviewer)
+            data, meta = bridge.list(q, accounts, principal.user_id, reviewer, view_all=view_all)
             if admin:
                 for row in data.items:
                     row.can_review = row.status == "submitted"
@@ -267,10 +278,12 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
             from app.modules.new_products.replenishment import list_page
 
             q = query.model_copy(update={"page": page, "page_size": size})
-            data, meta = list_page(session, q, accounts, principal.user_id, reviewer, admin)
+            data, meta = list_page(
+                session, q, accounts, principal.user_id, reviewer, admin, view_all=view_all
+            )
             return data.items, meta.total
 
-        def generic_fetch(kind):
+        def generic_fetch(kind, exclude_types=()):
             def fetch(page, size):
                 q = query.model_copy(
                     update={"approval_type": kind, "page": page, "page_size": size}
@@ -283,15 +296,21 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
                     is_admin=admin,
                     np_may_review=reviewer,
                     wfs_may_review=wfs_reviewer,
+                    view_all=view_all,
+                    arr05_reviewer=arr05_reviewer,
+                    exclude_types=exclude_types,
                 )
-                if not wfs_reviewer and not admin:
-                    for row in data.items:
-                        if row.approval_type != "new_product_evaluation_review":
-                            row.can_review = False
                 return data.items, total
 
             return fetch
 
+        # The remaining formal types (e.g. operations acknowledgements) have no
+        # dedicated category. Exclude mirrored sources before counting or paging.
+        dedicated = (
+            "clearance_request", "new_product_purchase", "purchase_exception",
+            "new_product_evaluation_review", "wfs_case_abandon", "arr05_reason",
+            "finance_exception",
+        )
         groups = [
             ("clearance", 100, clearance_fetch),
             ("np_replenishment", 200, replenishment_fetch),
@@ -299,9 +318,12 @@ def read_workbench(session, principal, accounts, provider, query, *, timings=Non
             ("purchase", 200, generic_fetch("purchase_exception")),
             ("newProduct", 200, generic_fetch("new_product_evaluation_review")),
             ("wfs", 200, generic_fetch("wfs_case_abandon")),
+            ("arr05", 200, generic_fetch("arr05_reason")),
+            ("finance", 200, generic_fetch("finance_exception")),
+            ("other", 200, generic_fetch(None, dedicated)),
         ]
-        if query.approval_type == "finance_exception":
-            groups.append(("finance", 200, generic_fetch("finance_exception")))
+        if query.approval_type and query.approval_type not in dedicated:
+            groups.append(("filtered_other", 200, generic_fetch(query.approval_type, dedicated)))
         items, total, counts = _merge_page(query, groups)
         timings["list_counts"] = (perf_counter() - started) * 1000
         stage = perf_counter()
@@ -391,6 +413,7 @@ def workbench_read(
     timings = {}
     started = perf_counter()
     data, meta = read_workbench(session, principal, accounts, provider, query, timings=timings)
+    response.headers["Cache-Control"] = "private, no-store"
     timings["total"] = (perf_counter() - started) * 1000
     # Only fixed stage names and durations; never log product data or credentials.
     response.headers["Server-Timing"] = ", ".join(

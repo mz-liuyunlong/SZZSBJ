@@ -20,4 +20,4 @@ export const approvalBusinesses: readonly ApprovalBusiness[] = [
 ];
 export const approvalBusinessByKey = Object.fromEntries(approvalBusinesses.map(x=>[x.key,x])) as Record<ApprovalBusinessKey,ApprovalBusiness>;
 export const approvalBusinessLabel = (type:string) => approvalBusinesses.find(x=>x.type===type)?.label ??
- (type==="new_product_purchase"?"新品采购审批":type==="operations_plan_ack"?"运营事项":type==="access_change"?"权限变更":"其他审批");
+ (type==="new_product_purchase"?"新品采购审批":type==="operations_plan_ack"?"运营事项":type==="access_change"?"权限变更":type==="arr05_reason"?"ARR-05 原因说明":"其他审批");

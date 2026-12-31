@@ -54,6 +54,59 @@ export async function submitWfsArchiveRequest(caseId: string, reasonType: string
  );
 }
 
+export interface Arr05NotifyRecipient {
+  id: number;
+  username: string;
+  display_name: string;
+}
+
+export async function fetchArr05NotifyOptions(): Promise<{
+  notify_recipients: Arr05NotifyRecipient[];
+  default_notify_user_id: number | null;
+}> {
+  const response = await backendRequest<
+    {
+      notify_recipients: Arr05NotifyRecipient[];
+      default_notify_user_id: number | null;
+    },
+    null
+  >("/api/alert-scripts/arr05/pending");
+  return response.data;
+}
+
+export async function decideArr05Reason(
+  id: string,
+  decision: "approved" | "rejected",
+  note: string,
+  notifyUserId?: number,
+): Promise<{
+  status: string;
+  hr_notified: boolean | null;
+  hr_notify_error: string | null;
+  notified_user_name: string | null;
+}> {
+  const response = await backendRequest<
+    {
+      status: string;
+      hr_notified: boolean | null;
+      hr_notify_error: string | null;
+      notified_user_name: string | null;
+    },
+    null
+  >(`/api/alert-scripts/arr05/requests/${encodeURIComponent(id)}/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      decision,
+      note,
+      ...(decision === "rejected" && notifyUserId
+        ? { notify_user_id: notifyUserId }
+        : {}),
+    }),
+  });
+  return response.data;
+}
+
 /** Business review decision is permissioned by new-product assessment, not WFS. */
 export async function decideNewProductEvaluationReview(id: string, version: number,
   decision: "approved" | "rejected", reason: string) {

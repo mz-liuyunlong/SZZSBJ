@@ -12,8 +12,14 @@ from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode, SuccessEnvelope, success_response
 from app.core.auth import Principal
-from app.core.permissions import has_permission, require_any_permission, require_permission
+from app.core.permissions import (
+    has_permission,
+    is_approval_admin,
+    require_any_permission,
+    require_permission,
+)
 from app.db.session import get_db_session
+from app.modules.approvals.access import can_view_all
 from app.modules.approvals.applicant_names import attach_clearance_names
 from app.modules.integration_sync.dependencies import require_source_account_scope
 
@@ -305,6 +311,9 @@ def application_list(
             page=page,
             page_size=page_size,
             status=status,
+            workbench_tab=None if has_permission(principal, CLEARANCE_VIEW) else "related",
+            view_all=can_view_all(principal),
+            approval_admin=is_approval_admin(principal),
         )
         saved = service.persisted_rule_version(write) if include_live and data["items"] else None
     if include_live and data["items"]:
@@ -333,7 +342,14 @@ def application_detail(
         data = attach_clearance_names(
             session,
             hybrid_v28.application_detail(
-                session, write, application_id, accounts, principal.user_id, reviewer=reviewer
+                session,
+                write,
+                application_id,
+                accounts,
+                principal.user_id,
+                reviewer=reviewer,
+                view_all=has_permission(principal, CLEARANCE_VIEW) or can_view_all(principal),
+                approval_admin=is_approval_admin(principal),
             ),
         )
     return success_response(
@@ -395,6 +411,7 @@ def review_one(
                 payload.expected_version,
                 approved_qty=payload.approved_qty,
                 due=payload.planned_completion_date,
+                allow_self=is_approval_admin(principal),
             ),
             meta=None,
         )
