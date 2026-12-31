@@ -64,6 +64,17 @@ def excluded_stores() -> frozenset[str]:
     return frozenset(values)
 
 
+def _excluded(row: dict[str, Any], values: frozenset[str]) -> bool:
+    name = (row.get("store_name") or "").strip()
+    code = name.partition("-")[0].strip()
+    sid = str(row.get("store_id") or "").strip()
+    return (
+        name in values
+        or bool(sid and f"id:{sid}" in values)
+        or bool(code and f"code:{code}" in values)
+    )
+
+
 def _as_mart(row: dict[str, Any]) -> SimpleNamespace:
     """Build the small attribute surface used by performance_report._split."""
     return SimpleNamespace(
@@ -190,7 +201,7 @@ def evaluate_performance_broadcast(session: Session, code: str, now: datetime) -
 
     rows = _load_rows(session, start, end)
     excluded = excluded_stores()
-    kept = [row for row in rows if (row.get("store_name") or "").strip() not in excluded]
+    kept = [row for row in rows if not _excluded(row, excluded)]
     excluded_rows = len(rows) - len(kept)
     if not kept:
         return Evaluation(
