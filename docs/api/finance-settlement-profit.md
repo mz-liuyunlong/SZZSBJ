@@ -94,7 +94,7 @@ GET summary 的 split_fees、income_view、platform_view、hide_zero 均为可�
 - 月视图读取原商品月表，单期读取 period_items_v1。settlement_profit_usd、settlement_profit_cny、cost_total_usd、cost_total_cny、fx_rate、fx_status 原样保留。美元利润合计保持原查询的空值语义。store_profit、store_columns 及未分配金额原样返回。无原商品行的参考费用不新增商品，unlisted 提示待核实。
 - 在当前请求内核对订单、账单及 WFS 明细，先按订单、再按账期商品对平原金额。冻结、资料不全或对不上时保留原列，新增明细返回 null，标为待核实。fee_parts 按列给出带符号的四位小数金额。tax_withheld_usd 分买家支付税费和平台扣税。佣金退款归退款。移除和退货处理费从其他 WFS 中拆出。隐藏全零行在分页之前处理，实际相抵的不同分项仍可查看。
 - sales_revenue_usd 仅展示销售额、促销折扣、买家运费、补贴及其他收入的已核实合计。运费补贴缺来源。公司分摊暂为零，net_profit_usd 和 net_profit_cny 分别取原利润。profit_margin 和 net_profit_margin 用原美元利润除以销售收益，零分母或无明细时为空。display_fx_rate 只换算展示项。原核算汇率与账单月汇率可能不同。
-- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本和样品费待核实。它们都不进入原利润。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
+- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本待核实。以上展示项不进入利润。样品费单列，按下文 0168 规则分摊并扣减。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
 - fee_parts.settlement_profit_usd 和 fee_parts.settlement_profit_cny 仅在原收支、广告和货本的分项合计能对平该币种原利润时提供，使用各自币种，无需二次换算。广告与货本按影响利润的符号展示。占比以分项绝对值之和为分母。
 
 ## 结算利润展示分页

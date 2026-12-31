@@ -6,7 +6,7 @@ Registry Status: `draft; approved only after owner review and merge`
 
 | Task ID | Task | Main Role | Status | Worktree | Branch | Base Commit | PRP | Allowed Scope | PR | Merge Commit | Validation | Cleanup Status | Explicitly Not Implemented | Next Task | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| FIN-SAMPLE | 样品费录入分摊 | 后端工程师 | review | finance-sample-fees | codex/finance-sample-fees | 68afac16 | PRPs/finance-sample-fees.md | 结算利润、迁移、测试及文档 | — | — | PostgreSQL、pytest、Vitest、Playwright | active | 不部署 | 评审 | docs/delivery/finance-sample-fees/CODEX_HANDOFF.md |
+| FIN-SAMPLE | 样品费录入分摊 | 后端工程师 | review | finance-sample-fees | codex/finance-sample-fees | 68afac16 | PRPs/finance-sample-fees.md | 结算利润、迁移、测试及文档 | #658 | — | PostgreSQL、pytest、Vitest、Playwright | active | 不部署 | 评审 | docs/delivery/finance-sample-fees/CODEX_HANDOFF.md |
 | PLAN-EXPORT-1230 | 商品计划销量与导出 | 后端工程师 | review | plan-export-1230 | codex/plan-export-1230 | 7b20d767 | PRPs/operation-plan-export.md | 商品计划销量与导出、接口、权限、测试及文档 | — | — | PostgreSQL、pytest、Playwright | active | 未部署 | 评审 | .planning/current/plan-export/progress.md |
 | ADS-GROUP-1230 | SP 广告组商品 ID | 后端工程师 | review | ads-group-item-ids-1230 | feat/ads-group-item-ids-1230 | a869862c | PRPs/ads-group-items.md | 广告组查询、投放管理、测试、文档 | #640 | — | 本地 PostgreSQL、Vitest、Playwright | active | 未部署 | 评审 | .planning/current/ads-group-items/CODEX_HANDOFF.md |
 | TRACKING-PERIOD-1230 | 打品详情周期 | 后端工程师 | review | tracking-period-1230 | codex/tracking-period-1230 | 7b20d767 | PRPs/tracking-period.md | 打品详情周期、接口、权限、测试及文档 | — | — | PostgreSQL、pytest、Playwright | active | 未部署 | 评审 | .planning/current/tracking-period/progress.md |
