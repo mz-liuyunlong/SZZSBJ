@@ -638,8 +638,9 @@ def _seed_order(url, database):
             )
             session.add(order)
             session.flush()
-            session.add(
-                PackingAllocation(
+            # Core omits the nullable 0171 column when seeding the historical schema.
+            session.execute(
+                PackingAllocation.__table__.insert().values(
                     order_id=order.id,
                     source_account_ref=order.source_account_ref,
                     warehouse_id=order.warehouse_id,
@@ -654,6 +655,18 @@ def _seed_order(url, database):
         engine.dispose()
 
 
+def project_legacy_allocation_balance(session):
+    # Current stock readers expect the nullable 0171 field. Project the
+    # historical NULL meaning locally, leaving the migrated table intact.
+    session.execute(
+        sa.text(
+            "CREATE TEMP VIEW ops_domestic_packing_allocations AS "
+            "SELECT a.*, NULL::integer AS reconciled_qty "
+            "FROM public.ops_domestic_packing_allocations a"
+        )
+    )
+
+
 def _exercise_stock(url, database, order_id, *, warehouse_read):
     from app.modules.pmc_domestic import warehouse_service
     from app.modules.pmc_domestic.packing_models import PackingOrder
@@ -664,6 +677,7 @@ def _exercise_stock(url, database, order_id, *, warehouse_read):
     engine = sa.create_engine(url.set(database=database), hide_parameters=True)
     try:
         with Session(engine) as session:
+            project_legacy_allocation_balance(session)
             order = session.get(PackingOrder, order_id)
             repo = PackingStockRepository(session)
             budget = repo.budget(
@@ -737,6 +751,7 @@ def test_0052_refuses_nonempty_ows_history_and_rolls_back():
 # Columns added to 0054-era tables by later migrations; each has its own acceptance test
 # (0108: tests/modules/pmc_domestic/test_packing_fee_migration.py).
 LATER_COLUMNS = {
+    "ops_domestic_packing_allocations": {"reconciled_qty"},  # 0171
     "ops_domestic_packing_box_lines": {
         "packaging_mode",
         "carton_material_id",

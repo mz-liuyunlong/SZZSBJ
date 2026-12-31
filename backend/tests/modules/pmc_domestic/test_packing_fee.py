@@ -309,8 +309,9 @@ def seed(s):
     )
     s.add(order)
     s.flush()
-    s.add(
-        PackingAllocation(
+    # This fixture also seeds pre-0171 databases without reconciled_qty.
+    s.execute(
+        PackingAllocation.__table__.insert().values(
             order_id=oid,
             source_account_ref=account,
             warehouse_id="16168",
