@@ -131,6 +131,7 @@ class PackingAllocation(Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint("qty > 0", name="packing_allocation_positive"),
+        CheckConstraint("reconciled_qty BETWEEN 0 AND qty", name="packing_reconciled_bounds"),
     )
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     order_id: Mapped[UUID] = mapped_column(
@@ -143,7 +144,35 @@ class PackingAllocation(Base):
     source_board_id: Mapped[UUID] = mapped_column(nullable=False)
     source_publication_id: Mapped[UUID] = mapped_column(nullable=False)
     qty: Mapped[int] = mapped_column(Integer, nullable=False)
+    # NULL denotes a pre-feature reservation. Never infer eligibility from its age.
+    reconciled_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PackingRelease(Base):
+    __tablename__ = "evt_domestic_packing_releases"
+    __table_args__ = (
+        CheckConstraint("qty > 0", name="packing_release_positive"),
+        UniqueConstraint(
+            "source_account_ref",
+            "warehouse_id",
+            "sku",
+            "dispatch",
+            name="uq_packing_release_dispatch",
+        ),
+        Index("ix_packing_release_allocation", "allocation_id"),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    allocation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("ops_domestic_packing_allocations.id", ondelete="RESTRICT")
+    )
+    source_account_ref: Mapped[str] = mapped_column(String(128))
+    warehouse_id: Mapped[str] = mapped_column(String(64))
+    sku: Mapped[str] = mapped_column(String(255))
+    dispatch: Mapped[str] = mapped_column(String(64))
+    qty: Mapped[int] = mapped_column(Integer)
+    evidence: Mapped[dict] = mapped_column(J)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class PackingEvent(Base):

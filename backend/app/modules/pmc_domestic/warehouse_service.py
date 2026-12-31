@@ -516,6 +516,12 @@ class WarehouseService:
                 from app.modules.pmc_wfs.holds import assert_not_held
 
                 assert_not_held(s, ident)
+                if s.scalar(
+                    select(PackingAllocation.reconciled_qty).where(
+                        PackingAllocation.order_id == ident
+                    )
+                ):
+                    conflict("ALLOCATION_STATE_CHANGED")
             before = self.read_rows([order])[0]
             box = s.scalar(select(PackingBoxSet).where(PackingBoxSet.order_id == ident))
             event_id = uuid4()
@@ -755,6 +761,7 @@ class WarehouseService:
                 if (
                     allocation is None
                     or allocation.released_at is not None
+                    or allocation.reconciled_qty
                     or allocation.qty != order.qty
                 ):
                     conflict("ALLOCATION_STATE_CHANGED")

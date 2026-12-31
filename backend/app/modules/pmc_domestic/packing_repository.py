@@ -195,7 +195,9 @@ class PackingRepository:
                     PackingAllocation.source_account_ref,
                     PackingAllocation.warehouse_id,
                     PackingAllocation.source_board_id,
-                    func.sum(PackingAllocation.qty),
+                    func.sum(
+                        PackingAllocation.qty - func.coalesce(PackingAllocation.reconciled_qty, 0)
+                    ),
                 )
                 .join(PackingOrder, PackingOrder.id == PackingAllocation.order_id)
                 .where(
@@ -335,7 +337,9 @@ class PackingRepository:
                 PackingAllocation.source_account_ref,
                 PackingAllocation.source_board_id,
                 PackingOrder.item_id,
-                func.sum(PackingAllocation.qty),
+                func.sum(
+                    PackingAllocation.qty - func.coalesce(PackingAllocation.reconciled_qty, 0)
+                ),
             )
             .join(PackingOrder, PackingOrder.id == PackingAllocation.order_id)
             .where(

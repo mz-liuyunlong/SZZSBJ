@@ -276,6 +276,16 @@ class LingxingPmcDomesticSyncHandler:
             # Task-center runs publish the batch board once both feeds have a fresh
             # success; one-time script runs keep the explicit publication script.
             publish_latest_inbound(self.session, run.id, run.source_account_ref, SOURCE_TIMEZONE)
+        if (
+            result.status == "succeeded"
+            and self._warehouse_ids is None
+            and run.trigger_type != "backfill"
+            and self.spec.interface_key
+            in WAREHOUSE_SCOPED_INTERFACES | {"domesticBatchStatementList"}
+        ):
+            from app.modules.pmc_domestic.packing_release import after_sync
+
+            after_sync(self.session, run.source_account_ref, run.id)
         return result
 
     def _preflight(

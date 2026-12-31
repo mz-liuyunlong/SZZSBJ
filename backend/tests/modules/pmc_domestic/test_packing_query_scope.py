@@ -204,6 +204,7 @@ def test_stock_batch_keeps_orphan_holds_without_per_sku_queries(count):
                         warehouse_id="16168",
                         source_board_id=orphan,
                         qty=60,
+                        reconciled_qty=None,
                     ),
                     b.sku,
                 )

@@ -453,3 +453,34 @@ def test_unscoped_interfaces_keep_the_empty_scope_key():
     work = handler.repository.add_work_items.call_args.args[0][0]
     assert work.scope_key == ""
     assert "wids" not in work.request_safe_params
+
+
+@pytest.mark.parametrize(
+    "feed,trigger,expected",
+    [
+        ("domesticBatchStatementList", "schedule", True),
+        ("domesticBatchDetailList", "manual", True),
+        ("domesticWarehouseStatement", "retry", True),
+        ("domesticBatchStatementList", "backfill", False),
+        ("domesticInventoryDetails", "schedule", False),
+    ],
+)
+def test_packing_release_only_after_current_domestic_feeds(monkeypatch, feed, trigger, expected):
+    from app.modules.pmc_domestic import packing_release
+
+    release = MagicMock()
+    monkeypatch.setattr(packing_release, "after_sync", release)
+    monkeypatch.setattr(module, "publish_latest_inbound", MagicMock())
+    monkeypatch.setattr(module, "local_warehouse_ids", lambda *_: ("16168",))
+    handler = _handler(feed, client=MagicMock())
+    run = _run(feed, trigger, window=trigger == "backfill")
+    handler._execute_pages = MagicMock(return_value=SimpleNamespace(status="succeeded"))
+    handler.execute(run, _interface(handler))
+    if expected:
+        release.assert_called_once_with(handler.session, "account", run.id)
+    else:
+        release.assert_not_called()
+    release.reset_mock()
+    handler._execute_pages.return_value = SimpleNamespace(status="failed")
+    handler.execute(run, _interface(handler))
+    release.assert_not_called()

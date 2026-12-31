@@ -63,6 +63,10 @@ def review(session, ident, cmd, actor, accounts, action):
         if row.version != cmd.version or row.status != "approved" or not cmd.reason.strip():
             conflict("ORDER_VERSION_CHANGED")
         assert_not_held(session, ident)
+        if session.scalar(
+            select(PackingAllocation.reconciled_qty).where(PackingAllocation.order_id == ident)
+        ):
+            conflict("ORDER_STATE_CHANGED")
         snapshot = order_read(row).snapshot
         if bool(snapshot.review_reason) != (action == "reapprove"):
             conflict("ORDER_STATE_CHANGED")
