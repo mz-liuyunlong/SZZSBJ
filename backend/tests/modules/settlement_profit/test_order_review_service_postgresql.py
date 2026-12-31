@@ -2071,3 +2071,50 @@ def test_fixed_value_averages_are_scoped_read_only_and_weighted(session: Session
     )
     session.flush()
     assert get_row().fixed_value_suggestion is None
+
+
+def test_missing_reference_is_read_only_and_only_for_missing(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.settlement_profit.order_review import missing_reference as ref
+
+    review = prepare_pending(session)
+    line = base.current_lines(session)[0]
+    line.purchase_cny = line.head_cny = None
+    line.quantity = Decimal(1)
+    line.fulfillment_type = "wfs"
+    line.cost_sources = [{"kind": "missing", "quantity": "1"}]
+    session.flush()
+    assert ref.history_lookup(session, line) is None
+    called = []
+
+    def fallback(row: SettlementOrderLine) -> ref.CostReference:
+        called.append(row.id)
+        return ref.CostReference(
+            source="order",
+            purchase=ref.money(Decimal("7"), "CNY"),
+            head=ref.money(Decimal("2"), "CNY"),
+        )
+
+    monkeypatch.setattr(ref, "order_lookup", fallback)
+    assert ref.lookup(session, line.id).source == "order"
+    assert called == [line.id]
+    assert not session.dirty and line.purchase_cny is None and line.head_cny is None
+    monkeypatch.setattr(
+        ref,
+        "history_lookup",
+        lambda *_: ref.CostReference(source="history", head=ref.money(Decimal("3"), "CNY")),
+    )
+    assert ref.lookup(session, line.id).source == "history"
+    for kind in ("fixed_value", "shipment", "last_received", "entry", "outbound"):
+        line.cost_sources = [{"kind": kind}, {"kind": "missing"}]
+        session.flush()
+        assert ref.lookup(session, line.id).source == "none"
+    line.cost_sources = [{"kind": "entry", "source_kind": "missing"}]
+    line.purchase_cny = Decimal("9")
+    session.flush()
+    assert ref.lookup(session, line.id).source == "history"
+    review.review_status = "first_passed"
+    session.flush()
+    assert ref.lookup(session, line.id).source == "none"
+    assert called == [line.id]

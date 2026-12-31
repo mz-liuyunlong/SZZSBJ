@@ -24,7 +24,7 @@ from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_i
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
-from app.modules.settlement_profit.order_review import recalc_control, service
+from app.modules.settlement_profit.order_review import missing_reference, recalc_control, service
 from app.modules.settlement_profit.order_review.export import BEIJING, XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.order_review.schemas import (
     CostEntryBatchRequest,
@@ -323,6 +323,23 @@ def post_cost_entry(
             request_id=get_request_id(request),
             idempotency_key=idempotency_key,
         )
+    except service.OrderReviewError as exc:
+        raise _api_error(exc) from exc
+    return success_response(request, data=data)
+
+
+@router.get(
+    "/lines/{line_id}/missing-reference",
+    responses=ERRORS,
+    operation_id="getFinanceOrderMissingReference",
+    summary="原无来源的 WFS 销售行参考单价，仅读取，不保存",
+)
+def get_missing_reference(
+    request: Request, session: db_session, principal: reader, line_id: UUID
+) -> SuccessEnvelope[missing_reference.CostReference, None]:
+    del principal
+    try:
+        data = missing_reference.lookup(session, line_id)
     except service.OrderReviewError as exc:
         raise _api_error(exc) from exc
     return success_response(request, data=data)
