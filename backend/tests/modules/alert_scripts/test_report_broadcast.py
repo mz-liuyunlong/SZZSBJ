@@ -190,3 +190,14 @@ def test_report_tasks_and_beat_entries_are_registered() -> None:
     assert schedule["alert-scripts-report-03"]["schedule"].minute == {5}
     assert schedule["alert-scripts-report-04"]["schedule"].day_of_week == {1}
     assert schedule["alert-scripts-report-05"]["schedule"].day_of_month == {1}
+
+
+def test_stable_store_exclusions(monkeypatch) -> None:
+    monkeypatch.setenv(pb.EXCLUDED_STORES_ENV, "id:s2, code:ZZ0042, legacy")
+    values = pb.excluded_stores()
+    assert pb._excluded(dict(store_id="s2", store_name="renamed"), values)
+    assert pb._excluded(dict(store_name="ZZ0042-renamed"), values)
+    assert pb._excluded(dict(store_name="legacy"), values)
+    assert not pb._excluded(dict(store_id="s21", store_name="ZZ00421-other"), values)
+    monkeypatch.setenv(pb.EXCLUDED_STORES_ENV, "")
+    assert not pb._excluded(dict(store_id="s2"), pb.excluded_stores())

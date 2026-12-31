@@ -26,6 +26,7 @@ Registry Status: `draft; approved only after owner review and merge`
 | SLOW-LOGS | 操作日志日期展开 | 后端工程师 | in_review | slow-logs | codex/slow-logs | 4714a464 | 现有查询优化 | operation_logs、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | OPLOG-SCOPE | 运营日志超管可见范围及负责人筛选 | 后端工程师 | review | oplog | codex/oplog-superadmin | 4bf00e03 | 现有权限缺陷修复 | 日志访问、筛选、测试及说明 | — | — | 见交接记录 | active | 无迁移、生产变更 | 独立评审 |
 | ci-p0-1224 | CI 仅手动触发与前端并行 | Frontend Engineer | in_review | d22a | codex/ci-p0-parallel | d0f41b9d | 负责人确认 P0 及方案 C | workflows、预检、前端测试配置、登记交接 | #518 | — | 实测见 PR | active | 不按路径裁剪 | 评审 | 保留全部检查 |
+| DYN-ALERT-1230 | 业绩播报排除名单 | 后端工程师 | review | dyn-alert-1230 | codex/dyn-alert-1230 | fc10e98f | PRPs/dynamic-alert.md | 业绩播报排除名单、测试及说明 | — | — | pytest | active | 未部署 | 评审 | docs/delivery/dynamic-alert/CODEX_HANDOFF.md |
 | SLOW-NEW | 新品广告窗口及 SKU 进度读取 | 后端工程师 | in_review | slow-new | codex/slow-new | 4714a464 | 现有查询优化 | new_products、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
 | ads-recon-1223 | ADS 广告对账一期 | Backend Engineer | approved | ads-recon | codex/ads-billing-reconciliation | e26b7bbb | [PRP](../../PRPs/ads-billing-reconciliation.md) | ADS 对账、广告主过滤、文档与测试 | — | — | 见 CODEX_HANDOFF.md | active | 无核销、重算、生产发布 | 负责人评审 | 只读 |
 | SLOW-PLANS | 运营计划店铺分组 | 后端工程师 | in_review | slow-plans | codex/slow-plans | 4714a464 | 现有查询优化 | operation_plans、测试 | — | — | 只读对照一致 | active | 无生产写入 | 评审 | 保留现有数据来源和权限 |
