@@ -611,6 +611,7 @@ def reconcile(
         detail.pop("income_v1", None)
         detail.pop("sample_fee_v1", None)
         detail.pop("platform_fees_v1", None)
+        detail.pop("offsite_v1", None)
         payable = detail.get("walmart_payable")
         items.append(
             ReconcileRow(
@@ -769,6 +770,10 @@ def recalc(
     except PeriodRecalcError as exc:
         session.rollback()
         code = str(exc)
+        if code == "OFFSITE_SOURCE_INCOMPLETE":
+            raise StoreMonthError(
+                409, code, "推广费来源缺失或无法匹配，已保留原利润，请补齐后重算"
+            ) from None
         message = (
             "账期已变化，请刷新后重新选择"
             if code == "STORE_MONTH_PERIOD_INVALID"
@@ -870,16 +875,18 @@ def _display_page(
             amount = getattr(row, field)
             if amount is not None:
                 original_totals[field] = original_totals.get(field, Decimal(0)) + Decimal(amount)
-        breakdown = income.profit_parts(row) if income_view else {}
+        snapshot = platforms.get(row.store_id)
+        product = item_key(row.item_id, row.msku)
+        entry = snapshot["items"].get(product) if snapshot else None
+        charge = Decimal(entry["parts"].get(platform_fees.PROMO, "0")) if entry else Decimal(0)
+        breakdown = income.profit_parts(row, charge) if income_view else {}
         if split_fees:
             project(row, groups.get(row.store_id))
         if platform_view:
-            snapshot = platforms.get(row.store_id)
             if snapshot and row.fee_parts is not None:
-                product = item_key(row.item_id, row.msku)
-                entry = snapshot["items"].get(product)
                 row.platform_fee_issues = snapshot["issues"]
                 if entry:
+                    row.offsite_details = entry.get("trace", [])
                     parts = entry["parts"]
                     row.fee_parts[platform_fees.COLUMN] = parts
                     row.other_platform_fees_usd = _s(sum(map(Decimal, parts.values()), Decimal(0)))

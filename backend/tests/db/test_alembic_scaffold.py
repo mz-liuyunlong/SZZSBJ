@@ -228,7 +228,15 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261231_0167_sales_spec",
         "20261231_0168_sample_fees",
     ]
-    assert script.get_heads() == [chain[-1]]
+    assert script.get_heads() == ["20261231_0170_finance_merge"]
+    assert set(script.get_revision("20261231_0170_finance_merge").down_revision) == {
+        chain[-1],
+        "20261231_0169_approval_merge",
+    }
+    assert set(script.get_revision("20261231_0169_approval_merge").down_revision) == {
+        "20261231_0167_sales_spec",
+        "20261231_0168_approval_view",
+    }
     assert script.get_revision(WFS_ORDER_UNIT_REVISION).down_revision == WFS_RATES_0155_REVISION
     assert script.get_revision(WFS_RATES_0155_REVISION).down_revision == BASE_LINKAGE_0154_REVISION
     assert script.get_revision(BASE_CAPTURE_0157_REVISION).down_revision == WFS_ORDER_UNIT_REVISION
@@ -771,7 +779,15 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261231_0167_sales_spec",
         "20261231_0168_sample_fees",
     ]
-    assert script.get_heads() == [chain[-1]]
+    assert script.get_heads() == ["20261231_0170_finance_merge"]
+    assert set(script.get_revision("20261231_0170_finance_merge").down_revision) == {
+        chain[-1],
+        "20261231_0169_approval_merge",
+    }
+    assert set(script.get_revision("20261231_0169_approval_merge").down_revision) == {
+        "20261231_0167_sales_spec",
+        "20261231_0168_approval_view",
+    }
     for previous, current in zip(chain, chain[1:], strict=False):
         assert script.get_revision(current).down_revision == previous
     assert script.get_revision(ADS_PERMISSION_REVISION).down_revision == ADS_PMC_MERGE_REVISION

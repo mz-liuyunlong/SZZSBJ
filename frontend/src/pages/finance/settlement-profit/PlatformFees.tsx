@@ -5,7 +5,7 @@ import type { Currency } from "./profitCurrency";
 import type { ApiProfitRow } from "./settlementProfitApi";
 
 const warnings: Record<string, string> = {
-  legacy: "缺少可用的商品费用明细",
+  legacy: "未生成推广费入账快照，请核对关账状态并重算未关账月份",
   unlisted: "部分费用未匹配原商品行",
   period: "账期归属待核",
   promotion: "领星推广费明细不全",
@@ -17,7 +17,7 @@ const warnings: Record<string, string> = {
 
 export function PlatformWarnings({ issues }: { issues?: string[] }) {
   if (!issues?.length) return null;
-  return <span>其他平台费用仅供核对（{issues.map(k => warnings[k] ?? "来源异常").join("、")}）</span>;
+  return <span>其他平台费用待核对（{issues.map(k => warnings[k] ?? "来源异常").join("、")}）</span>;
 }
 
 export function PlatformFees({ row, cur }: { row: ApiProfitRow; cur: Currency }) {
@@ -37,11 +37,11 @@ export function PlatformFees({ row, cur }: { row: ApiProfitRow; cur: Currency })
     </LazyFee>;
   }
   const entries = [
-    ["customPromotionFee", "站外推广费", missing || issues.includes("promotion") ? "缺明细" : issues.some(k => ["sales", "match", "period", "unlisted"].includes(k)) ? "待核对" : "无发生额"],
-    ["packingFee", "打包费", missing ? "缺明细" : issues.includes("packing") ? "待核对头程" : "无独立明细"],
+    ["customPromotionFee", parts.customPromotionFee != null ? "站外推广费（已计入）" : "站外推广费", missing || issues.includes("promotion") ? "缺明细" : issues.some(k => ["sales", "match", "period", "unlisted"].includes(k)) ? "待核对" : "无发生额"],
+    ["packingFee", "打包费（仅展示）", missing ? "缺明细" : issues.includes("packing") ? "待核对头程" : "无独立明细"],
     ["disposalCost", "弃置货本", disposalPending ? "账期待核对" : "暂未计入"],
   ];
-  return <ProfitTip title="其他平台费用（仅展示，不扣费）" detail={entries.map(([key, label, status]) => {
+  return <ProfitTip title="其他平台费用明细" detail={<>{entries.map(([key, label, status]) => {
       const value = parts[key] == null ? null : Number(parts[key]);
       const converted = components?.[key]?.amount;
       return <div key={key}>
@@ -49,7 +49,11 @@ export function PlatformFees({ row, cur }: { row: ApiProfitRow; cur: Currency })
         <span>{value == null ? status : converted == null ? "缺汇率" : <FinMoney value={Number(converted)} cur={cur} />}</span>
         <span>{components?.[key]?.percent != null ? components[key].percent + "%" : "—"}</span>
       </div>;
-    })}
+    })}{row.offsite_details?.map((d, i) => <div key={i}>
+      <span>{d.order ? d.day + " · " + d.order : "按销售额分摊"} {d.msku}</span>
+      <FinMoney value={Number(d.usd)} cur="USD" />
+      <span>{d.captured && "采集 " + new Date(d.captured).toLocaleString("zh-CN", { timeZone: "Asia/Taipei" })}</span>
+    </div>)}</>}
     note={disposalPending ? "账期提示不代表本 SKU 已弃置。请核对库存批次和原订单，已扣且未冲回的货本不再扣。无法追溯时暂不扣，移除只计操作费。" : missing ? warnings.legacy : "占比仅按已确认的费用计算。"}>
     <span>{amount == null ? <span className={status === "待核对" ? "sp-reason sp-reason--check" : "sp-reason"}>{status}</span> : <FinMoney value={amount} cur={cur} />}</span>
   </ProfitTip>;

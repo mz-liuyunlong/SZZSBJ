@@ -82,8 +82,8 @@ export function useIntegrationSyncRunRawRequestRefsQuery(
 export function useCreateIntegrationSyncManualRunMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ configId, reason, dates }: { configId: string; reason: string; dates?: [string, string] }) => (
-      createIntegrationSyncManualRun(configId, reason, dates)
+    mutationFn: ({ configId, reason, dates, offsite }: { configId: string; reason: string; dates?: [string, string]; offsite?: { store: string; revisit: boolean } }) => (
+      createIntegrationSyncManualRun(configId, reason, dates, offsite)
     ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: integrationSyncTaskKeys.overview });

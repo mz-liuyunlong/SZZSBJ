@@ -1178,16 +1178,21 @@ def test_platform_fee_archive_overlap_lookup_and_fee_only_product(session):
         )
 
     data = read()
-    assert data.total == 1
-    assert data.platform_fee_issues == ["unlisted"]
-    assert data.totals["other_platform_fees_usd"] == "-5.0000"
-    assert data.totals["settlement_profit_usd"] == "30.0000"
-    assert data.items[0].sales_revenue_usd == "30.0000"
-    assert data.items[0].settlement_profit_usd == "30.0000"
-    assert data.items[0].fee_parts["other_platform_fees_usd"] == {"customPromotionFee": "-5.0000"}
-    assert read(q="B").total == read(period=data.periods[0].value, q="sku-B").total == 0
+    assert data.total == 2
+    assert data.platform_fee_issues == []
+    assert data.totals["other_platform_fees_usd"] == "-10.0000"
+    assert data.totals["settlement_profit_usd"] == "20.0000"
+    assert {r.msku: r.settlement_profit_usd for r in data.items} == {"A": "25.0000", "B": "-5.0000"}
+    assert all(
+        r.fee_parts["other_platform_fees_usd"] == {"customPromotionFee": "-5.0000"}
+        for r in data.items
+    )
+    assert read(q="B").total == read(period=data.periods[0].value, q="sku-B").total == 1
     old = summary(session, bill_month=MONTH, store_ids=[STORE], income_view=True)
-    assert old.total == 1 and old.items[0].settlement_profit_usd == "30.0000"
+    assert old.total == 2 and old.totals["settlement_profit_usd"] == "20.0000"
+    assert (
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW).status == "unchanged"
+    )
 
 
 def test_platform_fee_allocation_and_refund(session, monkeypatch):
@@ -1224,6 +1229,11 @@ def test_platform_fee_allocation_and_refund(session, monkeypatch):
         return summary(session, bill_month=MONTH, store_ids=[STORE], platform_view=True, **kwargs)
 
     assert [r.other_platform_fees_usd for r in read().items] == ["-0.3300", "-0.3300", "-0.2400"]
+    assert read(q="103").totals["other_platform_fees_usd"] == "-0.2400"
+    assert Decimal(read().totals["settlement_profit_usd"]) == sum(
+        Decimal(read(period=p.value).totals["settlement_profit_usd"]) for p in read().periods
+    )
+    recalc_store_month(session, store_id=STORE, bill_month=MONTH, period_key=P1, now=NOW)
     assert read(q="103").totals["other_platform_fees_usd"] == "-0.2400"
     assert sum(
         Decimal(read(period=p.value).totals["other_platform_fees_usd"]) for p in read().periods
@@ -1729,3 +1739,269 @@ def test_profit_personal_layout_and_export_route(session, engine):
         },
     )
     assert response.status_code == 422 and response.json()["error"]["code"] == "PROFIT_EXPORT_EMPTY"
+
+
+def test_offsite_replay_scope_archive_refresh_and_reversal(session, monkeypatch):
+    from types import SimpleNamespace as NS
+    from uuid import uuid4
+
+    from app.core.api import ApiError
+    from app.modules.integration_sync import offsite_backfill as replay
+    from app.modules.integration_sync.handlers.lingxing_wfs_settlement_v2_sync import (
+        LingxingWfsSettlementV2SyncHandler,
+    )
+    from app.modules.integration_sync.schemas import BackfillRequest
+    from app.modules.integration_sync.service import IntegrationSyncService
+    from app.modules.integration_sync.wfs_catalog import WFS_SETTLEMENT_V2_SPEC as spec
+    from app.modules.settlement_profit.store_month.service import summary
+
+    # Same column types as migrated tables. Preserve outer rollback through collector commits.
+    for table in [
+        "gov_integration_sync_runs",
+        "gov_integration_sync_run_events",
+        "gov_integration_sync_run_work_items",
+        "ods_api_raw_request_refs",
+        "ods_api_raw_blobs",
+    ]:
+        session.execute(
+            text(
+                f"create temp table {table} (like public.{table} "
+                "including defaults including identity including indexes)"
+            )
+        )
+    first = NOW.replace(month=10, day=6, hour=0)
+    last = first + timedelta(days=13)
+    seed_period(session, P1, P1_DATE, first.date(), last.date())
+    seed_bill(session, P1, P1_DATE, [("Sale", "Purchase", "Product Price", "30", "o")])
+    seed_line(session, P1, "o", "101", "30", "0", cost="0", msku="A")
+    session.flush()
+    monkeypatch.setattr(replay, "utc_now", lambda: NOW)
+    monkeypatch.setattr(
+        replay,
+        "discover_walmart_stores",
+        lambda *a, **kw: [
+            NS(store_id=STORE, store_name="TEST01-Shop"),
+            NS(store_id="9", store_name="OTHER-Shop"),
+        ],
+    )
+    monkeypatch.setattr(replay, "store_grants", lambda *a: {STORE})
+    with pytest.raises(ApiError):
+        replay.plan(session, ACCOUNT, "1", "OTHER", first, last, False)
+    with pytest.raises(ApiError):
+        replay.plan(session, ACCOUNT, "1", "TEST01", first + timedelta(days=1), last, False)
+    service = IntegrationSyncService(session)
+    interface = NS(
+        id=uuid4(),
+        provider="lingxing",
+        interface_key=spec.interface_key,
+        method="POST",
+        handler_key=spec.handler_key,
+        endpoint_path=spec.endpoint_path,
+        outbound_enabled=True,
+    )
+    config = NS(
+        id=uuid4(),
+        interface_id=interface.id,
+        source_account_ref=ACCOUNT,
+        is_enabled=True,
+        page_size=2,
+        max_pages=500,
+    )
+    monkeypatch.setattr(service, "_require_config", lambda *a: config)
+    monkeypatch.setattr(service.repository, "get_interface", lambda *a: interface)
+
+    def create():
+        req = BackfillRequest(
+            window_start=first,
+            window_end=last,
+            reason="test replay",
+            offsite_store="TEST01",
+            revisit=True,
+            idempotency_key="only-once",
+        )
+        return service.create_backfill_run(
+            config.id, req, actor_ref="1", request_id="test", account_refs=frozenset({ACCOUNT})
+        ).run_id
+
+    run_id = create()
+    assert create() == run_id
+    run = session.get(replay.Run, run_id)
+    calls = []
+    amounts = ["-20.90"] * 3
+
+    def fetch(**kw):
+        assert (
+            kw["store_id"] == STORE
+            and kw["start_date"] == first.date()
+            and kw["end_date"] == last.date()
+        )
+        assert not kw["order_numbers"]
+        calls.append(kw["page_no"])
+        rows = [
+            dict(
+                storeId=STORE,
+                platformCode="10008",
+                currency="USD",
+                uniqueId=str(n),
+                platformOrderNo="test" + str(n),
+                msku="fee" + str(n),
+                settlementTime=last.date().isoformat(),
+                profitItems=dict(
+                    customPromotionFee=value,
+                    promotionPrincipalFee=value,
+                    promotionCommissionFee="0",
+                ),
+            )
+            for n, value in enumerate(amounts)
+        ]
+        return NS(
+            is_success=True,
+            attempt_no=1,
+            api_path=spec.endpoint_path,
+            page_no=kw["page_no"],
+            response_code=200,
+            pulled_at=NOW,
+            response_json={
+                "code": 0,
+                "data": {
+                    "totalCount": 3,
+                    "dataList": rows[kw["offset"] : kw["offset"] + kw["length"]],
+                },
+            },
+        )
+
+    handler = LingxingWfsSettlementV2SyncHandler(
+        session,
+        client=NS(fetch_wfs_settlement_page=fetch),
+        settings=NS(wfs_auto_detect_enabled=True),
+    )
+    monkeypatch.setattr(handler, "_preflight", lambda *a: (config, NS(id=uuid4())))
+    assert handler.execute(run, interface).status == "completed"
+    assert calls == [1, 2]
+    assert session.scalar(select(StoreMonthRecalcQueue).filter_by(store_id=STORE, bill_month=MONTH))
+
+    def profit():
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+        data = summary(
+            session, bill_month=MONTH, store_ids=[STORE], platform_view=True, hide_zero=True
+        )
+        assert data.total == 4
+        return Decimal(data.totals["settlement_profit_usd"])
+
+    assert profit() == Decimal("-32.70")
+    assert profit() == Decimal("-32.70")
+    assert replay.queue_revisit(session, service.repository, run, NOW) is None
+    later = NOW + timedelta(days=2)
+    again = replay.queue_revisit(session, service.repository, run, later)
+    assert again and replay.queue_revisit(session, service.repository, run, later) is None
+    amounts[0] = "20.90"
+    monkeypatch.setattr(replay, "utc_now", lambda: later)
+    handler.execute(session.get(replay.Run, again), interface)
+    assert profit() == Decimal("9.10")
+    details = summary(session, bill_month=MONTH, store_ids=[STORE], platform_view=True)
+    row = next(r for r in details.items if r.msku == "fee0")
+    assert row.offsite_details[0]["order"] == "test0"
+    assert row.offsite_details[0]["captured"]
+    assert row.fee_parts["settlement_profit_usd"]["customPromotionFee"] == "20.9000"
+    # A new replay with the same content must not schedule another recalculation.
+    queue = session.scalar(
+        select(StoreMonthRecalcQueue).filter_by(store_id=STORE, bill_month=MONTH)
+    )
+    generation = queue.generation
+    unchanged_time = later + timedelta(days=2)
+    third = replay.queue_revisit(session, service.repository, run, unchanged_time)
+    assert third
+    monkeypatch.setattr(replay, "utc_now", lambda: unchanged_time)
+    handler.execute(session.get(replay.Run, third), interface)
+    session.refresh(queue)
+    assert queue.generation == generation
+    # A conflicting uniqueId on page two cannot replace the verified result.
+    failed_time = unchanged_time + timedelta(days=2)
+    fourth = replay.queue_revisit(session, service.repository, run, failed_time)
+    assert fourth
+
+    def duplicate(**kw):
+        result = fetch(**kw)
+        if kw["page_no"] == 2:
+            result.response_json["data"]["dataList"][0]["uniqueId"] = "0"
+        return result
+
+    from app.modules.integration_sync.handlers.lingxing_wfs_settlement_sync import (
+        WfsSettlementSyncError,
+    )
+
+    handler._client = NS(fetch_wfs_settlement_page=duplicate)
+    with pytest.raises(WfsSettlementSyncError, match="DUPLICATE_ID"):
+        handler.execute(session.get(replay.Run, fourth), interface)
+    assert profit() == Decimal("9.10")
+    # Loss of raw evidence cannot erase previously booked fees.
+    session.execute(text("delete from ods_api_raw_blobs"))
+    with pytest.raises(calc_module.PeriodRecalcError, match="OFFSITE_SOURCE_INCOMPLETE"):
+        recalc_store_month(session, store_id=STORE, bill_month=MONTH, now=NOW)
+    assert (
+        summary(session, bill_month=MONTH, store_ids=[STORE]).totals["settlement_profit_usd"]
+        == "9.1000"
+    )
+    monkeypatch.setattr(replay, "month_is_closed", lambda *a, **kw: True)
+    assert replay.queue_revisit(session, service.repository, run, later + timedelta(days=2)) is None
+    with pytest.raises(ApiError):
+        replay.recheck(session, run, "1")
+
+
+def test_joint_offsite_sample(session, monkeypatch):
+    from app.modules.settlement_profit.store_month import platform_sources
+    from app.modules.settlement_profit.store_month import sample_fees as fees
+
+    seed_paid_month(session)
+    data = dict(store_id=STORE, bill_month=MONTH)
+    filters = dict(store_ids=[STORE], bill_month=MONTH, platform_view=True, hide_zero=True)
+
+    def view(**kw):
+        return fees.service.summary(session, **filters, **kw)
+
+    charges = []
+    monkeypatch.setattr(platform_sources, "promotions", lambda *_: (charges, set()))
+    recalc_store_month(session, **data)
+    before = Decimal(view().totals["settlement_profit_usd"])
+    assert Decimal(view().store_profit.profit_usd) == 20
+    charges.extend(
+        [
+            (date(2026, 10, 10), "O1", "", None, Decimal("-5"), "a"),
+            (date(2026, 10, 23), "fee-only", "no-sales", None, Decimal("-20.90"), "b"),
+        ]
+    )
+    entry = fees.Save(**data, version=0, amount="71", currency_code="CNY")
+    result = fees.change(session, entry, "finance", "combined-1")
+    assert result.status == "allocated"
+    for _ in range(2):
+        recalc_store_month(session, **data)
+        snapshot = view()
+        assert Decimal(snapshot.store_profit.profit_usd) == Decimal("-15.90")
+        assert Decimal(snapshot.store_profit.profit_cny) == Decimal("143.35") - 71 - 5 * Decimal(
+            "7.1"
+        ) - Decimal("20.90") * Decimal("7.2")
+        assert Decimal(snapshot.totals["settlement_profit_usd"]) == before - Decimal("35.90")
+        assert Decimal(snapshot.totals["sample_fee_usd"]) == -10
+        assert Decimal(snapshot.totals["other_platform_fees_usd"]) == Decimal("-25.90")
+        assert sum(
+            Decimal(view(period=p.value).totals["settlement_profit_usd"]) for p in snapshot.periods
+        ) == before - Decimal("35.90")
+        no_sales = next(r for r in snapshot.items if r.msku == "no-sales")
+        assert Decimal(no_sales.sample_fee_usd) == 0 and Decimal(
+            no_sales.settlement_profit_usd
+        ) == Decimal("-20.9")
+        product = next(r for r in snapshot.items if r.item_id == "111")
+        assert Decimal(product.sample_fee_usd) == -10
+        assert Decimal(product.fee_parts["settlement_profit_usd"]["customPromotionFee"]) == -5
+        assert Decimal(product.fee_parts["settlement_profit_usd"]["sample_fee_usd"]) == -10
+    fees.change(
+        session,
+        fees.Revoke(**data, version=1, reason="remove"),
+        "finance",
+        "combined-2",
+        result.history[0].id,
+    )
+    assert Decimal(view().store_profit.profit_usd) == Decimal("-5.90")
+    charges[0] = (*charges[0][:4], Decimal("5"), "a")
+    recalc_store_month(session, **data)
+    assert Decimal(view().store_profit.profit_usd) == Decimal("4.10")

@@ -732,7 +732,8 @@ const idempotencyKey = (operation: string, id: string) => (
   `frontend:${operation}:${id}:${Date.now()}`
 );
 
-export async function createIntegrationSyncManualRun(configId: string, reason: string, dates?: [string, string]) {
+export async function createIntegrationSyncManualRun(configId: string, reason: string, dates?: [string, string], offsite?: { store: string; revisit: boolean }) {
+  if (offsite && (!dates || !offsite.store.trim())) throw new Error("请选择店铺及完整账期");
   const action = dates ? "backfill" : "run";
   const response = await backendRequest<SyncRunCreatedDto>(
     `/api/integrations/sync-configs/${configId}/${action}`,
@@ -740,8 +741,11 @@ export async function createIntegrationSyncManualRun(configId: string, reason: s
       method: "POST",
       body: JSON.stringify({
         reason,
-        ...(dates ? adBackfillWindow(dates) : {}),
-        idempotency_key: idempotencyKey(dates ? "ad-backfill" : "manual-run", configId),
+        ...(offsite && dates ? {
+          offsite_store: offsite.store.trim(), revisit: offsite.revisit,
+          window_start: dates[0] + "T00:00:00Z", window_end: dates[1] + "T23:59:59Z",
+        } : dates ? adBackfillWindow(dates) : {}),
+        idempotency_key: idempotencyKey(offsite ? "offsite" : dates ? "ad-backfill" : "manual-run", configId),
       }),
     },
   );

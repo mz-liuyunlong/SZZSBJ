@@ -15,6 +15,7 @@ export interface ApiProfitRow {
   sample_fee_usd?: string; sample_fee_cny?: string;
   other_platform_fees_usd?: string | null;
   platform_fee_issues?: string[];
+  offsite_details?: { order: string; msku: string; day: string; usd: string; captured: string }[];
   display_fx_rate?: string | null;
   income_status?: "legacy" | "current";
   sales_revenue_usd?: string | null; shipping_usd?: string | null; other_income_usd?: string | null;

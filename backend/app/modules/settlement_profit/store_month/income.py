@@ -213,13 +213,14 @@ def project(row: ProfitRow, snapshot: tuple[str | None, dict[str, Parts], int] |
         )
 
 
-def profit_parts(row: ProfitRow) -> dict[str, dict[str, str]]:
+def profit_parts(row: ProfitRow, promotion: Decimal = ZERO) -> dict[str, dict[str, str]]:
     """仅读取拆列前原始收支，明细与原利润核对不平时不展示构成。"""
     original = {c: Decimal(getattr(row, c)) for c in SIGNED_COLUMNS}
     original["offsite"] = -sum(
         (Decimal(getattr(row, c)) for c in SPEND_COLUMNS if c != "sem_usd"), ZERO
     )
     original["sem_usd"] = -Decimal(row.sem_usd)
+    original["customPromotionFee"] = promotion
     result = {}
     for currency, rate, amount, cost in (
         ("usd", "1", row.settlement_profit_usd, row.cost_total_usd),

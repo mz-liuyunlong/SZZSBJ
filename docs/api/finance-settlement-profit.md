@@ -30,7 +30,7 @@ SP-1 汇总、对平、手动重算；SP-2 店铺级审核、指定商品 / 改�
 
 口径（方案 v0.8）：
 - 账单月包含的期 = 有明细的账单期，账单日按分界日（设置项，默认 5 号）归月。
-- 结算利润（美元）= 订单行各列 + 分摊到商品的店铺级费用 + 其他 WFS 服务费 + 弃置操作费 − 广告 − SEM − 货本美元；
+- 结算利润（美元）= 订单行各列 + 分摊到商品的店铺级费用 + 其他 WFS 服务费 + 弃置操作费 + 站外推广费（有符号） − 广告 − SEM − 货本美元 − 样品费美元；
   人民币按各期账单日所在月的汇率折后相加，缺汇率为空。
 - 店铺级账单行的去向见 `backend/app/modules/settlement_profit/store_month/bill_types.py`；没见过的类型进待指定并告警。
 - 评价加速器：取快照日落在本月各账单期内的每周快照（近 7 天新增），同一商品同一周只认最新一份；
@@ -67,7 +67,7 @@ GET /api/finance/settlement-profit/summary 沿用原查看权限和店铺筛选�
 
 | 字段 | 含义 |
 | --- | --- |
-| profit_usd / profit_cny | 经营净额扣除订单成本。付款摘要、预留金扣留和返还、公司专属收支、头程已含入仓费及退货中心弃置费不计利润。人民币先按每期汇率换算净收支，再减人民币成本，全月汇总后取舍 |
+| profit_usd / profit_cny | 经营净额加上已入账的有符号站外推广费，再扣除订单成本和样品费。付款摘要、预留金扣留和返还、公司专属收支、头程已含入仓费及退货中心弃置费不计利润。人民币先按每期汇率换算净收支，再减人民币成本和人民币样品费，全月汇总后取舍 |
 | ads_charged_usd | 账单广告净扣款，扣款为正，含 SEM |
 | ads_difference_usd | 已计日报减实扣，仅核差，日报缺失时只代表已计部分 |
 | pending_bill_usd | 已含在店铺利润内的待分配账单净额，沿用账单正负号 |
@@ -94,8 +94,8 @@ GET summary 的 split_fees、income_view、platform_view、hide_zero 均为可�
 - 月视图读取原商品月表，单期读取 period_items_v1。settlement_profit_usd、settlement_profit_cny、cost_total_usd、cost_total_cny、fx_rate、fx_status 原样保留。美元利润合计保持原查询的空值语义。store_profit、store_columns 及未分配金额原样返回。无原商品行的参考费用不新增商品，unlisted 提示待核实。
 - 在当前请求内核对订单、账单及 WFS 明细，先按订单、再按账期商品对平原金额。冻结、资料不全或对不上时保留原列，新增明细返回 null，标为待核实。fee_parts 按列给出带符号的四位小数金额。tax_withheld_usd 分买家支付税费和平台扣税。佣金退款归退款。移除和退货处理费从其他 WFS 中拆出。隐藏全零行在分页之前处理，实际相抵的不同分项仍可查看。
 - sales_revenue_usd 仅展示销售额、促销折扣、买家运费、补贴及其他收入的已核实合计。运费补贴缺来源。公司分摊暂为零，net_profit_usd 和 net_profit_cny 分别取原利润。profit_margin 和 net_profit_margin 用原美元利润除以销售收益，零分母或无明细时为空。display_fx_rate 只换算展示项。原核算汇率与账单月汇率可能不同。
-- other_platform_fees_usd 和对应 fee_parts 仅展示领星 customPromotionFee、独立打包费的可核实部分。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本待核实。以上展示项不进入利润。样品费单列，按下文 0168 规则分摊并扣减。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
-- fee_parts.settlement_profit_usd 和 fee_parts.settlement_profit_cny 仅在原收支、广告和货本的分项合计能对平该币种原利润时提供，使用各自币种，无需二次换算。广告与货本按影响利润的符号展示。占比以分项绝对值之和为分母。
+- other_platform_fees_usd 和对应 fee_parts 包含领星 customPromotionFee 和独立打包费。仅前者按原始正负号计入利润。缺资料返回 null 或通过 platform_fee_issues 提示，弃置货本待核实。打包费、弃置货本展示项不进入利润。销售奖励及无订单推广费用按整店当月商品销售额分配，打包费按发货数量分配，末款承接尾差。选择单期不改变整月权重。
+- fee_parts.settlement_profit_usd 和 fee_parts.settlement_profit_cny 仅在原收支、站外推广费、样品费、广告和货本的分项合计能对平该币种原利润时提供，使用各自币种，无需二次换算。样品费、广告与货本按影响利润的符号展示。占比以分项绝对值之和为分母。
 
 ## 结算利润展示分页
 
@@ -139,3 +139,10 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 可选 store_id（多个数字用逗号分隔）、period（列表原值）、q（精确匹配）、hide_zero（默认 true）、成对的 sort_key 和 sort_order。币种 USD 或 CNY。列键沿用列表排序键，前三列固定，其余不可重复。禁止 page 和 page_size。读取正式商品列表所有页，保留现有财务口径。错误使用统一响应，409 PROFIT_EXPORT_PENDING 表示明细待核，422 PROFIT_EXPORT_EMPTY 或 PROFIT_EXPORT_LIMIT 表示无结果或超过 50000 行。
 
 - GET /table-views 返回 data.applied 和 data.templates。PUT 请求 {"keys":["store","item","sku","sales"]} 应用列，附加 name 则另存个人模板，同名返回 409。DELETE 请求 {"name":"我的模板"} 只删除本人模板。写入后返回最新配置。权限主体和页面由服务端决定。
+
+## 站外推广费 offsite_v1
+
+- 复用结算利润查询、明细和导出权限。无论是否显示列，推广费在重算阶段已计入商品利润、店铺利润和单期快照，不改变沃尔玛应付对账。明细请求返回 offsite_details，含 order、msku、day、usd、captured。无订单分摊行仅给出本商品的分摊结果。列表分页不展开来源。缺快照返回 legacy，明细缺失返回 promotion。
+- POST /api/integrations/sync-configs/{config_id}/backfill 对 wfsProfitOrder V2 要求 offsite_store（单个店铺代码或 ID），revisit 默认 false。window_start、window_end 按 UTC 日期含首尾，选取完整连续已出账期间，最长 62 天。沿用既有 reason、idempotency_key、执行权限、账号和财务店铺范围。返回原 202 队列结构。其他接口不得使用上述定向参数。
+- 入队、执行、完成时复核范围。403 DATA_SCOPE_DENIED，422 OFFSITE_SCOPE_REQUIRED、OFFSITE_WINDOW_INVALID 或 OFFSITE_FULL_PERIOD_REQUIRED，409 OFFSITE_MONTH_LOCKED 或 OFFSITE_SCOPE_CHANGED。重算来源残缺可能返回 409 OFFSITE_SOURCE_INCOMPLETE，保留上次入账。
+- 原任务配置已有定时时，每次调度至多增加一个到期回查。回查以同配置、店铺和日期段最近一次成功选择为准，最少间隔 24 小时。重查仍需原操作人授权有效。已关账不执行，任务不产生 WFS 配送事实或异常案件。

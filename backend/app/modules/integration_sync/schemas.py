@@ -122,6 +122,8 @@ class TriggerRequest(StrictSchema):
 
 
 class BackfillRequest(TriggerRequest):
+    offsite_store: str | None = Field(default=None, min_length=1, max_length=128)
+    revisit: bool = False
     window_start: datetime
     window_end: datetime
 

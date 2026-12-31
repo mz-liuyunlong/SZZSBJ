@@ -278,6 +278,15 @@ class IntegrationSchedulerService:
                         )
                     )
                     run_ids.append(run.id)
+                    if (
+                        interface.provider == "lingxing"
+                        and interface.interface_key == "wfsProfitOrder"
+                    ):
+                        from .offsite_backfill import queue_revisit
+
+                        replay = queue_revisit(self.session, self.repository, run, current)
+                        if replay is not None:
+                            run_ids.append(replay)
 
                 config.last_scheduled_at = current
                 config.next_run_at = next_run_at

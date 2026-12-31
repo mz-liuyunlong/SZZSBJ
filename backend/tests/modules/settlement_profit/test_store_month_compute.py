@@ -474,6 +474,24 @@ def test_store_paid_once_even_when_storage_is_pending_and_ads_change():
     assert after["status"] == "ok"
     assert after["detail"]["store_profit"] == paid
     assert after["ad_vs_bill_usd"] != rec["ad_vs_bill_usd"]
+    data.offsite = {
+        P1.key: {
+            "items": {
+                "m:promoted": {
+                    "item_id": None,
+                    "msku": "promoted",
+                    "sku": None,
+                    "parts": {"customPromotionFee": "-20.90"},
+                }
+            }
+        }
+    }
+    charged = compute(data).reconcile[0].values
+    actual = charged["detail"]["store_profit"]
+    assert actual["net_usd"] == paid["net_usd"]
+    assert charged["diff_usd"] == after["diff_usd"]
+    assert D(actual["profit_usd"]) == D("-7.90")
+    assert D(actual["profit_cny"]) == D("92.6") - D("20.90") * P1.rate
 
 
 @pytest.mark.parametrize(

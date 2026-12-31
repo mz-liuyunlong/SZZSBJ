@@ -49,6 +49,7 @@ class ProfitRow(BaseModel):
     sales_usd: str
     other_platform_fees_usd: str | None = None
     platform_fee_issues: list[str] = []
+    offsite_details: list[dict[str, str]] = []
     shipping_usd: str | None = None
     other_income_usd: str | None = None
     sales_revenue_usd: str | None = None

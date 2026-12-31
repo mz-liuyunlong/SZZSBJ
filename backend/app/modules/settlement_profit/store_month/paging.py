@@ -208,6 +208,7 @@ def project_row(row: ProfitRow, request: PageRequest) -> ProfitRow:
         update={
             "display": display,
             "fee_parts": parts if include else None,
+            "offsite_details": row.offsite_details if include else [],
         }
     )
 

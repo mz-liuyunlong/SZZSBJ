@@ -219,3 +219,5 @@ testing，后端工程师，独立工作树 sync-patrol-1229，feat/sync-patrol-
 ### FIN-WFS-SPLIT-PO-1231 · 订单审核拆单成本匹配
 
 后端工程师，fix/wfs-split-po-1231，工作树后缀 wfs-split-po-1231，基线 9072defc。延续[结算利润补数方案](../../PRPs/profit8-recovery.md)和原成本来源规则，限修复匹配、测试、只读试算和提交 PR。本次不合并、不发布、不回写。
+
+| FIN-OFFSITE | 推广费入账和定向回溯 | 后端工程师 | in_review | finance-offsite | codex/finance-offsite | 50271cc7 | PRPs/finance-offsite.md | settlement_profit、integration_sync、对应 UI/测试/文档 | - | - | 临时库 | 保留 | 生产操作 | #661 评审 | 本地批准 |

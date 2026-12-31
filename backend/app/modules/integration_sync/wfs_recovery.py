@@ -355,6 +355,7 @@ def enqueue_wfs_retries(session: Session, now: datetime, *, limit: int = 20) -> 
             IntegrationSyncRun.provider == "lingxing",
             IntegrationSyncRun.interface_key == WFS_SETTLEMENT_V2_SPEC.interface_key,
             IntegrationSyncRun.status == "failed",
+            ~IntegrationSyncRun.idempotency_key.startswith("offsite-v1:"),
             IntegrationSyncRun.error_code.in_(RETRY_CODES),
             IntegrationSyncRun.finished_at >= now - REUSE_AGE,
             IntegrationSyncRun.finished_at <= now,

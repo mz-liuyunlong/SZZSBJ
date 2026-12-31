@@ -174,6 +174,7 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
     ]
     lines = [
         OrderLineIn(
+            line_key=line.line_key,
             period_key=line.period_key,
             item_id=line.item_id,
             msku=line.msku,
@@ -254,9 +255,12 @@ def load_inputs(session: Session, *, store_id: str, bill_month: date) -> StoreMo
                 session, store_id=store_id, period_keys=sorted(approved), fee_source="inbound"
             )
         )
+    from .offsite import bookings
+
     return StoreMonthInputs(
         store_id=store_id,
         bill_month=bill_month,
+        offsite=bookings(session, store_id, bill_month, keys, lines),
         periods=period_in,
         order_lines=lines,
         bill_rows=bill_rows,
@@ -371,6 +375,7 @@ def _restrict_period(
         if (
             not isinstance(old.get("period_items_v1"), list)
             or len(prior.get("meta", [])) != len(old["period_items_v1"])
+            or old.get("offsite_v1") != new.get("offsite_v1")
             or old.get("wfs_snapshot") != new.get("wfs_snapshot")
             or old.get("period_dates") != new["period_dates"]
             or any(prior.get(k) != new["period_rollup_v1"][k] for k in ("sem_days", "ad_days"))
@@ -411,6 +416,24 @@ def recalc_store_month(
         result = StoreMonthResult(status="no_period")
         result.items_deleted = _clear_month(session, store_id, bill_month, at, result)
         return result
+    if not closed:
+        for existing in session.scalars(
+            select(SettlementReconcileStorePeriod).where(
+                SettlementReconcileStorePeriod.store_id == store_id,
+                SettlementReconcileStorePeriod.bill_month == bill_month,
+            )
+        ):
+            if existing.frozen_at is not None:
+                return StoreMonthResult(status="skipped_closed")
+            old = (existing.detail or {}).get("offsite_v1") or {}
+            fresh = inputs.offsite.get(existing.period_key)
+            if (
+                fresh
+                and fresh["issues"]
+                and old.get("items")
+                and (old.get("sources") != fresh["sources"] or old.get("items") != fresh["items"])
+            ):
+                raise PeriodRecalcError("OFFSITE_SOURCE_INCOMPLETE")
     out = compute(inputs)
 
     from .sample_allocation import apply_samples
