@@ -6,6 +6,8 @@ for (const height of [600, 900]) {
     await page.setViewportSize({ width: 1280, height });
     await page.addInitScript(() => localStorage.setItem("szzsbj_auth_token", "synthetic-test-token"));
     let queries = 0;
+    let applied: string[] | null = null;
+    const templates: { name: string; keys: string[] }[] = [];
     await page.route("**/api/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (!path.startsWith("/api/")) return route.fallback();
@@ -13,6 +15,18 @@ for (const height of [600, 900]) {
       let data: unknown = null;
       if (path === "/api/auth/me") {
         data = { id: 1, username: "synthetic", is_super_admin: true, permissions: ["*"], role_keys: [], role_names: [] };
+      } else if (path.endsWith("/table-views")) {
+        if (route.request().method() === "PUT") {
+          const change = route.request().postDataJSON();
+          if (change.name) templates.push(change);
+          else applied = change.keys;
+        }
+        data = { applied, templates };
+      } else if (path.endsWith("/export")) {
+        return route.fulfill({
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          body: "synthetic",
+        });
       } else if (path.endsWith("/summary")) {
         queries++;
         const params = new URL(route.request().url()).searchParams;
@@ -91,6 +105,29 @@ for (const height of [600, 900]) {
     await expect(page.getByText("全部账期").first()).toBeInViewport();
     for (const name of ["SKU", "结算利润率"]) {
       await expect(page.getByRole("columnheader", { name: new RegExp("^" + name) }).first()).toBeInViewport();
+    }
+    if (height === 900) {
+      await page.getByRole("button", { name: "列配置" }).click();
+      await page.getByLabel("显示列：件数", { exact: true }).uncheck();
+      await page.getByRole("button", { name: "保存为新模板" }).click();
+      await page.getByLabel("模板名称").fill("财务精简");
+      await page.getByRole("button", { name: "保存模板" }).click();
+      await expect.poll(() => templates[0]?.name).toBe("财务精简");
+      await page.getByRole("button", { name: "保存并应用" }).click();
+      await expect(quantity).toHaveCount(0);
+      const [request, download] = await Promise.all([
+        page.waitForRequest(req => req.url().endsWith("/export")),
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "导出 Excel" }).click(),
+      ]);
+      expect(request.postDataJSON()).toEqual({
+        bill_month: expect.any(String), currency: "CNY", hide_zero: true, columns: templates[0].keys,
+      });
+      expect(templates[0].keys).not.toContain("quantity");
+      expect(download.suggestedFilename()).toMatch(/xlsx$/);
+      await page.reload();
+      await expect(page.getByRole("button", { name: "导出 Excel" })).toBeEnabled();
+      await expect(quantity).toHaveCount(0);
     }
   });
 }

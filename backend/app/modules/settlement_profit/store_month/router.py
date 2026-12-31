@@ -9,19 +9,30 @@
 from __future__ import annotations
 
 import gzip
+import logging
 import re
 from datetime import date
 from typing import Annotated, Any, Final, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorEnvelope, SuccessEnvelope, get_request_id, success_response
 from app.core.auth import Principal
 from app.core.permissions import has_permission, require_permission
 from app.db.session import get_db_session
+from app.modules.settlement_profit.order_review.export import XLSX_MEDIA_TYPE
 from app.modules.settlement_profit.store_month import review, service
+from app.modules.settlement_profit.store_month.export import (
+    FIXED,
+    TITLES,
+    ProfitExportRequest,
+    scoped_stores,
+    workbook,
+)
 from app.modules.settlement_profit.store_month.paging import SORT_KEYS, PageRequest
 from app.modules.settlement_profit.store_month.schemas import (
     RecalcData,
@@ -30,8 +41,10 @@ from app.modules.settlement_profit.store_month.schemas import (
     StoresData,
     SummaryData,
 )
+from app.modules.table_views import TableViewPolicy, table_view_router
 
 READ_PERMISSION: Final = "page:finance:settlement-profit:view"
+EXPORT_PERMISSION: Final = "action:finance:settlement-profit:export"
 RECALC_PERMISSION: Final = "action:finance:settlement-profit:recalc"
 # SP-2（迁移 0123 登记）
 ADJUST_PERMISSION: Final = "action:finance:settlement-profit:adjust"
@@ -39,6 +52,19 @@ REVIEW1_PERMISSION: Final = "action:finance:settlement-profit:review1"
 REVIEW2_PERMISSION: Final = "action:finance:settlement-profit:review2"
 
 router = APIRouter(prefix="/api/finance/settlement-profit", tags=["Finance Settlement Profit"])
+
+router.include_router(
+    table_view_router(
+        TableViewPolicy(
+            page="finance_settlement_profit",
+            path="/table-views",
+            permission=READ_PERMISSION,
+            fixed=FIXED,
+            allowed=frozenset(TITLES),
+        )
+    )
+)
+audit = logging.getLogger("audit.settlement_profit")
 
 db_session = Annotated[Session, Depends(get_db_session)]
 reader = Annotated[Principal, Depends(require_permission(READ_PERMISSION))]
@@ -61,6 +87,60 @@ def _api_error(exc: service.StoreMonthError) -> ApiError:
 
 def _stores(value: str | None) -> list[str] | None:
     return [part for part in value.split(",") if part] if value else None
+
+
+@router.post(
+    "/export",
+    response_class=Response,
+    operation_id="exportSettlementProfit",
+    summary="按筛选、币种、排序和可见列导出全部商品，最多 5 万行",
+    responses={
+        **ERRORS,
+        200: {"content": {XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}}},
+    },
+)
+def export_profit(
+    request: Request,
+    payload: ProfitExportRequest,
+    session: db_session,
+    principal: reader,
+    _: Annotated[Principal, Depends(require_permission(EXPORT_PERMISSION))],
+) -> Response:
+    count = 0
+    outcome = "failed"
+    scope = "unresolved"
+    try:
+        # 独立请求会话只读，账期、权限和商品投影使用同一快照。
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        stores = scoped_stores(session, principal, payload.store_id)
+        scope = ",".join(stores) if stores else "all"
+        content, count = workbook(session, payload, stores)
+        outcome = "success"
+    except service.StoreMonthError as exc:
+        outcome = exc.code
+        raise _api_error(exc) from exc
+    finally:
+        audit.info(
+            "profit_export actor=%s month=%s period=%r stores=%s "
+            "currency=%s rows=%s status=%s request=%s",
+            principal.user_id,
+            payload.bill_month,
+            payload.period,
+            scope,
+            payload.currency,
+            count,
+            outcome,
+            get_request_id(request),
+        )
+    filename = f"结算利润_{payload.bill_month:%Y-%m}_{payload.currency}_{count}行.xlsx"
+    return Response(
+        content=content,
+        media_type=XLSX_MEDIA_TYPE,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename),
+        },
+    )
 
 
 def _accepts_gzip(header: str) -> bool:

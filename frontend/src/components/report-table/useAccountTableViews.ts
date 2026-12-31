@@ -5,26 +5,28 @@ export interface ColumnTemplate { name: string; keys: string[] }
 export interface TableViews { applied: string[] | null; templates: ColumnTemplate[] }
 type Mutation = { keys: string[]; name?: string } | { name: string };
 
-export function useAccountTableViews(endpoint: string, defaults: string[], notify: (text: string) => void) {
-  const [views, setViews] = useState<TableViews>();
+export function useAccountTableViews(endpoint: string, defaults: string[], notify: (text: string) => void, owner: string | null = "") {
+  const [loaded, setLoaded] = useState<{ owner: string | null; data: TableViews }>();
+  const views = owner !== null && loaded?.owner === owner ? loaded.data : undefined;
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
 
   useEffect(() => {
+    if (owner === null) return;
     const controller = new AbortController();
     const { signal } = controller;
     void backendRequest<TableViews>(endpoint, { signal }).then(({ data }) => {
       if (!Array.isArray(data.templates) || !(data.applied === null || Array.isArray(data.applied))) {
         throw new Error("Invalid table views");
       }
-      if (!signal.aborted) setViews(data);
+      if (!signal.aborted) setLoaded({ owner, data });
     }).catch(() => {
       if (!signal.aborted) setFailed(true);
     });
     return () => controller.abort();
-  }, [endpoint, attempt]);
+  }, [endpoint, attempt, owner]);
 
   const save = async (change: Mutation) => {
     if (!views || pending.current) return false;
@@ -35,7 +37,7 @@ export function useAccountTableViews(endpoint: string, defaults: string[], notif
         method: "keys" in change ? "PUT" : "DELETE",
         body: JSON.stringify(change),
       });
-      setViews(data);
+      setLoaded({ owner, data });
       return true;
     } catch (error) {
       notify(error instanceof BackendRequestError && error.status === 409
