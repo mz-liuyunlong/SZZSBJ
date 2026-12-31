@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
@@ -130,9 +131,29 @@ def test_feishu_send_notice_text_can_send_interactive_card_to_both_ids(monkeypat
     assert '"template": "red"' in payload["content"] or '"template":"red"' in payload["content"]
 
 
-def test_cycle_eligibility_requires_approval_before_next_cycle() -> None:
-    # Cycle eligibility is pure arithmetic in the evaluator; this documents the
-    # approved -> next +3 days policy used by the approval flow.
-    latest = 3
-    assert 6 >= latest + 3
-    assert 5 < latest + 3
+def test_delayed_arr05_fill_stays_on_notified_cycle_until_approved(monkeypatch) -> None:
+    from app.modules.alert_scripts.action_router import _fill_items
+
+    session = MagicMock()
+    session.scalar.side_effect = [date(2026, 12, 6), True, True] * 4
+    session.scalars.return_value = ["a|s|i|cycle=3"]
+    result = session.execute.return_value
+    result.mappings.return_value.all.return_value = [
+        dict(source_account_ref="a", store_id="s", item_id="i", store_name="shop",
+             local_sku="sku", msku="m", local_name="item", launch_date_cn=date(2026, 12, 1),
+             ad_spend_sum=0, impressions_sum=0, ad_row_count=0)
+    ]
+    result.all.return_value = []
+    monkeypatch.setattr(service, "_owner_index", lambda session: {})
+    monkeypatch.setattr(service, "_owner_open_ids", lambda session: {})
+    monkeypatch.setattr(service, "_owner_target", lambda *args: ("owner", "name"))
+
+    def pending(status):
+        existing = {("a|s|i", 3): {"status": status}} if status else {}
+        return [item.cycle for item in _fill_items(session, target="owner", existing=existing)]
+
+    assert pending(None) == [3]
+    assert pending("rejected") == [3]
+    assert pending("submitted") == []
+    result.all.return_value = [("a|s|i", 3)]
+    assert pending("approved") == [6]

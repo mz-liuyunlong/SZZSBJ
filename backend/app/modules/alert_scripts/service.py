@@ -629,15 +629,16 @@ def evaluate_wfs_no_ads(session: Session, now: datetime) -> Evaluation:
         # approval therefore postpones the next escalation instead of closing the
         # item forever.
         cycle = (decision.no_ads_days // 3) * 3 if decision.no_ads_days >= 3 else 0
+        latest = latest_escalated_cycle.get(base_key)
+        if latest is not None and latest > cycle:
+            # Legacy once-ever marks and future cycles remain suppressed.
+            continue
+        if latest is not None and latest not in approved_cycles.get(base_key, set()):
+            # Late submissions and corrections must close the notified cycle.
+            cycle = latest
         cycle_key = f"{base_key}|cycle={cycle}"
         row["cycle_key"] = cycle_key
-        latest = latest_escalated_cycle.get(base_key)
-        if latest is None:
-            cycle_eligible = cycle >= 3
-        elif latest in approved_cycles.get(base_key, set()):
-            cycle_eligible = cycle >= latest + 3
-        else:
-            cycle_eligible = False
+        cycle_eligible = latest is None or cycle >= latest + 3
         if decision.escalate and cycle > 0:
             action_items.append(
                 {
