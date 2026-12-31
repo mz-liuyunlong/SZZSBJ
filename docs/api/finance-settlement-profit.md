@@ -108,3 +108,17 @@ GET /api/finance/settlement-profit/summary 保留查看权限和原筛选。省�
 ### 历史账期证据
 
 重算只读回查旧账期完整且同店同币的官方归档，不覆盖账单应付。历史未分类广告仅在账户唯一、三类回执完整、原件与非零事实逐笔一致且无正式覆盖时按店计入。沿用原权限和审批。
+
+## 商品列表导出和个人模板
+
+以下路径相对于 /api/finance/settlement-profit，均要求 page:finance:settlement-profit:view。
+
+- POST /export 另需 action:finance:settlement-profit:export、primary 来源与财务店铺范围。未选店时限授权店铺，显式越权返回 403。成功返回私有、禁止缓存的 XLSX 附件。JSON 请求示例如下。
+
+```json
+{"bill_month":"2026-11-01","currency":"USD","columns":["store","item","sku","sales","profit_usd","margin"],"hide_zero":true,"sort_key":"sales","sort_order":"descend"}
+```
+
+可选 store_id（多个数字用逗号分隔）、period（列表原值）、q（精确匹配）、hide_zero（默认 true）、成对的 sort_key 和 sort_order。币种 USD 或 CNY。列键沿用列表排序键，前三列固定，其余不可重复。禁止 page 和 page_size。读取正式商品列表所有页，保留现有财务口径。错误使用统一响应，409 PROFIT_EXPORT_PENDING 表示明细待核，422 PROFIT_EXPORT_EMPTY 或 PROFIT_EXPORT_LIMIT 表示无结果或超过 50000 行。
+
+- GET /table-views 返回 data.applied 和 data.templates。PUT 请求 {"keys":["store","item","sku","sales"]} 应用列，附加 name 则另存个人模板，同名返回 409。DELETE 请求 {"name":"我的模板"} 只删除本人模板。写入后返回最新配置。权限主体和页面由服务端决定。

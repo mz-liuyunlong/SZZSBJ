@@ -991,3 +991,7 @@ GET / PUT / DELETE `/api/sales/daily-sales/table-views`，使用 `page:sales:dai
 ### 清货单条审批调整（2026-12-30）
 
 [POST /api/clearance/applications/{application_id}/review](../api/clearance-review-plan.md) 沿用清货审批权限和店铺范围。批准数量取 biz_clearance_applications.approved_qty，计划日期优先取 biz_clearance_events 的 running 事件，缺失时沿用申请快照或 submitted 事件。
+
+### FIN-EXPORT-1231 结算利润导出和列配置
+
+POST /api/finance/settlement-profit/export 只读复用月度、分期商品列表和展示投影。GET、PUT、DELETE /api/finance/settlement-profit/table-views 仅操作当前账号的 user_table_views，页面键 finance_settlement_profit。权限、参数、错误见 [接口说明](../api/finance-settlement-profit.md)。无外部同步或新表。

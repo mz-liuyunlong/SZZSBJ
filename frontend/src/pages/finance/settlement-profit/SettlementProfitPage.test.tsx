@@ -60,6 +60,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const answer = (url: string) => {
+  if (url.endsWith("/table-views")) return { data: { applied: null, templates: [] } };
   // SP-2 审核区（本页用例不关心，给空）
   if (url.includes("/store-items")) return { data: { items: [], total: 0 } };
   if (url.includes("/adjustments")) return { data: { items: [] } };
@@ -206,7 +207,7 @@ describe("结算利润只读页", () => {
     await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.some(([url]) => String(url).includes("period=a%2Fb"))).toBe(true));
     fireEvent.click(await screen.findByRole("button", { name: /重\s*置/ }));
     await waitFor(() => expect(vi.mocked(backendRequest).mock.calls.filter(([url]) => String(url).includes("/summary")).at(-1)?.[0]).not.toContain("period="));
-    expect(vi.mocked(backendRequest).mock.calls.every(([url]) => /\/(summary|stores)\?/.test(String(url)))).toBe(true);
+    expect(vi.mocked(backendRequest).mock.calls.every(([url]) => String(url).endsWith("/table-views") || /\/(summary|stores)\?/.test(String(url)))).toBe(true);
   });
 
   it("广告缺数时保留 SB 和已确认零，SEM 等待核实", async () => {
@@ -253,7 +254,7 @@ describe("结算利润只读页", () => {
     vi.mocked(backendRequest).mockImplementation((async (url: string) =>
       url.includes("/summary") ? pending : answer(url)) as never);
     render(<QueryClientProvider client={client}><SettlementProfitPage page={PAGE} /></QueryClientProvider>);
-    await waitFor(() => expect(backendRequest).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(backendRequest).toHaveBeenCalledTimes(3));
     expect(screen.queryAllByTestId("row")).toHaveLength(0);
     expect(document.body.textContent).not.toContain("合成店");
     deny(new BackendRequestError(401, "UNAUTHORIZED"));
