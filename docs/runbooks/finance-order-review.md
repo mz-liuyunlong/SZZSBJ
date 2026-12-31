@@ -2,6 +2,10 @@
 
 接口与规则：`docs/api/finance-order-review.md`。
 
+### WFS 拆单核对
+
+同一订单行可能分成多个采购单。用销售明细核对每个采购单的件数，再查看订单成本来源。例如 30 件分成 18、9、3 件，成本段合计应为 30 件，不能再加一次整单成本。若出现缺口，检查各采购单是否有同店同商品的出库流水；不要用其他订单的价格补差。固定值留给财务核实，最近签收成本保留待审。已审核或已关账记录按原流程处理。
+
 ## 1. 上线步骤（负责人授权后由部署 AI 按票据执行）
 
 1. 迁移：`uv run alembic upgrade head`（到 `20261128_0105_settlement_recalc_queue`。0105 只新建重算队列表 `settlement_recalc_queue`。回滚前检查：还有 queued / running / failed 的期就拒绝回滚，先等 sweep 扫空队列、在页面「重算」这些期（页面重算真的算成功才会把这一期 failed 的行标成 done）；只剩 done 才删表。已结账的期有 failed 时，要先解锁、重算、再结账，回滚保护才会放行。0101 `20261127_0101_finance_order_review_permissions`：登记订单审核权限；加 3 列：审核动作表 `idempotency_key`，录入表 `revoke_idempotency_key`、`platform_order_no`（并改范围约束）；新建 `manual_settlement_review_requests` 表存批量审核的请求编号和结果。回滚前先检查，权限已分配、新列有值、或请求表有数据，就拒绝回滚）。

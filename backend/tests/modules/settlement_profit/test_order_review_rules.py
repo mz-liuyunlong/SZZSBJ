@@ -402,6 +402,89 @@ def test_unknown_source_is_cost_missing_and_blank(source: str | None) -> None:
     assert line.cost_total_cny is None
 
 
+class SplitLookups(DictLookups):
+    def __init__(self, by_po: dict[str, list[FlowSegment]]) -> None:
+        super().__init__()
+        self.by_po = by_po
+
+    def flow_segments(self, order_nos: Iterable[str], gtin: str | None) -> list[FlowSegment]:
+        return [f for n in order_nos for f in self.by_po.get(n, [])]
+
+
+def split_sale(*units: int) -> list[BillRow]:
+    return [
+        replace(r, purchase_order_no=f"PO-{i}")
+        for i, n in enumerate(units)
+        for r in sale_rows(qty=n)[:2]
+    ]
+
+
+def test_split_wfs_uses_each_sale_po_once_and_never_adds_customer_summary() -> None:
+    rows = split_sale(18, 9, 3)
+    lookups = SplitLookups(
+        {
+            ORDER: [flow(qty=30)],
+            "PO-0": [flow(qty=18)],
+            "PO-1": [flow(qty=4), flow(qty=5)],
+            "PO-2": [flow(qty=3)],
+        }
+    )
+    line = compute(rows, lookups)
+    assert line.quantity == 30
+    assert line.purchase_order_no == "PO-0"
+    assert line.auto_passed
+    assert [Decimal(s["quantity"]) for s in line.cost_sources] == [18, 4, 5, 3]
+    assert line.purchase_cny == Decimal("23.9994")
+    assert compute(list(reversed(rows)), lookups).cost_total_cny == line.cost_total_cny
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        [flow(qty=2)],
+        [replace(flow(), gtin=None)],
+        [flow(msku="OTHER")],
+        [replace(flow(), unmapped_store=True)],
+    ],
+)
+def test_split_wfs_does_not_guess_missing_or_ambiguous_cost(bad: list[FlowSegment]) -> None:
+    line = compute(split_sale(1, 1), SplitLookups({"PO-0": [flow()], "PO-1": bad}))
+    assert line.cost_total_cny is None
+    assert "cost_missing" in line.reasons
+
+
+def test_split_wfs_first_po_cannot_cover_another_but_full_customer_flow_can() -> None:
+    rows = split_sale(1, 1)
+    lookups = SplitLookups({"PO-0": [flow(qty=2)]})
+    assert compute(rows, lookups).cost_total_cny is None
+    lookups.by_po[ORDER] = [flow(qty=2)]
+    assert compute(rows, lookups).cost_total_cny == 8
+
+
+def test_split_wfs_preserves_fixed_and_last_received_review() -> None:
+    lookups = SplitLookups(
+        {
+            "PO-0": [flow()],
+            "PO-1": [flow(source="无源单配置-最近签收成本")],
+            "PO-2": [flow(source="无源单配置-固定值")],
+        }
+    )
+    line = compute(split_sale(1, 1), lookups)
+    assert line.cost_total_cny == 16 and line.reasons == ["last_received"]
+    line = compute(split_sale(1, 1, 1), lookups)
+    assert line.cost_total_cny is None
+    assert "fixed_value_manual" in line.reasons and not line.auto_passed
+
+
+def test_split_wfs_conflicting_order_lines_do_not_share_po_costs() -> None:
+    rows = split_sale(1, 1)
+    groups = group_order_rows([*rows, replace(rows[2], customer_order_line_no="2")])
+    lookups = SplitLookups({"PO-0": [flow()], "PO-1": [flow()]})
+    line = compute_line(groups[0], store_id=STORE, lookups=lookups, settings=settings())
+    assert line.cost_total_cny is None
+
+
 def test_no_flow_row_at_all_is_cost_missing() -> None:
     line = compute(sale_rows(), DictLookups())
     assert line.reasons == ["cost_missing"]

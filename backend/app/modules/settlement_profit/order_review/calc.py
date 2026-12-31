@@ -276,6 +276,7 @@ def _chunked(values: list[str]) -> Iterable[list[str]]:
 
 def _segment_of(row: WfsCostValuationFlowOds) -> FlowSegment:
     return FlowSegment(
+        unmapped_store=row.store_id is None,
         cost_source=row.cost_source,
         msku=row.msku,
         gtin=row.gtin,
@@ -390,7 +391,11 @@ class DbLookups(Lookups):
             order_nos = list(
                 dict.fromkeys(n for n in (group.order_no, group.purchase_order_no) if n)
             )
-            flows = self.flow_segments(order_nos, group.gtin)
+            # 保留各采购单的边界，同样的总件数也可能来自不同拆单。
+            flows = [
+                (number, [_without_row_hash(f) for f in self.flow_segments([number], group.gtin)])
+                for number in group.lookup_numbers()
+            ]
             items = sorted({row.partner_item_id or "" for row in group.rows})
             listing = [
                 [
@@ -410,7 +415,7 @@ class DbLookups(Lookups):
             )
             per_group.append(
                 {
-                    "flows": [_without_row_hash(flow) for flow in flows],
+                    "flows": flows,
                     "outbound": [self.outbound_orders(number) for number in order_nos],
                     "listing": listing,
                     "original": original,
@@ -845,7 +850,7 @@ class OrderReviewCalculator:
             listings=self._listings(store_id),
         )
         groups = group_order_rows(rows)
-        lookups.preload(n for g in groups for n in (g.order_no, g.purchase_order_no) if n)
+        lookups.preload(n for g in groups for n in g.lookup_numbers())
         lookups.preload_originals(groups)
         fingerprint = lookups.fingerprint(
             rows=rows, groups=groups, settings=settings, bill_month=bill_month
