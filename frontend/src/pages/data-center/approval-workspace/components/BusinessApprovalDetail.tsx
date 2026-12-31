@@ -10,6 +10,20 @@ const display = (value: unknown): string => {
 };
 
 const detailSpecs: Record<string, { heading: string; fields: { field: string; label: string }[]; limitation: string }> = {
+  arr05_reason: {
+    heading: "ARR-05 原因说明 · 无广告升级提醒",
+    fields: [
+      { field: "store_name", label: "店铺" },
+      { field: "sku", label: "SKU" },
+      { field: "msku", label: "MSKU" },
+      { field: "product_name", label: "商品" },
+      { field: "owner_name", label: "负责人" },
+      { field: "launch_date_cn", label: "可售日" },
+      { field: "no_ads_days", label: "已无广告天数" },
+      { field: "cycle", label: "本周期（可售满天数）" },
+    ],
+    limitation: "审批通过后按可售日每 +3 天进入下一周期复查；驳回时按所选通知人发送飞书通知。",
+  },
   new_product_evaluation_review: {
     heading: "新品表现 · 测评复核",
     fields: [
@@ -47,7 +61,9 @@ export default function BusinessApprovalDetail({ detail }: { detail: ApprovalDet
   const raw = detail.snapshot as Record<string, unknown>;
   const source = raw.source && typeof raw.source === "object"
     ? raw.source as Record<string, unknown>
-    : detail.approval_type === "new_product_evaluation_review" ? raw : {};
+    : detail.approval_type === "new_product_evaluation_review" || detail.approval_type === "arr05_reason"
+      ? raw
+      : {};
   const policy = raw.approval_policy && typeof raw.approval_policy === "object"
     ? raw.approval_policy as Record<string, unknown>
     : {};
@@ -69,8 +85,10 @@ export default function BusinessApprovalDetail({ detail }: { detail: ApprovalDet
           <div><Tag color="blue">申请人</Tag>{detail.applicant_name ?? "身份待核实"}</div>
           <Typography.Text strong>申请理由</Typography.Text>
           <Typography.Paragraph style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.reason || "未提供"}</Typography.Paragraph>
-          <Typography.Text strong>申请证据</Typography.Text>
-          <Typography.Paragraph style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.evidence || "未附证据"}</Typography.Paragraph>
+          {detail.approval_type !== "arr05_reason" && <Typography.Text strong>申请证据</Typography.Text>}
+          {detail.approval_type !== "arr05_reason" && (
+            <Typography.Paragraph style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.evidence || "未附证据"}</Typography.Paragraph>
+          )}
         </Space>
       </Card>
     </div>

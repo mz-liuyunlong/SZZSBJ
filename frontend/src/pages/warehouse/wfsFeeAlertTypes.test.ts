@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { wfsFeeAlertRows } from "@/pages/warehouse/wfsFeeAlertMockData";
 import {
   createWfsFeeAlertInitialFilters,
+  createWfsFeeAlertFiltersFromSearch,
   defaultWfsDetectionWindow,
   filterWfsFeeAlertRows,
   getPendingWfsAmount,
@@ -75,5 +76,31 @@ describe("wfsFeeAlertTypes", () => {
       && row.reason === "尺寸重量异常"
       && row.sku.includes("KIT-BAKE"))).toBe(true);
     expect(getPendingWfsAmount(rows[0])).toBeCloseTo(160.8);
+  });
+
+  it("initializes store/owner/MSKU/status filters from a card deep link", () => {
+    const params = new URLSearchParams({
+      case_id: "case-1",
+      store: "美国一店",
+      owner: "张三",
+      msku: "YC00001-1A",
+      status: "跟进中",
+      date_from: "2026-12-21",
+      date_to: "2026-12-30",
+    });
+    const filters = createWfsFeeAlertFiltersFromSearch(params);
+    expect(filters).not.toBeNull();
+    expect(filters?.stores).toEqual(["美国一店"]);
+    expect(filters?.owners).toEqual(["张三"]);
+    expect(filters?.statuses).toEqual(["跟进中"]);
+    expect(filters?.searchField).toBe("msku");
+    expect(filters?.keyword).toBe("YC00001-1A");
+    // A case-id card link opens the exact case; the timestamp date window is
+    // intentionally not used server-side so boundary time zones cannot hide it.
+    expect(filters?.dateRange).toEqual(["", ""]);
+  });
+
+  it("returns null without card deep-link parameters", () => {
+    expect(createWfsFeeAlertFiltersFromSearch(new URLSearchParams())).toBeNull();
   });
 });

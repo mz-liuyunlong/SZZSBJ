@@ -18,11 +18,16 @@ from app.celery_app import celery_app
 from app.db.session import get_session_factory
 from app.modules.iam.feishu_service import FeishuDeliveryError, FeishuService
 
-from . import performance_broadcast, recipients, service
+from . import cards, performance_broadcast, recipients, service
 
 logger = logging.getLogger(__name__)
 
 RunFn = Callable[[Session, datetime], service.Evaluation]
+INCIDENT_RULES = frozenset({"ADS-04", "SALE-11"})
+
+
+def _ads_window_open(local: datetime) -> bool:
+    return (8, 0) <= (local.hour, local.minute) <= (22, 0)
 
 
 def _outbound_enabled() -> bool:
@@ -30,7 +35,7 @@ def _outbound_enabled() -> bool:
     return os.getenv("SZZSBJ_ALERT_SCRIPTS_OUTBOUND_ENABLED", "").strip().lower() == "true"
 
 
-def _claim(session: Session, rule_code: str, run_date: str) -> dict | None:
+def _claim(session: Session, rule_code: str, run_date: str, slot: int = -1) -> dict | None:
     claimed = session.execute(
         text(
             """
@@ -38,11 +43,18 @@ def _claim(session: Session, rule_code: str, run_date: str) -> dict | None:
             VALUES (:rule_code, CAST(:run_date AS date), 'running')
             ON CONFLICT (rule_code, run_date) DO UPDATE
             SET status='running', started_at=now(), finished_at=NULL
-            WHERE ops_alert_script_runs.status='failed' AND :enabled
+            WHERE (ops_alert_script_runs.status='failed' AND :enabled)
+               OR (:slot >= 0 AND ops_alert_script_runs.status IN ('succeeded','skipped','dry_run')
+                   AND coalesce((ops_alert_script_runs.summary->>'scan_hour')::int,-1) < :slot)
             RETURNING summary
             """
         ),
-        {"rule_code": rule_code, "run_date": run_date, "enabled": _outbound_enabled()},
+        {
+            "rule_code": rule_code,
+            "run_date": run_date,
+            "enabled": _outbound_enabled(),
+            "slot": slot,
+        },
     ).scalar()
     session.commit()
     return claimed
@@ -75,7 +87,7 @@ def _receipt(target: str, key: str) -> str:
 def _mark(session: Session, code: str, keys: set[str], day: date | None) -> None:
     if keys:
         if day is None:
-            raise ValueError("Missing ARR-05 data date")
+            raise ValueError("Missing alert data date")
         session.execute(
             text("""
             INSERT INTO ops_alert_script_marks(rule_code, object_key, marked_on)
@@ -90,13 +102,10 @@ def _deliver(
 ) -> None:
     messages = list(evaluation.messages)
     unconfigured = summary["broadcast_unconfigured"]
-    targets = []
     for code, body in evaluation.broadcasts.items():
         audience = list(dict.fromkeys(recipients.targets_for_rule(session, code)))
         if not audience:
             unconfigured.append(code)
-        if code == "ARR-05":
-            targets = audience
         for target in audience:
             messages.append(service.AlertMessage(code, target, f"{code}:broadcast", body))
     # W-05 SALE-01/02/03 extra configured groups/people (same candidate set,
@@ -117,70 +126,108 @@ def _deliver(
             )
     summary["extra_targets"] = len(extra_targets)
     # PROD-09 includes unmatched rows in the group text, unlike owner DMs.
+    # Missing owners now have a confirmed fallback recipient (张清宇); this count
+    # remains visible in the run summary but is not a delivery failure.
     summary["missing_owners"] = (
-        0
-        if evaluation.rule_code == "PROD-09"
-        else evaluation.stats.get("owner_unmatched_skipped", 0)
+        evaluation.stats.get("owner_unmatched_skipped", 0)
         + evaluation.stats.get("arr-04_owner_unmatched", 0)
+        + evaluation.stats.get("arr-05_owner_unmatched", 0)
+        + evaluation.stats.get("owner_fallback", 0)
+        + evaluation.stats.get("owner_unmatched", 0)
+        + evaluation.stats.get("missing_owners", 0)
     )
     summary["messages"] = len(messages)
     if not _outbound_enabled():
         summary["dry_run"] = len(messages)
         return
 
-    # ARR-05 is once per item, even when only part of a group succeeded yesterday.
-    keys = set(evaluation.escalation_keys)
-    receipts = set()
-    if targets and keys:
+    # ARR-05 receipts are scoped to (owner target, item + 3-day cycle).
+    all_ack_keys = {
+        key
+        for message in messages
+        if message.rule_code == "ARR-05"
+        for key in (message.mark_keys or evaluation.escalation_keys)
+    }
+    receipts: set[str] = set()
+    if all_ack_keys:
         receipts = set(
             session.scalars(
                 text("""
             SELECT object_key FROM ops_alert_script_marks
             WHERE rule_code='ARR-05-ACK' AND object_key=ANY(:ids)
         """),
-                {"ids": [_receipt(t, k) for t in targets for k in keys]},
+                {
+                    "ids": [
+                        _receipt(message.target, key)
+                        for message in messages
+                        if message.rule_code == "ARR-05"
+                        for key in (message.mark_keys or evaluation.escalation_keys)
+                    ]
+                },
             )
         )
     sender = FeishuService.from_settings() if messages else None
     for message in messages:
         code, target, body = message.rule_code, message.target, message.body
-        # Evaluators produce one daily digest per rule and recipient.
+        # Multi-card first reports also include the exact objects in each batch.
         identity = f"alert-script:{code}:{run_date}:{target}"
-        pending = set()
-        if code == "ARR-05":
-            pending = {k for k in keys if _receipt(target, k) not in receipts}
-            if keys and not pending:
+        pending: set[str] = set()
+        if code in INCIDENT_RULES:
+            if not message.mark_keys or not evaluation.data_date:
+                raise ValueError("Incident digest requires object keys and a date")
+            identity += json.dumps([summary.get("scan_hour"), sorted(message.mark_keys)])
+        elif code == "ARR-05":
+            message_keys = set(message.mark_keys or evaluation.escalation_keys)
+            pending = {k for k in message_keys if _receipt(target, k) not in receipts}
+            if message_keys and not pending:
                 summary["deduplicated"] += 1
                 continue
-            if pending != keys:
-                if evaluation.render_escalation is None:
-                    raise ValueError("Missing escalation renderer")
-                body = evaluation.render_escalation(pending)
             identity += json.dumps(sorted(pending))
         delivery_id = uuid5(NAMESPACE_URL, identity)
         if str(delivery_id) in summary["confirmed"]:
             summary["deduplicated"] += 1
+            # The provider already accepted this delivery before an ACK/checkpoint
+            # write failed; restore its item receipts instead of sending twice.
+            if code == "ARR-05" and pending:
+                restored = {_receipt(target, key) for key in pending}
+                _mark(session, "ARR-05-ACK", restored, evaluation.data_date)
+                receipts.update(restored)
+            elif code in INCIDENT_RULES:
+                _mark(session, code, set(message.mark_keys), evaluation.data_date)
             continue
         if not sender or not sender.enabled:
             summary["failed"] += 1
             continue
+        if code == "ADS-04" and not _ads_window_open(
+            datetime.now(UTC).astimezone(service.SHANGHAI)
+        ):
+            summary["skipped"] = "ADS_WINDOW_CLOSED"
+            break
+        actual_target = cards.delivery_target(target)
         try:
-            if code == "PROD-09":
-                sender.send_group_interactive_card(
-                    chat_id=target, card=_prod09_card(body), delivery_id=delivery_id
-                )
-            else:
-                sender.send_notice_text(chat_id=target, message=body, delivery_id=delivery_id)
+            sender.send_notice_text(
+                chat_id=actual_target,
+                message=body,
+                delivery_id=delivery_id,
+                card=cards.alert_card(code, body, action_path=message.action_path),
+            )
         except (FeishuDeliveryError, TimeoutError):
             summary["failed"] += 1
             logger.warning("alert_script_delivery_failed rule=%s", code)
             continue
+        if actual_target != target:
+            summary["redirected_private"] = summary.get("redirected_private", 0) + 1
         summary["confirmed"].append(str(delivery_id))
         summary["delivered"] += 1
-        new = {_receipt(target, k) for k in pending}
+        ack_code = code if code in INCIDENT_RULES else "ARR-05-ACK"
+        new = (
+            set(message.mark_keys)
+            if code in INCIDENT_RULES
+            else {_receipt(target, k) for k in pending}
+        )
         try:
             if new:
-                _mark(session, "ARR-05-ACK", new, evaluation.data_date)
+                _mark(session, ack_code, new, evaluation.data_date)
                 receipts.update(new)
             # Persist each acknowledgement before calling the next recipient.
             _save(session, evaluation.rule_code, run_date, "running", summary)
@@ -193,8 +240,15 @@ def _deliver(
                     "day": evaluation.data_date.isoformat(),
                 }
             raise
-    if targets:
-        complete = {k for k in keys if all(_receipt(t, k) in receipts for t in targets)}
+    arr05_targets = {message.target for message in messages if message.rule_code == "ARR-05"}
+    for target in arr05_targets:
+        target_keys = {
+            key
+            for message in messages
+            if message.rule_code == "ARR-05" and message.target == target
+            for key in (message.mark_keys or evaluation.escalation_keys)
+        }
+        complete = {key for key in target_keys if _receipt(target, key) in receipts}
         _mark(session, "ARR-05", complete, evaluation.data_date)
 
 
@@ -240,7 +294,10 @@ def _run(
     claim_date: str | None = None,
 ) -> dict:
     now = datetime.now(UTC)
-    run_date = claim_date or now.astimezone(service.SHANGHAI).date().isoformat()
+    local = now.astimezone(service.SHANGHAI)
+    run_date = claim_date or local.date().isoformat()
+    if rule_code == "ADS-04" and not _ads_window_open(local):
+        return {"status": "outside_window", "rule_code": rule_code, "run_date": run_date}
     if rule_code == "ARR-03" and claim_date is None:
         with get_session_factory()() as snapshot_session:
             latest = snapshot_session.scalar(
@@ -251,7 +308,11 @@ def _run(
     if retry_day and retry_day != run_date:
         return {"status": "expired", "rule_code": rule_code, "run_date": retry_day}
     with get_session_factory()() as session:
-        previous = _claim(session, rule_code, run_date)
+        previous = (
+            _claim(session, rule_code, run_date, local.hour)
+            if rule_code == "ADS-04"
+            else _claim(session, rule_code, run_date)
+        )
         if previous is None:
             return {"status": "already_ran", "rule_code": rule_code, "run_date": run_date}
         summary = dict(
@@ -266,17 +327,34 @@ def _run(
             extra_targets=0,
             attempt=previous.get("attempt", 0) + 1,
         )
+        if rule_code == "ADS-04":
+            summary["scan_hour"] = local.hour
+            if previous.get("scan_hour") != local.hour:
+                summary["confirmed"] = []
         try:
             if recovery := previous.get("pending_ack"):
                 summary["pending_ack"] = recovery
                 _mark(
-                    session, "ARR-05-ACK", set(recovery["ids"]), date.fromisoformat(recovery["day"])
+                    session,
+                    rule_code if rule_code in INCIDENT_RULES else "ARR-05-ACK",
+                    set(recovery["ids"]),
+                    date.fromisoformat(recovery["day"]),
                 )
                 session.commit()
                 del summary["pending_ack"]
             result = evaluator(session, now)
             if result.rule_code != rule_code:
                 raise ValueError("Mismatched alert rule")
+            if rule_code in INCIDENT_RULES and result.resolved_keys and not result.skipped:
+                summary["resolved"] = len(result.resolved_keys)
+                if _outbound_enabled():
+                    session.execute(
+                        text(
+                            "DELETE FROM ops_alert_script_marks "
+                            "WHERE rule_code=:code AND object_key=ANY(:keys)"
+                        ),
+                        {"code": rule_code, "keys": list(result.resolved_keys)},
+                    )
             summary.update(
                 data_date=result.data_date.isoformat() if result.data_date else None,
                 skipped=result.skipped,
@@ -285,10 +363,10 @@ def _run(
             _deliver(session, result, run_date, summary)
             if not _outbound_enabled():
                 status = "dry_run"
-            elif (
-                summary["failed"] or summary["broadcast_unconfigured"] or summary["missing_owners"]
-            ):
+            elif summary["failed"] or summary["broadcast_unconfigured"]:
                 status = "failed"
+            elif summary["skipped"] == "ADS_WINDOW_CLOSED":
+                status = "skipped"
             elif result.skipped and previous:
                 # No fresh input does not prove that a previous failure was resolved.
                 status = "failed"
@@ -327,6 +405,33 @@ def sale_low_margin(self: Task, retry_day: str | None = None) -> dict[str, objec
     return _run("SALE-04", service.evaluate_sale_low_margin, self, retry_day)
 
 
+def _incident_evaluator(code: str, evaluate: Callable[..., service.Evaluation]) -> RunFn:
+    def run(session: Session, now: datetime) -> service.Evaluation:
+        marked = frozenset(
+            session.scalars(
+                text("SELECT object_key FROM ops_alert_script_marks WHERE rule_code=:code"),
+                {"code": code},
+            )
+        )
+        return evaluate(session, now, marked=marked)
+
+    return run
+
+
+@celery_app.task(name="alert_scripts.sale_11", bind=True, ignore_result=True)
+def sale_11(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    from .sale_11_alert import evaluate_sale_11
+
+    return _run("SALE-11", _incident_evaluator("SALE-11", evaluate_sale_11), self, retry_day)
+
+
+@celery_app.task(name="alert_scripts.ads_04", bind=True, ignore_result=True)
+def ads_04(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    from .ads_04 import evaluate_ads_04
+
+    return _run("ADS-04", _incident_evaluator("ADS-04", evaluate_ads_04), self, retry_day)
+
+
 @celery_app.task(name="alert_scripts.wfs_arrival", bind=True, ignore_result=True)
 def wfs_arrival(
     self: Task, retry_day: str | None = None, snapshot_date: str | None = None
@@ -342,6 +447,11 @@ def wfs_no_ads(self: Task, retry_day: str | None = None) -> dict[str, object]:
 @celery_app.task(name="alert_scripts.prod_09", bind=True, ignore_result=True)
 def prod_09(self: Task, retry_day: str | None = None) -> dict[str, object]:
     return _run("PROD-09", service.evaluate_prod_09, self, retry_day)
+
+
+@celery_app.task(name="alert_scripts.wfs_fee_anomaly", bind=True, ignore_result=True)
+def wfs_fee_anomaly(self: Task, retry_day: str | None = None) -> dict[str, object]:
+    return _run("WFSFEE-01", service.evaluate_wfs_fee_anomaly, self, retry_day)
 
 
 def _evaluate_report_03(session: Session, now: datetime) -> service.Evaluation:

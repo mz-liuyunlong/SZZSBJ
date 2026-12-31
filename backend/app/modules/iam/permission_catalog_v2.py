@@ -346,6 +346,7 @@ ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("operations_plan", "import", "导入运营计划", 30),
     ActionDefinition("operations_plan", "export", "导出运营计划", 40),
     ActionDefinition("pmc_purchase_board", "override", "维护采购周期覆盖", 10, "high"),
+    ActionDefinition("data_center_approval_workspace", "view_all", "查看全部审批单", 10, "high"),
     ActionDefinition("data_center_walmart_remote", "create", "创建远程采集任务", 70, "high"),
     ActionDefinition("data_center_walmart_remote", "recover", "恢复远程采集任务", 71, "high"),
     ActionDefinition("data_center_task_center", "configure", "维护同步配置", 10),

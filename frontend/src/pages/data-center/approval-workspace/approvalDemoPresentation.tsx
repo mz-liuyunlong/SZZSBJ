@@ -211,15 +211,13 @@ export function demoColumnsForBusiness(
       common.status,
       // PR337_PURCHASE_APPROVAL_ACTIONS_V2: match clearance approval table actions.
       col("action", "操作", 172, row => {
-        // Demo rows may be exercised locally; real rows require server-issued can_review.
-        const mayAct = row.status === "submitted" && Boolean(onAction) &&
-          (row.id.startsWith("DEMO-") || row.can_review);
+        const mayAct = row.status === "submitted" && Boolean(onAction) && row.can_review && !row.requires_verification;
         return <div className="approval-clearance-actions">
           <Button type="link" size="small" onClick={() => onDetail(row)}>详情</Button>
-          <Button type="link" size="small" disabled={!mayAct}
+          {mayAct && <><Button type="link" size="small"
             onClick={() => onAction?.(row, "approve")}>通过</Button>
-          <Button type="link" size="small" danger disabled={!mayAct}
-            onClick={() => onAction?.(row, "reject")}>驳回</Button>
+          <Button type="link" size="small" danger
+            onClick={() => onAction?.(row, "reject")}>驳回</Button></>}
         </div>;
       }),
     ];
@@ -297,10 +295,10 @@ export function demoColumnsForBusiness(
         </Tag>),
       col("action", "操作", 172, (row) => <div className="approval-clearance-actions">
         <Button type="link" size="small" onClick={() => onDetail(row)}>详情</Button>
-        <Button type="link" size="small" disabled={row.status !== "submitted" || !row.can_review || !onAction}
+        {row.status === "submitted" && row.can_review && !row.requires_verification && onAction && <><Button type="link" size="small"
           onClick={() => onAction?.(row,"approve")}>通过</Button>
-        <Button type="link" size="small" danger disabled={row.status !== "submitted" || !row.can_review || !onAction}
-          onClick={() => onAction?.(row,"reject")}>驳回</Button>
+        <Button type="link" size="small" danger
+          onClick={() => onAction?.(row,"reject")}>驳回</Button></>}
       </div>),
     ];
   }

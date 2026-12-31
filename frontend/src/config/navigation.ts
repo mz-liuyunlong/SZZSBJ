@@ -418,7 +418,16 @@ export const navigation: NavigationGroup[] = [
     icon: createElement(DatabaseOutlined, { 'aria-hidden': true }),
     children: [
       page('data_center', 'approval_workspace', '审批工作台', '/data-center/approval-workspace', {
-        tabs: [{ key: 'pending', title: '待审批' }, { key: 'approved', title: '已审批' }, { key: 'rejected', title: '驳回记录' }],
+        viewPermissionKey: 'page:data-center:approval-workspace:view',
+        help: { enabled: true, title: '审批工作台使用说明', helpUrl: '/help/approval-workspace.html', openInNewTab: true },
+        actions: [{
+          key: 'view_all', title: '查看全部审批单',
+          permissionKey: 'action:data-center:approval-workspace:view-all', highRisk: true,
+        }],
+        tabs: [
+          { key: 'my_submissions', title: '我的提交' }, { key: 'pending', title: '待审批' },
+          { key: 'approved', title: '已审批' }, { key: 'rejected', title: '驳回记录' },
+        ],
       }),
       page('data_center', 'walmart_monitoring', '沃尔玛监控', '/data-center/walmart-monitoring', {
         tabs: [{ key: 'product', title: '商品监控' }, { key: 'price', title: '价格监控' }, { key: 'listing', title: 'Listing监控' }, { key: 'seller', title: '跟卖监控' }],

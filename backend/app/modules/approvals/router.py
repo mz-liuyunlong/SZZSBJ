@@ -17,6 +17,7 @@ from app.core.permissions import (
     require_permission,
 )
 from app.db.session import get_db_session
+from app.modules.approvals.access import can_view_all, is_arr05_reviewer
 from app.modules.approvals.applicant_names import attach_approval_names
 from app.modules.approvals.generic import GenericApprovalService
 from app.modules.approvals.schemas import (
@@ -74,11 +75,9 @@ def list_approvals(
         is_admin=is_approval_admin(principal),
         np_may_review=np_reviewer,
         wfs_may_review=approved,
+        view_all=can_view_all(principal),
+        arr05_reviewer=is_arr05_reviewer(session, principal),
     )
-    if np_reviewer and not approved and not is_approval_admin(principal):
-        for item in data.items:
-            if item.approval_type != "new_product_evaluation_review":
-                item.can_review = False
     data = ApprovalListData.model_validate(
         redact_sensitive_fields(data.model_dump(), approval_field_access(principal))
     )
@@ -100,6 +99,8 @@ def summary(
         may_review,
         is_admin=is_approval_admin(principal),
         np_may_review=has_permission(principal, "action:products:new-product-analysis:review"),
+        view_all=can_view_all(principal),
+        arr05_reviewer=is_arr05_reviewer(session, principal),
     )
     return success_response(request, data=data, meta=None)
 
@@ -113,16 +114,17 @@ def legacy_detail(
     principal: view_principal,
     accounts: account_scope,
 ):
-    if not has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review"):
-        from app.core.api import ApiError, ErrorCode
-
-        raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+    detail = ApprovalService(session).legacy_detail(
+        case_id, accounts, principal.user_id, allow_self=is_approval_admin(principal),
+        may_review=has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review"),
+        view_all=can_view_all(principal),
+    )
     return success_response(
         request,
         data=attach_approval_names(
             session,
-            ApprovalService(session).legacy_detail(
-                case_id, accounts, principal.user_id, allow_self=is_approval_admin(principal)
+            ApprovalDetail.model_validate(
+                redact_sensitive_fields(detail.model_dump(), approval_field_access(principal))
             ),
         ),
         meta=None,
@@ -189,6 +191,8 @@ def get_approval(
         may_review,
         is_admin=is_approval_admin(principal),
         np_may_review=np_may_review,
+        view_all=can_view_all(principal),
+        arr05_reviewer=is_arr05_reviewer(session, principal),
     )
     data = ApprovalDetail.model_validate(
         redact_sensitive_fields(data.model_dump(), approval_field_access(principal))
@@ -339,7 +343,7 @@ def new_product_purchase_workbench_list(
         else query
     )
     data, meta = NewProductPurchaseBridge(session).list(
-        purchase_query, accounts, principal.user_id, can_review
+        purchase_query, accounts, principal.user_id, can_review, view_all=can_view_all(principal)
     )
     if is_approval_admin(principal):
         for item in data.items:
@@ -374,10 +378,12 @@ def new_product_purchase_workbench_detail(
         principal.user_id,
         can_review,
         is_approval_admin(principal),
+        view_all=can_view_all(principal),
     )
     if result is None:
         result = NewProductPurchaseBridge(session).detail(
-            application_id, accounts, principal.user_id, can_review
+            application_id, accounts, principal.user_id, can_review,
+            view_all=can_view_all(principal),
         )
     if is_approval_admin(principal):
         result.can_review = result.status == "submitted"

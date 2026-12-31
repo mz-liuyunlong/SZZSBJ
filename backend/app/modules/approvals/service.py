@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.api import ApiError, ErrorCode
+from app.modules.approvals import formal_visibility as visibility
 from app.modules.approvals.schemas import (
     ApprovalDecisionWrite,
     ApprovalDetail,
@@ -384,26 +385,39 @@ class ApprovalService:
         actor: str = "",
         *,
         allow_self: bool = False,
+        may_review: bool = False,
+        view_all: bool = False,
     ) -> ApprovalDetail:
         """Current pending WFS Case detail, with truthful source identity fields."""
         record = self._case(str(case_id), account_refs)
         pending_case = (
-            record["status"] == "archive_pending" and record["archive_review_status"] == "pending"
+            record.get("status") == "archive_pending"
+            and record.get("archive_review_status") == "pending"
         )
-        completed_case = record["archive_review_status"] in ("approved", "rejected") and str(
+        completed_case = record.get("archive_review_status") in ("approved", "rejected") and str(
             record.get("archive_review_note") or ""
         ).startswith("[当前审批]")
-        if record["source_kind"] != "legacy_mirror" or not (pending_case or completed_case):
+        applicant = record.get("archive_requested_by") or None
+        can_review = pending_case and (allow_self or (may_review and applicant != actor))
+        if not actor or not (
+            allow_self
+            or view_all
+            or actor == applicant
+            or can_review
+            or (completed_case and record.get("archive_reviewed_by") == actor)
+        ):
+            raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
+        if record.get("source_kind") != "legacy_mirror" or not (pending_case or completed_case):
             blocked()
         if self.session.execute(
             text("""select 1 from app_approval_requests
-            where approval_type='wfs_case_abandon' and business_ref=:ref limit 1"""),
-            {"ref": str(case_id)},
+            where approval_type='wfs_case_abandon' and business_ref=:ref
+            and source_account_ref=:account limit 1"""),
+            {"ref": str(case_id), "account": record["source_account_ref"]},
         ).first():
             blocked()
         pending = calculate_pending_recovery(record)
         risk = "high" if pending >= 500 else "medium" if pending >= 100 else "low"
-        applicant = record.get("archive_requested_by") or None
         status = (
             self._case_pending_status(record) if pending_case else record["archive_review_status"]
         )
@@ -423,7 +437,7 @@ class ApprovalService:
             reviewed_at=record.get("archive_reviewed_at") if completed_case else None,
             reviewed_by=record.get("archive_reviewed_by") if completed_case else None,
             reason=record.get("archive_reason") or "当前 Case 未记录申请原因，请核查业务依据",
-            can_review=bool(actor) and pending_case and (allow_self or applicant != actor),
+            can_review=can_review,
             requires_verification=False,
             case_review=True,
         )
@@ -561,73 +575,66 @@ class ApprovalService:
             blocked()
         self.session.commit()
 
-    def _list_pending_with_legacy(
+    def list_requests(
         self,
         query: ApprovalQuery,
         account_refs: frozenset[str],
         actor: str,
-        is_admin: bool,
+        may_review: bool,
+        is_admin: bool = False,
         np_may_review: bool = False,
-        wfs_may_review: bool = True,
+        wfs_may_review: bool | None = None,
+        *,
+        view_all: bool = False,
+        arr05_reviewer: bool = False,
+        exclude_types: tuple[str, ...] = (),
     ) -> tuple[ApprovalListData, int]:
         """Page formal approvals and current WFS Case decisions without duplicates."""
-        params: dict = {
-            "accounts": list(account_refs),
-            "actor": actor,
-            "is_admin": is_admin,
-            "np_reviewer": np_may_review,
-            "wfs_reviewer": wfs_may_review,
+        if wfs_may_review is None:
+            wfs_may_review = may_review
+        if not actor or (
+            query.tab == "pending"
+            and not any(
+                (
+                    is_admin,
+                    view_all,
+                    np_may_review,
+                    wfs_may_review,
+                    arr05_reviewer,
+                )
+            )
+        ):
+            return ApprovalListData(items=[]), 0
+        params = {
+            **visibility.params(
+                account_refs,
+                actor,
+                is_admin,
+                np_may_review,
+                wfs_may_review,
+                view_all,
+                arr05_reviewer,
+            ),
             "limit": query.page_size,
             "offset": (query.page - 1) * query.page_size,
         }
-        formal_status = (
-            "a.status in ('submitted','info_required')"
-            if query.tab == "pending"
-            else "a.status='approved'"
-            if query.tab == "approved"
-            else "a.status='rejected'"
-        )
         formal_where = [
             "a.source_account_ref=any(:accounts)",
-            formal_status,
-            "((a.approval_type='wfs_case_abandon' and :wfs_reviewer) "
-            "or a.applicant_id=:actor or :is_admin "
-            "or (a.approval_type='new_product_evaluation_review' and :np_reviewer))",
+            visibility.FORMAL[query.tab],
         ]
-        case_status = (
-            ["c.status='archive_pending'", "c.archive_review_status='pending'"]
-            if query.tab == "pending"
-            else [
-                "c.archive_review_status=:case_review_status",
-                "c.archive_review_note like '[当前审批]%'",
-            ]
-        )
-        if query.tab != "pending":
-            params["case_review_status"] = query.tab
-        legacy_where = [
-            "c.source_account_ref=any(:accounts)",
-            "c.is_deleted=false",
-            "c.source_kind='legacy_mirror'",
-            *case_status,
-            "not exists (select 1 from app_approval_requests a where "
-            "a.approval_type='wfs_case_abandon' and a.business_ref=c.id::text)",
-        ]
-        if query.view == "mine":
-            if not is_admin:
-                formal_where.append("a.applicant_id<>:actor")
-            if query.tab == "pending":
-                # Pending rows have no reviewer yet. Only ordinary reviewers exclude self.
-                if not is_admin:
-                    legacy_where.append("c.archive_requested_by is distinct from :actor")
-            else:
-                legacy_where.append("c.archive_reviewed_by=:actor")
+        legacy_where = [visibility.LEGACY_SCOPE, visibility.LEGACY[query.tab]]
+        include_legacy = not exclude_types and query.approval_type in (None, "wfs_case_abandon")
+        if exclude_types:
+            formal_where.append("not (a.approval_type=any(:exclude_types))")
+            params["exclude_types"] = list(exclude_types)
+        if query.view == "created":
+            formal_where.append("a.applicant_id=:actor")
+            legacy_where.append("c.archive_requested_by=:actor")
+            if query.tab == "pending" and not params["view_all"]:
+                return ApprovalListData(items=[]), 0
         if query.approval_type:
             params["kind"] = query.approval_type
             formal_where.append("a.approval_type=:kind")
-            if query.approval_type != "wfs_case_abandon":
-                legacy_where.append("false")
-        if not wfs_may_review and not is_admin:
-            legacy_where.append("false")
         pending_amount = "greatest(c.estimated_recover_amount-c.recovered_amount,0)"
         legacy_risk = (
             f"case when {pending_amount}>=500 then 'high' "
@@ -655,11 +662,7 @@ class ApprovalService:
                    a.snapshot->>'pending_recover_amount' as amount,
                    a.snapshot->>'currency_code' as currency_code,
                    a.submitted_at, a.reviewed_at, a.reviewed_by, a.reason,
-                   (a.status='submitted' and (
-                       :is_admin or (a.applicant_id<>:actor and
-                         ((a.approval_type='wfs_case_abandon' and :wfs_reviewer)
-                         or (a.approval_type='new_product_evaluation_review' and :np_reviewer))
-                       ))) as can_review,
+                   {visibility.CAN_REVIEW} as can_review,
                    false as requires_verification, false as case_review,
                    a.submitted_at as sort_time,
                    (select wc.follow_log from ops_wfs_fee_anomaly_cases wc
@@ -669,23 +672,25 @@ class ApprovalService:
                        and wc.is_deleted=false
                      limit 1) as follow_log
             from app_approval_requests a where {formal_condition}
+        """
+        if include_legacy:
+            combined += f"""
             union all
             select c.id::text,
                    floor(extract(epoch from c.updated_at)*1000000)::bigint,
                    'wfs_case_abandon', c.id::text,
                    'WFS 费用异常 · 放弃跟进', c.source_account_ref,
                    nullif(c.archive_requested_by, ''),
-                   case when :case_tab='approved' then 'approved'
-                        when :case_tab='rejected' then 'rejected'
+                   case when c.archive_review_status in ('approved','rejected')
+                        then c.archive_review_status
                         when coalesce(c.archive_review_note,'') like '[资料补充请求]%'
                         then 'info_required' else 'submitted' end,
                    ({legacy_risk}), {pending_amount}::text, c.currency_code,
                    c.archive_requested_at, c.archive_reviewed_at, c.archive_reviewed_by,
                    coalesce(nullif(c.archive_reason, ''), '未填写申请原因'),
-                   (:case_tab='pending' and
-                     (:is_admin or c.archive_requested_by is distinct from :actor)),
+                   ({visibility.CASE_PENDING} and {visibility.CASE_ASSIGNED}),
                    false, true,
-                   case when :case_tab='pending' then c.archive_requested_at
+                   case when :case_tab in ('pending','my_submissions') then c.archive_requested_at
                         else c.archive_reviewed_at end, c.follow_log as follow_log
             from ops_wfs_fee_anomaly_cases c where {legacy_condition}
         """
@@ -722,6 +727,8 @@ class ApprovalService:
                 from ({combined}) pending_items
                 left join ops_wfs_fee_anomaly_cases c_meta
                   on c_meta.id::text = pending_items.business_ref
+                 and c_meta.source_account_ref = pending_items.source_account_ref
+                 and c_meta.is_deleted=false
                  and pending_items.approval_type = 'wfs_case_abandon'
                 order by case risk_level when 'high' then 0
                                          when 'medium' then 1 else 2 end,
@@ -735,88 +742,6 @@ class ApprovalService:
         )
         return ApprovalListData(items=[ApprovalItem(**dict(row)) for row in rows]), total
 
-    def list_requests(
-        self,
-        query: ApprovalQuery,
-        account_refs: frozenset[str],
-        actor: str,
-        may_review: bool,
-        is_admin: bool = False,
-        np_may_review: bool = False,
-        wfs_may_review: bool | None = None,
-    ) -> tuple[ApprovalListData, int]:
-        if wfs_may_review is None:
-            wfs_may_review = may_review
-        if may_review and query.view != "created":
-            return self._list_pending_with_legacy(
-                query, account_refs, actor, is_admin, np_may_review, wfs_may_review
-            )
-        status_clause = (
-            "a.status in ('submitted','info_required')"
-            if query.tab == "pending"
-            else "a.status='approved'"
-            if query.tab == "approved"
-            else "a.status='rejected'"
-        )
-        where = [
-            "a.source_account_ref=any(:accounts)",
-            status_clause,
-            "((a.approval_type='wfs_case_abandon' and :wfs_reviewer) "
-            "or a.applicant_id=:actor or :is_admin "
-            "or (a.approval_type='new_product_evaluation_review' and :np_reviewer))",
-        ]
-        params: dict = {
-            "accounts": list(account_refs),
-            "actor": actor,
-            "is_admin": is_admin,
-            "np_reviewer": np_may_review,
-            "wfs_reviewer": wfs_may_review,
-            "limit": query.page_size,
-            "offset": (query.page - 1) * query.page_size,
-        }
-        if not may_review:
-            where.append("a.applicant_id=:actor")
-        elif query.view == "created":
-            where.append("a.applicant_id=:actor")
-        elif query.view == "mine" and not is_admin:
-            where.append("a.applicant_id<>:actor")
-        if query.approval_type:
-            where.append("a.approval_type=:kind")
-            params["kind"] = query.approval_type
-        if query.risk_level:
-            where.append("a.risk_level=:risk")
-            params["risk"] = query.risk_level
-        if query.keyword:
-            where.append("(a.title ilike :keyword or a.reason ilike :keyword)")
-            params["keyword"] = f"%{query.keyword.strip()}%"
-        condition = " and ".join(where)
-        total = self.session.execute(
-            text(f"select count(*) from app_approval_requests a where {condition}"), params
-        ).scalar_one()
-        rows = (
-            self.session.execute(
-                text(f"""
-                          select a.*,
-                  (select wc.follow_log from ops_wfs_fee_anomaly_cases wc
-                    where a.approval_type='wfs_case_abandon'
-                      and wc.id::text=a.business_ref
-                      and wc.source_account_ref=a.source_account_ref
-                      and wc.is_deleted=false
-                    limit 1) as follow_log
-              from app_approval_requests a where {condition}
-            order by case a.risk_level when 'high' then 0 when 'medium' then 1 else 2 end,
-                     a.submitted_at desc, a.id
-            limit :limit offset :offset
-        """),
-                params,
-            )
-            .mappings()
-            .all()
-        )
-        return ApprovalListData(
-            items=[self._as_item(dict(r), actor, may_review, allow_self=is_admin) for r in rows]
-        ), int(total)
-
     def summary(
         self,
         account_refs: frozenset[str],
@@ -824,29 +749,35 @@ class ApprovalService:
         may_review: bool,
         is_admin: bool = False,
         np_may_review: bool = False,
+        *,
+        view_all: bool = False,
+        arr05_reviewer: bool = False,
     ) -> ApprovalSummary:
+        params = visibility.params(
+            account_refs, actor, is_admin, np_may_review, may_review, view_all, arr05_reviewer
+        )
+        include_pending_cases = may_review or params["view_all"]
+        # Former reviewers keep their own history without receiving any shared totals.
+        historical = (
+            ""
+            if include_pending_cases
+            else f"""+ (select count(*)
+            from ops_wfs_fee_anomaly_cases c where {visibility.LEGACY_SCOPE}
+            and {visibility.LEGACY["approved"]})"""
+        )
         row = (
             self.session.execute(
-                text("""
+                text(f"""
             select
-              count(*) filter (where status='submitted') pending,
-              count(*) filter (where status='submitted' and risk_level='high') high_risk,
-              count(*) filter (where status='info_required') info_required,
-              count(*) filter (where status='approved') approved
-            from app_approval_requests where source_account_ref=any(:accounts)
-              and (
-                applicant_id=:actor or :is_admin
-                or (approval_type='wfs_case_abandon' and :may_review)
-                or (approval_type='new_product_evaluation_review' and :np_may_review)
-              )
+              count(*) filter (where a.status='submitted' and {visibility.PENDING}) pending,
+              count(*) filter (where a.status='submitted' and a.risk_level='high'
+                  and {visibility.PENDING}) high_risk,
+              count(*) filter (where a.status='info_required'
+                  and {visibility.PENDING}) info_required,
+              count(*) filter (where {visibility.FORMAL["approved"]}) {historical} as approved
+            from app_approval_requests a where a.source_account_ref=any(:accounts)
         """),
-                {
-                    "accounts": list(account_refs),
-                    "actor": actor,
-                    "may_review": may_review,
-                    "np_may_review": np_may_review,
-                    "is_admin": is_admin,
-                },
+                params,
             )
             .mappings()
             .one()
@@ -856,10 +787,10 @@ class ApprovalService:
         legacy_pending = 0
         legacy_info = 0
         legacy_approved = 0
-        if may_review:
+        if include_pending_cases:
             legacy_stats = (
                 self.session.execute(
-                    text("""
+                    text(f"""
                     select
                       count(*) filter (where c.archive_review_status='pending') as total,
                       count(*) filter (where c.archive_review_status='pending'
@@ -874,15 +805,10 @@ class ApprovalService:
                         ) >= 500) as high_risk,
                       count(*) filter (where c.archive_review_status='approved') as approved
                     from ops_wfs_fee_anomaly_cases c
-                    where c.source_account_ref=any(:accounts) and c.is_deleted=false
-                      and c.source_kind='legacy_mirror'
-                      and ((c.status='archive_pending' and c.archive_review_status='pending')
-                        or (c.archive_review_status='approved'
-                          and c.archive_review_note like '[当前审批]%'))
-                      and not exists (select 1 from app_approval_requests a
-                       where a.approval_type='wfs_case_abandon' and a.business_ref=c.id::text)
+                    where {visibility.LEGACY_SCOPE}
+                      and (({visibility.LEGACY["pending"]}) or ({visibility.LEGACY["approved"]}))
                 """),
-                    {"accounts": list(account_refs)},
+                    params,
                 )
                 .mappings()
                 .one()
@@ -907,24 +833,28 @@ class ApprovalService:
         may_review: bool,
         is_admin: bool = False,
         np_may_review: bool = False,
+        *,
+        view_all: bool = False,
+        arr05_reviewer: bool = False,
     ) -> ApprovalDetail:
-        record = self._record(approval_id, account_refs)
-        is_wfs = record["approval_type"] == "wfs_case_abandon"
-        is_np = record["approval_type"] == "new_product_evaluation_review"
-        authorized = (
-            is_admin
-            or record["applicant_id"] == actor
-            or (is_wfs and may_review)
-            or (is_np and np_may_review)
+        params = visibility.params(
+            account_refs, actor, is_admin, np_may_review, may_review, view_all, arr05_reviewer
         )
-        if not authorized:
-            raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
-        item = self._as_item(
-            record,
-            actor,
-            may_review if is_wfs else np_may_review if is_np else is_admin,
-            allow_self=is_admin,
+        record = (
+            self.session.execute(
+                text(f"""
+            select a.*, {visibility.CAN_REVIEW} as can_review
+              from app_approval_requests a where a.id=:id
+                and a.source_account_ref=any(:accounts) and {visibility.DETAIL}
+        """),
+                {**params, "id": str(approval_id)},
+            )
+            .mappings()
+            .first()
         )
+        if not record or not actor:
+            raise ApiError(code=ErrorCode.NOT_FOUND, status_code=404)
+        item = self._as_item(dict(record), actor, record["can_review"], allow_self=is_admin)
         events = (
             self.session.execute(
                 text("""
@@ -937,13 +867,7 @@ class ApprovalService:
             .mappings()
             .all()
         )
-        if record["approval_type"] in (
-            "purchase_exception",
-            "finance_exception",
-            "access_change",
-            "operations_plan_ack",
-            "new_product_evaluation_review",
-        ):
+        if record["approval_type"] != "wfs_case_abandon":
             return ApprovalDetail(
                 **item.model_dump(),
                 snapshot=record["snapshot"],

@@ -4,7 +4,12 @@ import { approvalColumnFields, approvalTabs, statusNames } from "./approvalTypes
 
 describe("approval workbench", () => {
  it("lists legacy WFS only under pending, retaining its unverified status", () => {
-  expect(approvalTabs.map((tab) => tab.value)).toEqual(["pending", "approved", "rejected"]);
+  expect(approvalTabs.map((tab) => tab.value)).toEqual([
+    "my_submissions",
+    "pending",
+    "approved",
+    "rejected",
+  ]);
   expect(statusNames.legacy_unverified).toBe("历史待核验");
  });
  it("retains entire ordered legacy follow history", () => {
