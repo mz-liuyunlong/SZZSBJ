@@ -359,6 +359,7 @@ class PackingService:
                     source_publication_id=row.source_publication_id,
                     source_board_id=row.source_board_id,
                     qty=qty,
+                    reconciled_qty=0,
                 )
             )
         return row

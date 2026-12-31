@@ -999,3 +999,7 @@ GET / PUT / DELETE `/api/sales/daily-sales/table-views`，使用 `page:sales:dai
 ### FIN-EXPORT-1231 结算利润导出和列配置
 
 POST /api/finance/settlement-profit/export 只读复用月度、分期商品列表和展示投影。GET、PUT、DELETE /api/finance/settlement-profit/table-views 仅操作当前账号的 user_table_views，页面键 finance_settlement_profit。权限、参数、错误见 [接口说明](../api/finance-settlement-profit.md)。无外部同步或新表。
+
+### PMC 国内仓 · 新打包单预留自动核销
+
+既有国内仓批次、仓库流水、批次流水任务成功后，按[来源和字段定义](../data-sources/decisions/pmc-packing-release.md)核对当前已发布批次与 WFS 发货明细。ops_domestic_packing_allocations.reconciled_qty 为已核销件数，NULL 为历史，不回填；evt_domestic_packing_releases 记录分配、SP、数量和证据。无新增接口、同步源或权限，审批候选与预算统一按剩余预留计算。

@@ -228,7 +228,11 @@ def test_alembic_scaffold_loads_offline_with_current_revision_chain() -> None:
         "20261231_0167_sales_spec",
         "20261231_0168_sample_fees",
     ]
-    assert script.get_heads() == ["20261231_0170_finance_merge"]
+    assert script.get_heads() == ["20261231_0171_pack_release"]
+    assert (
+        script.get_revision("20261231_0171_pack_release").down_revision
+        == "20261231_0170_finance_merge"
+    )
     assert set(script.get_revision("20261231_0170_finance_merge").down_revision) == {
         chain[-1],
         "20261231_0169_approval_merge",
@@ -779,7 +783,11 @@ def test_revision_files_have_unique_ids_and_form_one_connected_graph() -> None:
         "20261231_0167_sales_spec",
         "20261231_0168_sample_fees",
     ]
-    assert script.get_heads() == ["20261231_0170_finance_merge"]
+    assert script.get_heads() == ["20261231_0171_pack_release"]
+    assert (
+        script.get_revision("20261231_0171_pack_release").down_revision
+        == "20261231_0170_finance_merge"
+    )
     assert set(script.get_revision("20261231_0170_finance_merge").down_revision) == {
         chain[-1],
         "20261231_0169_approval_merge",

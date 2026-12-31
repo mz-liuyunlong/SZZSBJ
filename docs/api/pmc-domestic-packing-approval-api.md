@@ -74,3 +74,9 @@ pending/orders：page>=1，page_size=50且<=200，sort=created_desc/created_asc�
 在 /api/pmc/domestic/packing-approval/orders/{order_id} 下提供 GET targets、POST return、POST reapprove。退回用 packing-reject，目标商品和复审用 packing-approve。限当前来源账号。请求 version、reason、idempotency_key，复审另传 store_id、item_id、listing_version、qty。响应为 ListingChoice 列表或 OrderRead。订单查询 returned_only=true 查看退回队列，keyword 多行精确匹配。review_reason 标记退回，保留库存和 PK。WFS_BOXES_OCCUPIED、ORDER_VERSION_CHANGED 和 INSUFFICIENT_STOCK 返回 409。审批后按当前商品主数据重验 WFS 资格。
 
 POST /api/pmc/domestic/packing-approval/orders/{order_id}/switch 使用复审请求和响应，须 packing-approve，qty 必须保持不变。更新原 PK 的目标店铺、ItemID 和标签信息，记录 link 事件。装箱总量沿用装箱明细与现有数量差异接口。
+
+## 新审批预留自动核销
+
+现有 pending、summary、审批及手工单接口契约与权限不变。可用数量受来源行与全仓同 SKU 剩余额度双重限制。主分配按原数量减累计核销量计算，历史空值仍扣原量。部分和全部核销保留原审批记录。已核销后更改审批与装箱的冲突沿用 409。见[数据源与去重范围](../data-sources/decisions/pmc-packing-release.md)。
+
+国内仓任务事件 PACKING_RELEASE_CHECKED 的 released_qty 为本次核销件数，checked、remaining 为符合查询条件的预留及仍占用的单数，waiting_for_sources 表示等待数据配对。PACKING_RELEASE_FAILED 表示核销事务失败，原同步结果保留。

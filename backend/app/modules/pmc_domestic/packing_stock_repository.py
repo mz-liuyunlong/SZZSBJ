@@ -62,7 +62,9 @@ class PackingStockRepository:
         ):
             group = holds[(allocation.source_account_ref, allocation.warehouse_id, sku)]
             group[allocation.source_board_id] = (
-                group.get(allocation.source_board_id, 0) + allocation.qty
+                group.get(allocation.source_board_id, 0)
+                + allocation.qty
+                - (allocation.reconciled_qty or 0)
             )
         stmt = (
             select(Extra)
