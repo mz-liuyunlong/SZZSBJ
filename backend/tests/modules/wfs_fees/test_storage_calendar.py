@@ -175,3 +175,28 @@ def test_one_week_does_not_hide_second_charge(session, service):
     )
     check = session.get(WalmartWfsFeeCheck, ("primary", A, RK_1020, "StorageFee"))
     assert check.status == "ok" and check.report_amount == Decimal("-30")
+
+
+def test_overlapping_statements_stay_unassigned(session, service):
+    S.storage_bill(session, A, start="2026-10-02", stop="2026-10-17")
+    S.storage_bill(session, A, start="2026-10-03", stop="2026-10-17")
+    _upload(service, week("2026-10-03", "2026-10-09", "12.40"), store_id=A)
+    [row] = _lines(session, fee_source="storage")
+    assert row.report_key is None and "待核" in row.bill_match
+
+
+def test_existing_long_file_and_pending_separate_stores(session):
+    _storage_file(session, A, "2026-10-01", "2026-12-25")
+    _storage_file(session, S.STORE_B, "2026-10-01", "2026-12-11")
+    _job(
+        session,
+        STORAGE,
+        (day("2026-12-12"), day("2026-12-18")),
+        store=S.STORE_B,
+        status="submitted",
+    )
+    stores = {A: "CN9901", S.STORE_B: "CN9902"}
+    planned = schedule.preview(session, datetime(2027, 1, 2, 8, tzinfo=UTC), stores)
+    assert [
+        (j.store_id, j.period_start, j.period_end) for j in planned if j.report_type == STORAGE
+    ] == [(A, day("2026-12-26"), day("2027-01-01"))]
