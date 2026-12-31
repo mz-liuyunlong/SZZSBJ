@@ -8,9 +8,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-STORES = frozenset(
-    {"HK2612", "HK2613", "HK2614", "HK2615", "CN2501", "CN2502", "CN2601", "CN2602", "CN2603"}
-)
+from .planner import STORE_ROUTES
+
+STORES = frozenset(STORE_ROUTES)
 REMOTE_COLLECTION_STORES = STORES - frozenset({"CN2502"})
 
 RUN_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,80}$")

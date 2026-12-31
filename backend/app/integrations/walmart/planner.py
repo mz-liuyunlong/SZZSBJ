@@ -2,22 +2,54 @@
 
 from __future__ import annotations
 
+import ipaddress
+import json
+import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from importlib.resources import files
+from pathlib import Path
 
-# References are names only, never credential values.
-STORE_ROUTES: dict[str, tuple[str, str | None]] = {
-    "HK2612": ("HK2612", "43.153.1.194"),
-    "HK2613": ("HK2613", "43.153.26.207"),
-    "HK2614": ("HK2614", "43.153.101.213"),
-    "HK2615": ("HK2615", "43.135.153.225"),
-    "CN2501": ("YC006", "43.173.120.215"),
-    "CN2502": ("", None),  # Eligible; dedicated fixed egress not configured yet.
-    "CN2601": ("YC005", "43.173.115.200"),
-    "CN2602": ("YC007", "43.173.92.40"),
-    "CN2603": ("YC008", "43.172.73.203"),
-}
+
+def _routes(pairs: list[tuple[str, object]]) -> dict[str, tuple[str, str | None]]:
+    routes: dict[str, tuple[str, str | None]] = {"CN2502": ("", None)}
+    for code, pair in pairs:
+        if (
+            not re.fullmatch(r"[A-Z]{2}[0-9]{4}", code)
+            or code in routes
+            or not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(item, str) for item in pair)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pair[0])
+            or not ipaddress.IPv4Address(pair[1]).is_global
+            or ipaddress.IPv4Address(pair[1]).is_multicast
+            or any(pair[0] == name or pair[1] == ip for name, ip in routes.values())
+        ):
+            raise ValueError("WALMART_ROUTES_INVALID")
+        routes[code] = (pair[0], pair[1])
+    return routes
+
+
+def load_routes() -> dict[str, tuple[str, str | None]]:
+    """One reviewed configuration snapshot per process, shared by all consumers."""
+    path = os.getenv("SZZSBJ_WALMART_ROUTES_FILE")
+    try:
+        source = (
+            Path(path)
+            if path is not None
+            else files("app.integrations.walmart").joinpath("store_routes.json")
+        )
+        routes = json.loads(source.read_text(encoding="utf-8-sig"), object_pairs_hook=_routes)
+        if not isinstance(routes, dict) or len(routes) < 2:
+            raise ValueError
+        return routes
+    except (OSError, ValueError, TypeError):
+        raise ValueError("WALMART_ROUTES_INVALID") from None
+
+
+STORE_ROUTES = load_routes()
 
 # Taken from the colleague's four-capability GET-only worker.
 API_SPECS: dict[str, tuple[str, frozenset[str]]] = {

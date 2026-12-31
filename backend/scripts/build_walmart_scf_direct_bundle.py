@@ -43,6 +43,7 @@ MODULES = (
     "operations_catalog.py",
     "payment_catalog.py",
     "planner.py",
+    "store_routes.json",
     "public_wire.py",
     "recon_catalog.py",
     "reports_catalog.py",
@@ -133,7 +134,10 @@ def main() -> None:
         dest.write_text('"""Dedicated SCF deployment package."""\n', encoding="utf-8")
     for name in MODULES:
         raw = (source / name).read_bytes()
-        compile(raw, str(PACKAGE / name), "exec", dont_inherit=True)
+        if name == "store_routes.json":
+            json.loads(raw)
+        else:
+            compile(raw, str(PACKAGE / name), "exec", dont_inherit=True)
         path = stage / PACKAGE / name
         shutil.copyfile(source / name, path)
         manifest["modules"][name] = hashlib.sha256(raw).hexdigest()
