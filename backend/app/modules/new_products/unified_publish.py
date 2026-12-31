@@ -375,7 +375,7 @@ def _candidate_scores(
     source_snap = load_read_snapshot(source, keys, cutoff, preview_since_first=True)
     profit = load_testing_profit_page(source, keys, cutoff)
     watermarks = _store_watermarks(source, keys, cutoff)
-    speeds = load_speed(source, target, keys, cutoff, watermarks)
+    speeds = load_speed(source, keys, cutoff, watermarks)
     trust_history = _read_cumulative_trust_evidence(source, keys, source_snap.first, cutoff)
     markets = {
         (str(m.source_account_ref), str(m.store_id), str(m.item_id)): m
