@@ -115,7 +115,10 @@ def legacy_detail(
     accounts: account_scope,
 ):
     detail = ApprovalService(session).legacy_detail(
-        case_id, accounts, principal.user_id, allow_self=is_approval_admin(principal),
+        case_id,
+        accounts,
+        principal.user_id,
+        allow_self=is_approval_admin(principal),
         may_review=has_permission(principal, "action:warehouse:wfs-fee-alert:archive-review"),
         view_all=can_view_all(principal),
     )
@@ -382,7 +385,10 @@ def new_product_purchase_workbench_detail(
     )
     if result is None:
         result = NewProductPurchaseBridge(session).detail(
-            application_id, accounts, principal.user_id, can_review,
+            application_id,
+            accounts,
+            principal.user_id,
+            can_review,
             view_all=can_view_all(principal),
         )
     if is_approval_admin(principal):

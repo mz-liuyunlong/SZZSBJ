@@ -46,7 +46,9 @@ def test_web_base_url_enables_button(monkeypatch) -> None:
         "ARR-05", "body", action_path="/data-center/approval-workspace?arr05_target=ou_x"
     )
     action = card["elements"][-1]["actions"][0]
-    assert action["url"] == "http://192.168.50.247/#/data-center/approval-workspace?arr05_target=ou_x"
+    assert (
+        action["url"] == "http://192.168.50.247/#/data-center/approval-workspace?arr05_target=ou_x"
+    )
     assert action["text"]["content"] == "填写原因"
 
 
@@ -86,9 +88,7 @@ def test_deliver_redirects_private_but_keeps_logical_target(monkeypatch) -> None
         ],
         escalation_keys=("a|s|i|cycle=3",),
     )
-    summary = dict(
-        confirmed=[], delivered=0, failed=0, deduplicated=0, broadcast_unconfigured=[]
-    )
+    summary = dict(confirmed=[], delivered=0, failed=0, deduplicated=0, broadcast_unconfigured=[])
     session = MagicMock()
     session.scalars.return_value = []
     tasks._deliver(session, evaluation, "2026-12-30", summary)
@@ -139,9 +139,19 @@ def test_delayed_arr05_fill_stays_on_notified_cycle_until_approved(monkeypatch) 
     session.scalars.return_value = ["a|s|i|cycle=3"]
     result = session.execute.return_value
     result.mappings.return_value.all.return_value = [
-        dict(source_account_ref="a", store_id="s", item_id="i", store_name="shop",
-             local_sku="sku", msku="m", local_name="item", launch_date_cn=date(2026, 12, 1),
-             ad_spend_sum=0, impressions_sum=0, ad_row_count=0)
+        dict(
+            source_account_ref="a",
+            store_id="s",
+            item_id="i",
+            store_name="shop",
+            local_sku="sku",
+            msku="m",
+            local_name="item",
+            launch_date_cn=date(2026, 12, 1),
+            ad_spend_sum=0,
+            impressions_sum=0,
+            ad_row_count=0,
+        )
     ]
     result.all.return_value = []
     monkeypatch.setattr(service, "_owner_index", lambda session: {})

@@ -134,8 +134,7 @@ def _actor(session: Session, principal: Principal) -> dict:
         raise ApiError(code=ErrorCode.FORBIDDEN, status_code=403)
     actor = dict(row)
     actor["is_reviewer"] = has_permission(principal, WORKBENCH_VIEW) and (
-        str(actor.get("username") or "") == REVIEWER_USERNAME
-        or is_approval_admin(principal)
+        str(actor.get("username") or "") == REVIEWER_USERNAME or is_approval_admin(principal)
     )
     return actor
 
@@ -230,9 +229,7 @@ def arr05_pending(
     visible_target = requested_target or (actor_open_id if not is_reviewer else None)
     requests = _cycle_requests(session)
     fill_items = (
-        _fill_items(session, target=visible_target, existing=requests)
-        if visible_target
-        else []
+        _fill_items(session, target=visible_target, existing=requests) if visible_target else []
     )
     review_items: list[Arr05ReviewItem] = []
     notify_recipients: list[Arr05NotifyRecipient] = []
@@ -306,11 +303,7 @@ def arr05_pending(
             for item in notify_rows
         ]
         default_notify_user_id = next(
-            (
-                item.id
-                for item in notify_recipients
-                if item.username == HR_USERNAME
-            ),
+            (item.id for item in notify_recipients if item.username == HR_USERNAME),
             notify_recipients[0].id if notify_recipients else None,
         )
     return success_response(
@@ -388,9 +381,7 @@ def arr05_submit(
     snapshot_text = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
     snapshot_hash = hashlib.sha256(snapshot_text.encode("utf-8")).hexdigest()
     reviewer = session.execute(
-        text(
-            "SELECT id FROM app_users WHERE username=:username AND is_active::int=1 LIMIT 1"
-        ),
+        text("SELECT id FROM app_users WHERE username=:username AND is_active::int=1 LIMIT 1"),
         {"username": REVIEWER_USERNAME},
     ).scalar()
     try:
@@ -605,9 +596,7 @@ def arr05_decide(
             hr_error = "notify_user_unavailable"
         else:
             hr_open_id = str(notify_user["feishu_open_id"])
-            notified_user_name = str(
-                notify_user.get("display_name") or notify_user["username"]
-            )
+            notified_user_name = str(notify_user.get("display_name") or notify_user["username"])
             reviewer_name = str(actor.get("display_name") or actor["username"])
             body_text = "\n".join(
                 [

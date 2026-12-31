@@ -248,9 +248,7 @@ def test_missing_owner_falls_back_to_zhang(db, sender, monkeypatch):
         "evaluate_sale_low_margin",
         lambda *_: service.Evaluation(
             "SALE-04",
-            messages=[
-                service.AlertMessage("SALE-04", FALLBACK, "item", "fallback body")
-            ],
+            messages=[service.AlertMessage("SALE-04", FALLBACK, "item", "fallback body")],
             stats={"owner_unmatched_skipped": 1},
         ),
     )
