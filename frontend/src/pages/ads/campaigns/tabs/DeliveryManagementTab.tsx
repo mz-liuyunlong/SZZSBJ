@@ -37,7 +37,7 @@ import datePickerZhCN from "antd/es/date-picker/locale/zh_CN";
 import dayjs, { type Dayjs } from "dayjs";
 import "dayjs/locale/zh-cn";
 import updateLocale from "dayjs/plugin/updateLocale";
-import { useMemo, useState, type Key, type ReactNode } from "react";
+import { useEffect, useState, type Key, type ReactNode } from "react";
 import CommittedSearch from "@/components/report-table/CommittedSearch";
 import ReportTableShell, {
   ReportTableSelectionBar,
@@ -51,14 +51,12 @@ import {
 } from "@/components/report-table/cells";
 import ReportFacetSelect from "@/shared/report-filters/ReportFacetSelect";
 import { disableFutureDate } from "@/shared/date/disableFutureDate";
-import {
-  campaignDetailRows,
-  campaignDetailTabLabels,
-  campaignRows,
-} from "@/pages/ads/campaigns/adsCampaignMockData";
-import CampaignSettingsModal, {
-  type CampaignSettingsValues,
-} from "../components/CampaignSettingsModal";
+import { campaignQuery, detailQuery, useDeliveryRead } from "../deliveryRead";
+import CampaignSettingsModal, { type CampaignSettingsValues } from "../components/CampaignSettingsModal";
+const campaignDetailTabLabels: Record<CampaignDetailTab, string> = {
+  adGroups: "广告组", placements: "广告位", pageTypes: "页面类型", platforms: "平台",
+  adItems: "广告", keywords: "关键词", negatives: "否定关键词", searchTerms: "搜索词",
+};
 import type {
   AdsCampaign,
   CampaignDatePreset,
@@ -84,8 +82,12 @@ const datePickerLocale = {
   },
 };
 
+const laToday = () => dayjs(new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+}).format(new Date()));
+
 const rangePresets = (): { label: string; value: [Dayjs, Dayjs] }[] => {
-  const today = dayjs();
+  const today = laToday();
   return [
     { label: "今天", value: [today, today] },
     {
@@ -116,14 +118,14 @@ const rangePresets = (): { label: string; value: [Dayjs, Dayjs] }[] => {
 const formatDate = (value: Dayjs) => value.format("YYYY-MM-DD");
 
 const actualTodayRange = (): [string, string] => {
-  const today = formatDate(dayjs());
+  const today = formatDate(laToday());
   return [today, today];
 };
 
 const shortcutDateRange = (
   datePreset: Exclude<CampaignDatePreset, "custom">,
 ): [string, string] => {
-  const today = dayjs();
+  const today = laToday();
 
   if (datePreset === "today") return actualTodayRange();
   if (datePreset === "week")
@@ -138,6 +140,7 @@ const shortcutDatePresetValue = (datePreset?: CampaignDatePreset) =>
 
 const initialFilters: CampaignFilters = {
   accounts: [],
+  owners: [],
   datePreset: "today",
   dateRange: actualTodayRange(),
   adTypes: allAdTypes,
@@ -158,41 +161,22 @@ const statusColor: Record<CampaignStatus, string> = {
   ended: "warning",
 };
 
-const accountOptions = [
-  {
-    value: "Saiyu Artcave TECHN...",
-    label: "Saiyu Artcave TECHN...",
-    count: 2,
-  },
-  { value: "FUNME LIHANG TEC...", label: "FUNME LIHANG TEC...", count: 2 },
-  {
-    value: "shenzhenshisikeyang...",
-    label: "shenzhenshisikeyang...",
-    count: 1,
-  },
-  {
-    value: "HAOHUI Hong Interna...",
-    label: "HAOHUI Hong Interna...",
-    count: 1,
-  },
+const adTypeLabels = [
+  { value: "SP", label: "SP 广告" },
+  { value: "SB", label: "SB 广告" },
+  { value: "SV", label: "SV 广告" },
 ];
 
-const adTypeOptions = [
-  { value: "SP", label: "SP 广告", count: 6 },
-  { value: "SB", label: "SB 广告", count: 0 },
-  { value: "SV", label: "SV 广告", count: 0 },
-];
-
-const statusOptions = [
-  { value: "enabled", label: "进行中", count: 5 },
-  { value: "paused", label: "已暂停", count: 1 },
-  { value: "ended", label: "已结束", count: 0 },
+const statusLabels = [
+  { value: "enabled", label: "进行中" },
+  { value: "paused", label: "已暂停" },
+  { value: "ended", label: "已结束" },
 ];
 
 const searchOptions = [
   { label: "名称", value: "name" },
   { label: "活动ID", value: "campaignId" },
-  { label: "广告账号", value: "account" },
+  { label: "店铺", value: "account" },
 ];
 
 interface CreateCampaignValues {
@@ -218,7 +202,7 @@ const campaignStatusTag = (status: CampaignStatus) => (
   <StatusTagCell label={statusLabel[status]} color={statusColor[status]} />
 );
 
-const numberText = (value: number) => value.toLocaleString("en-US");
+const numberText = (value?: number) => value?.toLocaleString("en-US") ?? "--";
 
 const resolveTableScrollX = <RowType,>(
   columns: ProColumns<RowType>[],
@@ -236,13 +220,6 @@ const resolveTableScrollX = <RowType,>(
       return total + 112;
     }, 56),
   );
-
-function sumBy(rows: readonly AdsCampaign[], key: keyof AdsCampaign) {
-  return rows.reduce((total, row) => {
-    const value = row[key];
-    return total + (typeof value === "number" ? value : 0);
-  }, 0);
-}
 
 function KpiCard({
   label,
@@ -282,18 +259,29 @@ function ActionModalContent({ children }: { children: ReactNode }) {
 function DeliveryManagementTab() {
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modalApi, modalContextHolder] = Modal.useModal();
-  const [rows, setRows] = useState<AdsCampaign[]>(campaignRows);
+  const preview = (action: string) => {
+    void messageApi.info(action + " · 仅本页预览，未提交到广告平台");
+  };
+  const [drafts, setDrafts] = useState<Record<string, Partial<AdsCampaign>>>({});
+  const [batchDraft, setBatchDraft] = useState<{
+    path: string; except: Set<string>; patch: Partial<AdsCampaign>;
+  }>();
+  const [detailStatuses, setDetailStatuses] = useState<Record<string, CampaignStatus>>({});
+  const updateCampaign = (id: string, patch: Partial<AdsCampaign>) => {
+    setDrafts(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  };
   const [budgetDrafts, setBudgetDrafts] = useState<
     Record<string, number | null>
   >({});
   const [keywordBidDrafts, setKeywordBidDrafts] = useState<
     Record<string, number | null>
   >({});
-  const [filters, setFilters] = useState<CampaignFilters>(initialFilters);
+  const [filters, setFilters] = useState<CampaignFilters>(() => ({...initialFilters, dateRange: actualTodayRange()}));
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
+  const [allMatching, setAllMatching] = useState(false);
   const [detailSelectedRowKeys, setDetailSelectedRowKeys] = useState<Key[]>([]);
   const [view, setView] = useState<"list" | "detail" | "create">("list");
-  const [activeCampaignId, setActiveCampaignId] = useState(campaignRows[0]?.id);
+  const [activeCampaignId, setActiveCampaignId] = useState<string>();
   const [campaignSettingsOpen, setCampaignSettingsOpen] = useState(false);
   const [campaignSettingsTarget, setCampaignSettingsTarget] =
     useState<AdsCampaign | null>(null);
@@ -317,35 +305,55 @@ function DeliveryManagementTab() {
   const [activeKpi, setActiveKpi] = useState("impressions");
   const [createForm] = Form.useForm<CreateCampaignValues>();
 
-  const filteredRows = useMemo(() => {
-    const keyword = (filters.keyword ?? "").trim().toLocaleLowerCase();
-    const selectedAccounts = filters.accounts ?? [];
-    const selectedAdTypes = filters.adTypes ?? [];
-    const selectedStatuses = filters.statuses ?? [];
-
-    return rows.filter((row) => {
-      const searchTarget =
-        filters.searchField === "campaignId"
-          ? row.id
-          : filters.searchField === "account"
-            ? row.account
-            : row.name;
-
-      return (
-        (selectedAccounts.length === 0 ||
-          selectedAccounts.includes(row.account)) &&
-        (selectedAdTypes.length === 0 || selectedAdTypes.includes(row.type)) &&
-        (selectedStatuses.length === 0 ||
-          selectedStatuses.includes(row.status)) &&
-        (!keyword || searchTarget.toLocaleLowerCase().includes(keyword))
-      );
-    });
-  }, [filters, rows]);
-
-  const activeCampaign = useMemo(
-    () => rows.find((row) => row.id === activeCampaignId) ?? rows[0],
-    [activeCampaignId, rows],
+  const filtersPath = campaignQuery(filters);
+  const [grid, setGrid] = useState({
+    filtersPath, page: 1, size: 25, sort: "spend", order: "desc",
+  });
+  const currentPage = grid.filtersPath === filtersPath ? grid.page : 1;
+  const listPath = filtersPath && filtersPath + "&" + new URLSearchParams({
+    page: String(currentPage), page_size: String(grid.size), sort: grid.sort, order: grid.order,
+  });
+  const list = useDeliveryRead<AdsCampaign>(listPath);
+  const rows = (list.data?.items ?? []).map(row => ({
+    ...row,
+    ...(batchDraft?.path === filtersPath && !batchDraft.except.has(row.id)
+      ? batchDraft.patch : {}),
+    ...drafts[row.id],
+  }));
+  const filteredRows = rows;
+  const activeCampaign = rows.find(row => row.id === activeCampaignId);
+  const [detailSearch, setDetailSearch] = useState({searchField: "name", keyword: ""});
+  const detailPath = view === "detail" ? detailQuery(activeCampaign, detailTab, detailDateRange,
+    detailSearch.searchField, detailSearch.keyword) : "";
+  const detail = useDeliveryRead<CampaignDetailRow>(detailPath);
+  const currentDetailRows = (detail.data?.items ?? []).map(row => ({
+    ...row, status: detailStatuses[detailTab + row.id] ?? row.status,
+  }));
+  const needsGroups = createAdProductOpen || createKeywordOpen || createNegativeKeywordOpen;
+  const [modalCampaignId, setModalCampaignId] = useState<string>();
+  const modalCampaign = rows.find(row => row.id === modalCampaignId) ?? activeCampaign;
+  const groupOptions = useDeliveryRead<CampaignDetailRow>(
+    needsGroups && modalCampaignId ? detailQuery(modalCampaign, "adGroups", detailDateRange, "name", "") : "",
   );
+  const toggleDetailStatus = (id: string, enabled: boolean) => {
+    setDetailStatuses(prev => ({...prev, [detailTab + id]: enabled ? "enabled" : "paused"}));
+    preview("状态已调整");
+  };
+  const facets = list.data?.facets;
+  const accountOptions = Object.entries(facets?.account ?? {}).map(([label, count]) => ({
+    label, value: label, count,
+  }));
+  const ownerOptions = Object.entries(facets?.owner ?? {}).map(([label, count]) => ({
+    label, value: label, count,
+  }));
+  const adTypeOptions = adTypeLabels.map(x => ({...x, count: facets?.type[x.value] ?? 0}));
+  const statusOptions = statusLabels.map(x => ({...x, count: facets?.status[x.value] ?? 0}));
+  const notice = view === "detail" ? detail.notice : list.notice;
+  useEffect(() => {
+    if (notice) void messageApi.warning(notice);
+  }, [notice, messageApi]);
+  useEffect(() => { setSelectedRowKeys([]); setAllMatching(false); setBudgetDrafts({}); }, [filtersPath]);
+  useEffect(() => { setDetailSelectedRowKeys([]); setKeywordBidDrafts({}); }, [detailPath]);
 
   const shouldShowDetailDateFilter = detailTab !== "negatives";
   const canBatchUpdateDetailStatus = [
@@ -369,19 +377,19 @@ function DeliveryManagementTab() {
 
   const handleBatchDetailStatus = () => {
     if (!ensureDetailSelection("调整状态")) return;
-    void messageApi.success(
-      `已提交 ${selectedDetailActionCount} 条批量状态调整`,
+    preview(
+      `${selectedDetailActionCount} 条批量状态调整`,
     );
   };
 
   const handleBatchDetailBid = () => {
     if (!ensureDetailSelection("调价")) return;
-    void messageApi.success(`已提交 ${selectedDetailActionCount} 条批量调价`);
+    preview(`${selectedDetailActionCount} 条批量调价`);
   };
 
   const handleAddDetailRowsToNegatives = () => {
     if (!ensureDetailSelection("添加为否定关键词")) return;
-    void messageApi.success(`已添加 ${selectedDetailActionCount} 条否定关键词`);
+    preview(`${selectedDetailActionCount} 条否定关键词`);
   };
 
   const detailCreateActionLabel: Partial<Record<CampaignDetailTab, string>> = {
@@ -392,6 +400,7 @@ function DeliveryManagementTab() {
   };
 
   const handleDetailCreateAction = () => {
+    setModalCampaignId(undefined);
     const label = detailCreateActionLabel[detailTab];
     if (!label) return;
 
@@ -446,51 +455,15 @@ function DeliveryManagementTab() {
       : []),
   ];
 
-  const kpiValues = useMemo(() => {
-    const spend = sumBy(filteredRows, "spend");
-    const sales = sumBy(filteredRows, "sales");
-    const acos = sales > 0 ? (spend / sales) * 100 : 0;
-
-    return {
-      impressions: numberText(sumBy(filteredRows, "impressions")),
-      spend: `$${spend.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      acos: `${acos.toFixed(2)}%`,
-      sales: `$${sales.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      clicks: numberText(sumBy(filteredRows, "clicks")),
-    };
-  }, [filteredRows]);
-
-  const campaignSummary = useMemo(() => {
-    const spend = sumBy(filteredRows, "spend");
-    const impressions = sumBy(filteredRows, "impressions");
-    const clicks = sumBy(filteredRows, "clicks");
-    const orders = sumBy(filteredRows, "orders");
-    const sales = sumBy(filteredRows, "sales");
-    const dailyBudget = sumBy(filteredRows, "dailyBudget");
-
-    return {
-      spend,
-      impressions,
-      clicks,
-      orders,
-      sales,
-      dailyBudget,
-      spendShare: spend > 0 ? 100 : 0,
-      impressionShare: impressions > 0 ? 100 : 0,
-      clickShare: clicks > 0 ? 100 : 0,
-      ctr: impressions > 0 ? (clicks / impressions) * 100 : 0,
-      cpc: clicks > 0 ? spend / clicks : 0,
-      acos: sales > 0 ? (spend / sales) * 100 : 0,
-      roas: spend > 0 ? sales / spend : 0,
-    };
-  }, [filteredRows]);
-
-  const updateCampaign = (id: string, patch: Partial<AdsCampaign>) => {
-    setRows((currentRows) =>
-      currentRows.map((row) => (row.id === id ? { ...row, ...patch } : row)),
-    );
+  const campaignSummary = list.data?.summary ?? {};
+  const money = (value?: number) => value == null ? "--" :
+    "$" + value.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const kpiValues = {
+    impressions: numberText(campaignSummary.impressions),
+    spend: money(campaignSummary.spend), sales: money(campaignSummary.sales),
+    clicks: numberText(campaignSummary.clicks),
+    acos: campaignSummary.acos == null ? "--" : campaignSummary.acos.toFixed(2) + "%",
   };
-
   const openConfirm = (
     title: string,
     content: ReactNode,
@@ -529,7 +502,7 @@ function DeliveryManagementTab() {
       </Typography.Paragraph>,
       () => {
         updateCampaign(campaign.id, { status: nextStatus });
-        void messageApi.success("广告活动状态已更新");
+        preview("广告活动状态已更新");
       },
       !checked,
     );
@@ -549,7 +522,23 @@ function DeliveryManagementTab() {
       delete next[campaign.id];
       return next;
     });
-    void messageApi.success("每日预算已保存");
+    preview("每日预算调整");
+  };
+
+  const applyBatch = (patch: Partial<AdsCampaign>) => {
+    const ids = new Set(selectedRowKeys.map(String));
+    if (allMatching) {
+      setBatchDraft({path: filtersPath, except: ids, patch});
+    }
+    setDrafts(prev => {
+      const next = {...prev};
+      for (const id of allMatching ? Object.keys(prev).filter(id => !ids.has(id)) : ids) {
+        next[id] = {...next[id], ...patch};
+      }
+      return next;
+    });
+    setSelectedRowKeys([]);
+    setAllMatching(false);
   };
 
   const bulkStatus = () => {
@@ -557,21 +546,15 @@ function DeliveryManagementTab() {
       "批量调整状态",
       <Space direction="vertical">
         <Typography.Text>
-          已选择 {selectedRowKeys.length} 个广告活动。
+          已选择 {selectedCount} 个广告活动。
         </Typography.Text>
         <Typography.Text type="secondary">
           当前为交互版页面，提交后只更新页面状态。
         </Typography.Text>
       </Space>,
       () => {
-        const selected = new Set(selectedRowKeys.map(String));
-        setRows((currentRows) =>
-          currentRows.map((row) =>
-            selected.has(row.id) ? { ...row, status: "paused" } : row,
-          ),
-        );
-        setSelectedRowKeys([]);
-        void messageApi.success("批量状态已提交");
+        applyBatch({status: "paused"});
+        preview("批量状态预览");
       },
       true,
     );
@@ -582,26 +565,23 @@ function DeliveryManagementTab() {
       "批量调整预算",
       <Space direction="vertical">
         <Typography.Text>
-          已选择 {selectedRowKeys.length} 个广告活动。
+          已选择 {selectedCount} 个广告活动。
         </Typography.Text>
         <Typography.Text type="secondary">
           示例动作：统一设置每日预算为 $30。
         </Typography.Text>
       </Space>,
       () => {
-        const selected = new Set(selectedRowKeys.map(String));
-        setRows((currentRows) =>
-          currentRows.map((row) =>
-            selected.has(row.id) ? { ...row, dailyBudget: 30 } : row,
-          ),
-        );
-        void messageApi.success("批量预算已提交");
+        applyBatch({dailyBudget: 30});
+        preview("批量预算预览");
       },
     );
   };
 
   const openDetail = (campaign: AdsCampaign) => {
     setActiveCampaignId(campaign.id);
+    setDetailDateRange(filters.dateRange);
+    setDetailSearch({searchField: "name", keyword: ""});
     setDetailTab("adGroups");
     setDetailSelectedRowKeys([]);
     setView("detail");
@@ -609,71 +589,30 @@ function DeliveryManagementTab() {
 
   const submitCreate = async () => {
     const values = await createForm.validateFields();
-    const campaign: AdsCampaign = {
-      id: `YC${Math.floor(Math.random() * 90000 + 10000)}`,
-      account: "Saiyu Artcave TECHN...",
-      name: values.name,
-      type: values.type,
-      target: values.target,
-      status: "enabled",
-      startDate: values.startDate,
-      endDate: values.endDate || "--",
-      budgetType: "每日预算",
-      totalBudget: "--",
-      dailyBudget: values.dailyBudget,
-      spend: 0,
-      spendShare: 0,
-      impressions: 0,
-      impressionShare: 0,
-      clicks: 0,
-      clickShare: 0,
-      ctr: 0,
-      cpc: Number(values.defaultBid),
-      orders: 0,
-      sales: 0,
-      acos: 0,
-      roas: 0,
-    };
-
-    setRows((currentRows) => [campaign, ...currentRows]);
-    setActiveCampaignId(campaign.id);
-    setDetailTab("adGroups");
-    setView("detail");
-    void messageApi.success("广告活动已创建");
+    preview("创建广告活动 " + values.name);
+    setView("list");
   };
 
   const selectedCampaignIdSet = new Set(selectedRowKeys.map(String));
-  const filteredCampaignIds = filteredRows.map((row) => row.id);
-  const isAllFilteredCampaignSelected =
-    filteredRows.length > 0 &&
-    filteredCampaignIds.every((id) => selectedCampaignIdSet.has(id));
-  const isPartlyFilteredCampaignSelected =
-    filteredCampaignIds.some((id) => selectedCampaignIdSet.has(id)) &&
-    !isAllFilteredCampaignSelected;
+  const matchingTotal = list.data?.total ?? 0;
+  const selectedCount = allMatching ? Math.max(0, matchingTotal - selectedRowKeys.length) : selectedRowKeys.length;
+  const isAllFilteredCampaignSelected = matchingTotal > 0 && selectedCount === matchingTotal;
+  const isPartlyFilteredCampaignSelected = selectedCount > 0 && !isAllFilteredCampaignSelected;
 
   const toggleCampaignSelection = (id: string, checked: boolean) => {
     setSelectedRowKeys((current) => {
       const currentIds = new Set(current.map(String));
-      if (checked) currentIds.add(id);
+      if (checked !== allMatching) currentIds.add(id);
       else currentIds.delete(id);
       return Array.from(currentIds);
     });
   };
 
   const toggleAllFilteredCampaignSelection = (checked: boolean) => {
-    const visibleIds = new Set(filteredCampaignIds);
-    setSelectedRowKeys((current) => {
-      const currentIds = new Set(current.map(String));
-      if (checked) {
-        visibleIds.forEach((id) => currentIds.add(id));
-      } else {
-        visibleIds.forEach((id) => currentIds.delete(id));
-      }
-      return Array.from(currentIds);
-    });
+    setAllMatching(checked);
+    setSelectedRowKeys([]);
   };
 
-  const currentDetailRows = campaignDetailRows[detailTab];
   const selectedDetailIdSet = new Set(detailSelectedRowKeys.map(String));
   const currentDetailIds = currentDetailRows.map((row) => row.id);
   const isAllCurrentDetailSelected =
@@ -726,7 +665,7 @@ function DeliveryManagementTab() {
       render: (_, row) => (
         <Checkbox
           aria-label={`选择广告活动：${row.name}`}
-          checked={selectedCampaignIdSet.has(row.id)}
+          checked={allMatching !== selectedCampaignIdSet.has(row.id)}
           onChange={(event) =>
             toggleCampaignSelection(row.id, event.target.checked)
           }
@@ -742,6 +681,7 @@ function DeliveryManagementTab() {
       render: (_, row) => (
         <Switch
           size="small"
+          aria-label={row.rawStatus || "状态未知"}
           checked={row.status === "enabled"}
           onChange={(checked) => toggleCampaignStatus(row, checked)}
         />
@@ -772,9 +712,15 @@ function DeliveryManagementTab() {
       ),
     },
     {
-      title: "广告账号",
+      title: "店铺",
       dataIndex: "account",
       width: 170,
+      ellipsis: true,
+    },
+    {
+      title: "负责人",
+      dataIndex: "owner",
+      width: 120,
       ellipsis: true,
     },
     {
@@ -812,7 +758,8 @@ function DeliveryManagementTab() {
       title: "广告花费",
       dataIndex: "spend",
       width: 112,
-      sorter: (left, right) => left.spend - right.spend,
+      sorter: true,
+      sortOrder: grid.sort === "spend" ? (grid.order === "asc" ? "ascend" : "descend") : null,
       render: (_, row) => <MoneyCell value={row.spend} />,
     },
     {
@@ -864,7 +811,8 @@ function DeliveryManagementTab() {
       title: "曝光量",
       dataIndex: "impressions",
       width: 118,
-      sorter: (left, right) => left.impressions - right.impressions,
+      sorter: true,
+      sortOrder: grid.sort === "impressions" ? (grid.order === "asc" ? "ascend" : "descend") : null,
       render: (_, row) => (
         <span className="report-table-metric">
           {numberText(row.impressions)}
@@ -881,7 +829,8 @@ function DeliveryManagementTab() {
       title: "点击",
       dataIndex: "clicks",
       width: 82,
-      sorter: (left, right) => left.clicks - right.clicks,
+      sorter: true,
+      sortOrder: grid.sort === "clicks" ? (grid.order === "asc" ? "ascend" : "descend") : null,
       render: (_, row) => (
         <span className="report-table-metric">{numberText(row.clicks)}</span>
       ),
@@ -962,7 +911,7 @@ function DeliveryManagementTab() {
       ...current,
       [row.id]: value,
     }));
-    void messageApi.success("关键词竞价已保存");
+    preview("关键词竞价调整");
   };
 
   const saveAdItemBid = (row: CampaignDetailRow) => {
@@ -977,7 +926,7 @@ function DeliveryManagementTab() {
       ...current,
       [row.id]: value,
     }));
-    void messageApi.success("广告商品竞价已保存");
+    preview("广告商品竞价调整");
   };
 
   const detailColumns: ProColumns<CampaignDetailRow>[] = (() => {
@@ -1249,13 +1198,14 @@ function DeliveryManagementTab() {
           render: (_, row) => (
             <Switch
               size="small"
-              checked={row.status === "enabled"}
-              onChange={() => void messageApi.info("广告组状态已更新")}
+              aria-label={row.rawStatus || "状态未知"}
+          checked={row.status === "enabled"}
+              onChange={(checked) => toggleDetailStatus(row.id, checked)}
             />
           ),
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 190,
           fixed: "left",
@@ -1467,7 +1417,7 @@ function DeliveryManagementTab() {
           render: (_, row) => row.name,
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 190,
           fixed: "left",
@@ -1662,7 +1612,7 @@ function DeliveryManagementTab() {
           render: (_, row) => row.name,
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 190,
           fixed: "left",
@@ -1856,13 +1806,14 @@ function DeliveryManagementTab() {
           render: (_, row) => (
             <Switch
               size="small"
-              checked={row.status === "enabled"}
-              onChange={() => void messageApi.info("广告商品状态已更新")}
+              aria-label={row.rawStatus || "状态未知"}
+          checked={row.status === "enabled"}
+              onChange={(checked) => toggleDetailStatus(row.id, checked)}
             />
           ),
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 180,
           fixed: "left",
@@ -1914,7 +1865,7 @@ function DeliveryManagementTab() {
                 size="small"
                 min={0}
                 controls={false}
-                value={keywordBidDrafts[row.id] ?? row.bid ?? 0}
+                value={keywordBidDrafts[row.id] ?? row.bid ?? null}
                 onChange={(value) =>
                   setKeywordBidDrafts((current) => ({
                     ...current,
@@ -2146,13 +2097,14 @@ function DeliveryManagementTab() {
           render: (_, row) => (
             <Switch
               size="small"
-              checked={row.status === "enabled"}
-              onChange={() => void messageApi.info("关键词状态已更新")}
+              aria-label={row.rawStatus || "状态未知"}
+          checked={row.status === "enabled"}
+              onChange={(checked) => toggleDetailStatus(row.id, checked)}
             />
           ),
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 170,
           fixed: "left",
@@ -2193,7 +2145,7 @@ function DeliveryManagementTab() {
                 size="small"
                 min={0}
                 controls={false}
-                value={keywordBidDrafts[row.id] ?? row.bid ?? 0}
+                value={keywordBidDrafts[row.id] ?? row.bid ?? null}
                 onChange={(value) =>
                   setKeywordBidDrafts((current) => ({
                     ...current,
@@ -2398,7 +2350,7 @@ function DeliveryManagementTab() {
           ),
         },
         {
-          title: "广告账号",
+          title: "店铺",
           dataIndex: "account",
           width: 190,
           fixed: "left",
@@ -2568,8 +2520,9 @@ function DeliveryManagementTab() {
           render: (_, row) => (
             <Switch
               size="small"
-              checked={row.status === "enabled"}
-              onChange={() => void messageApi.info("否定关键词状态已更新")}
+              aria-label={row.rawStatus || "状态未知"}
+          checked={row.status === "enabled"}
+              onChange={(checked) => toggleDetailStatus(row.id, checked)}
             />
           ),
         },
@@ -2797,16 +2750,16 @@ function DeliveryManagementTab() {
           <div className="ads-campaigns-form-grid">
             <label>
               <span>对象 ID</span>
-              <Input value={row.id} readOnly />
+              <Input value={row.entityId ?? "--"} readOnly />
             </label>
             <label>
               <span>出价 / 加价</span>
-              <Input defaultValue={row.multiplier ?? row.bid ?? "0.45"} />
+              <Input defaultValue={row.multiplier ?? row.bid ?? "--"} />
             </label>
             <label>
               <span>状态</span>
               <Input
-                defaultValue={row.status ? statusLabel[row.status] : "启用"}
+                defaultValue={row.status ? statusLabel[row.status] : "--"}
               />
             </label>
           </div>
@@ -2824,15 +2777,15 @@ function DeliveryManagementTab() {
           <div className="ads-campaigns-preview-grid">
             <Card size="small">
               <Typography.Text type="secondary">ID</Typography.Text>
-              <strong>{row.id}</strong>
+              <strong>{row.entityId ?? "--"}</strong>
             </Card>
             <Card size="small">
               <Typography.Text type="secondary">广告花费</Typography.Text>
-              <strong>${row.spend ?? 0}</strong>
+              <strong>{money(row.spend)}</strong>
             </Card>
             <Card size="small">
               <Typography.Text type="secondary">销售额</Typography.Text>
-              <strong>${row.sales ?? 0}</strong>
+              <strong>{money(row.sales)}</strong>
             </Card>
             <Card size="small">
               <Typography.Text type="secondary">ACOS</Typography.Text>
@@ -2859,13 +2812,14 @@ function DeliveryManagementTab() {
 
     updateCampaign(campaignSettingsTarget.id, {
       name: values.name,
+      biddingStrategy: values.biddingStrategy,
       dailyBudget: values.dailyBudget,
       startDate: values.startDate,
       endDate: values.endDate ?? "--",
     });
 
     closeCampaignSettings();
-    void messageApi.success("广告活动设置已保存");
+    preview("广告活动设置调整");
   };
 
   const showCampaignSettings = () => {
@@ -2885,22 +2839,8 @@ function DeliveryManagementTab() {
             options={false}
             pagination={false}
             size="small"
-            dataSource={[
-              {
-                time: "2026-10-08 10:11",
-                operator: "运营A",
-                target: "关键词 kitchen storage",
-                action: "出价 0.42 → 0.48",
-                result: "成功",
-              },
-              {
-                time: "2026-10-08 09:40",
-                operator: "系统",
-                target: "广告活动",
-                action: "同步 Walmart Connect",
-                result: "成功",
-              },
-            ]}
+            dataSource={[]}
+            locale={{emptyText: "尚未接入广告操作日志"}}
             columns={[
               { title: "时间", dataIndex: "time" },
               { title: "操作人", dataIndex: "operator" },
@@ -3046,9 +2986,7 @@ function DeliveryManagementTab() {
   }
 
   if (view === "detail" && activeCampaign) {
-    const detailRows = campaignDetailRows[detailTab].filter(
-      (row) => !row.id.includes("SUMMARY") && row.name !== "汇总",
-    );
+    const detailRows = currentDetailRows;
     const detailScrollX = resolveTableScrollX(
       detailColumns,
       detailTab === "searchTerms" ? 2140 : 1280,
@@ -3074,6 +3012,7 @@ function DeliveryManagementTab() {
             activeKey={detailTab}
             onChange={(key) => {
               setDetailTab(key as CampaignDetailTab);
+              setDetailSearch({searchField: "name", keyword: ""});
               setDetailSelectedRowKeys([]);
             }}
             items={(
@@ -3120,7 +3059,7 @@ function DeliveryManagementTab() {
                       }
                       presets={rangePresets()}
                       format="YYYY-MM-DD"
-                      disabledDate={disableFutureDate}
+                      disabledDate={(date) => disableFutureDate(date) || date.isAfter(laToday(), "day")}
                       separator="~"
                       onChange={(dates) => {
                         setDetailDateRange(
@@ -3169,11 +3108,11 @@ function DeliveryManagementTab() {
                     { label: "名称", value: "name" },
                     { label: "ID", value: "id" },
                   ]}
-                  typeValue="name"
+                  typeValue={detailSearch.searchField}
                   inputAriaLabel="详情搜索"
                   inputPlaceholder="搜索当前表"
-                  inputValue=""
-                  onCommit={() => void messageApi.info("已按当前表搜索")}
+                  inputValue={detailSearch.keyword}
+                  onCommit={setDetailSearch}
                 />
               </Space>
             </div>
@@ -3184,6 +3123,8 @@ function DeliveryManagementTab() {
               options={false}
               columns={detailColumns}
               dataSource={detailRows}
+              loading={detail.loading}
+              locale={{emptyText: detail.empty}}
               tableAlertRender={false}
               toolBarRender={false}
               bordered
@@ -3208,48 +3149,45 @@ function DeliveryManagementTab() {
             open={createAdGroupOpen}
             campaign={activeCampaign}
             onCancel={() => setCreateAdGroupOpen(false)}
-            onSubmit={(values) => {
+            onSubmit={() => {
               setCreateAdGroupOpen(false);
-              void messageApi.success(`广告组 ${values.name} 已创建`);
+              preview("创建广告组");
             }}
           />
           <CreateAdProductModal
             open={createAdProductOpen}
-            currentCampaign={activeCampaign ?? null}
+            currentCampaign={modalCampaign ?? null}
+            onCampaignChange={setModalCampaignId}
             campaigns={rows}
-            adGroups={campaignDetailRows.adGroups}
+            adGroups={groupOptions.data?.items ?? []}
             onCancel={() => setCreateAdProductOpen(false)}
-            onSubmit={(values) => {
+            onSubmit={() => {
               setCreateAdProductOpen(false);
-              void messageApi.success(
-                `已添加 ${values.products.length} 个广告商品`,
-              );
+              preview("创建广告商品");
             }}
           />
           <CreateKeywordModal
             open={createKeywordOpen}
-            currentCampaign={activeCampaign ?? null}
+            currentCampaign={modalCampaign ?? null}
+            onCampaignChange={setModalCampaignId}
             campaigns={rows}
-            adGroups={campaignDetailRows.adGroups}
+            adGroups={groupOptions.data?.items ?? []}
             onCancel={() => setCreateKeywordOpen(false)}
-            onSubmit={(values) => {
+            onSubmit={() => {
               setCreateKeywordOpen(false);
-              void messageApi.success(
-                `已添加 ${values.keywords.length} 个关键词`,
-              );
+              preview("创建关键词");
             }}
           />
           <CreateNegativeKeywordModal
             open={createNegativeKeywordOpen}
-            currentCampaign={activeCampaign ?? null}
+            currentCampaign={modalCampaign ?? null}
+            onCampaignChange={setModalCampaignId}
             campaigns={rows}
-            adGroups={campaignDetailRows.adGroups}
+            adGroups={groupOptions.data?.items ?? []}
             onCancel={() => setCreateNegativeKeywordOpen(false)}
-            onSubmit={(values) => {
+            onSubmit={() => {
               setCreateNegativeKeywordOpen(false);
-              void messageApi.success(
-                `已添加 ${values.negativeKeywords.length} 个否定关键词`,
-              );
+              preview("创建否定关键词");
             }}
           />
         </div>
@@ -3341,16 +3279,16 @@ function DeliveryManagementTab() {
               initialType={createCampaignType}
               open={createCampaignOpen}
               onCancel={() => setCreateCampaignOpen(false)}
-              onSubmit={(values) => {
-                setCreateCampaignOpen(false);
-                void messageApi.success(`已创建${values.campaignType}广告活动`);
-              }}
+              onSubmit={() => {
+              setCreateCampaignOpen(false);
+              preview("创建广告活动");
+            }}
             />
             <ReportFacetSelect
               mode="multiple"
-              ariaLabel="广告账号"
-              placeholder="广告账号"
-              unit="个账号"
+              ariaLabel="店铺"
+              placeholder="店铺"
+              unit="个店铺"
               value={filters.accounts ?? []}
               options={accountOptions}
               triggerWidth={172}
@@ -3358,6 +3296,21 @@ function DeliveryManagementTab() {
                 setFilters((current) => ({
                   ...current,
                   accounts: Array.isArray(value) ? (value as string[]) : [],
+                }))
+              }
+            />
+            <ReportFacetSelect
+              mode="multiple"
+              ariaLabel="负责人"
+              placeholder="负责人"
+              unit="人"
+              value={filters.owners ?? []}
+              options={ownerOptions}
+              triggerWidth={172}
+              onChange={(value) =>
+                setFilters((current) => ({
+                  ...current,
+                  owners: Array.isArray(value) ? (value as string[]) : [],
                 }))
               }
             />
@@ -3397,7 +3350,7 @@ function DeliveryManagementTab() {
               }
               presets={rangePresets()}
               format="YYYY-MM-DD"
-              disabledDate={disableFutureDate}
+              disabledDate={(date) => disableFutureDate(date) || date.isAfter(laToday(), "day")}
               separator="~"
               onChange={(dates) => {
                 setFilters((current) => ({
@@ -3461,7 +3414,7 @@ function DeliveryManagementTab() {
                   setFilters((current) => ({
                     ...current,
                     searchField: searchField as CampaignFilters["searchField"],
-                    keyword: values[0] ?? "",
+                    keyword: values.join("\n"),
                   }));
                   void messageApi.info(
                     `已读取 ${values.length} 行批量搜索内容`,
@@ -3480,8 +3433,8 @@ function DeliveryManagementTab() {
             <Button
               icon={<ReloadOutlined />}
               onClick={() => {
-                setFilters(initialFilters);
-                setSelectedRowKeys([]);
+                setFilters({...initialFilters, dateRange: actualTodayRange()});
+                setSelectedRowKeys([]); setAllMatching(false);
                 void messageApi.success("筛选条件已重置");
               }}
             >
@@ -3499,18 +3452,18 @@ function DeliveryManagementTab() {
               <Typography.Text strong>广告活动</Typography.Text>
               <Typography.Text type="secondary">
                 {" "}
-                已选 {selectedRowKeys.length} 条数据
+                已选 {selectedCount} 条数据
               </Typography.Text>
             </div>
             <Space wrap>
               <Button
-                disabled={selectedRowKeys.length === 0}
+                disabled={selectedCount === 0}
                 onClick={bulkStatus}
               >
                 批量调整状态
               </Button>
               <Button
-                disabled={selectedRowKeys.length === 0}
+                disabled={selectedCount === 0}
                 onClick={bulkBudget}
               >
                 批量调整预算
@@ -3524,12 +3477,27 @@ function DeliveryManagementTab() {
             options={false}
             columns={campaignColumns}
             dataSource={filteredRows}
+            loading={list.loading}
+            locale={{emptyText: list.empty}}
             tableAlertRender={false}
             toolBarRender={false}
             bordered
             tableLayout="fixed"
+            onChange={(pagination, _filters, sorter, extra) => {
+              const single = Array.isArray(sorter) ? sorter[0] : sorter;
+              const size = pagination.pageSize ?? grid.size;
+              const sorting = extra.action === "sort";
+              setGrid({
+                filtersPath, size,
+                page: sorting || size !== grid.size ? 1 : pagination.current ?? 1,
+                sort: sorting ? (single?.order ? String(single.field) : "spend") : grid.sort,
+                order: sorting ? (single?.order === "ascend" ? "asc" : "desc") : grid.order,
+              });
+            }}
             pagination={{
-              pageSize: 25,
+              current: currentPage,
+              total: matchingTotal,
+              pageSize: grid.size,
               showSizeChanger: true,
               showQuickJumper: true,
               showTotal: (total) => `共 ${total} 条数据`,
@@ -3537,7 +3505,7 @@ function DeliveryManagementTab() {
             scroll={{ x: campaignScrollX, y: "100%" }}
             footer={() => (
               <ReportTableSelectionBar
-                selectedCount={selectedRowKeys.length}
+                selectedCount={selectedCount}
                 actions={[
                   {
                     key: "status",
@@ -3564,54 +3532,55 @@ function DeliveryManagementTab() {
                   <Table.Summary.Cell index={7}>--</Table.Summary.Cell>
                   <Table.Summary.Cell index={8}>--</Table.Summary.Cell>
                   <Table.Summary.Cell index={9}>--</Table.Summary.Cell>
-                  <Table.Summary.Cell index={10}>
+                  <Table.Summary.Cell index={10}>--</Table.Summary.Cell>
+                  <Table.Summary.Cell index={11}>
                     <MoneyCell value={campaignSummary.spend} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={11}>
+                  <Table.Summary.Cell index={12}>
                     <PercentCell value={campaignSummary.spendShare} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={12}>
+                  <Table.Summary.Cell index={13}>
                     <span className="report-table-metric">
-                      {campaignSummary.dailyBudget.toLocaleString("en-US")}
+                      {numberText(campaignSummary.dailyBudget)}
                     </span>
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={13}>
+                  <Table.Summary.Cell index={14}>
                     <span className="report-table-metric">
                       {numberText(campaignSummary.impressions)}
                     </span>
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={14}>
+                  <Table.Summary.Cell index={15}>
                     <PercentCell value={campaignSummary.impressionShare} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={15}>
+                  <Table.Summary.Cell index={16}>
                     <span className="report-table-metric">
                       {numberText(campaignSummary.clicks)}
                     </span>
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={16}>
+                  <Table.Summary.Cell index={17}>
                     <PercentCell value={campaignSummary.clickShare} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={17}>
+                  <Table.Summary.Cell index={18}>
                     <PercentCell value={campaignSummary.ctr} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={18}>
+                  <Table.Summary.Cell index={19}>
                     <MoneyCell value={campaignSummary.cpc} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={19}>
+                  <Table.Summary.Cell index={20}>
                     <span className="report-table-metric">
                       {numberText(campaignSummary.orders)}
                     </span>
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={20}>
+                  <Table.Summary.Cell index={21}>
                     <MoneyCell value={campaignSummary.sales} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={21}>
+                  <Table.Summary.Cell index={22}>
                     <PercentCell value={campaignSummary.acos} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={22}>
+                  <Table.Summary.Cell index={23}>
                     <RoiCell value={campaignSummary.roas} />
                   </Table.Summary.Cell>
-                  <Table.Summary.Cell index={23}>--</Table.Summary.Cell>
+                  <Table.Summary.Cell index={24}>--</Table.Summary.Cell>
                 </Table.Summary.Row>
               </Table.Summary>
             )}

@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { navigation } from "@/config/navigation";
+import { removePageStateCache, writePageStateCache } from "@/shared/page-state/pageStateCache";
 import AdsCampaignsPage from "@/pages/ads/campaigns/AdsCampaignsPage";
 
+
+vi.mock("@/api/backendApi", () => ({
+  backendRequest: vi.fn(async () => ({
+    data: {items: [{id: "7", name: "接口活动-7", type: "SP", status: "enabled"}],
+      total: 1, summary: {}, facets: {account: {}, type: {}, status: {}}},
+    meta: {coverage: "complete"},
+  })),
+}));
 
 beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -24,6 +33,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  removePageStateCache("ads-campaigns:ads_campaigns:main-tab");
 });
 
 const adsCampaignsPage = navigation
@@ -31,30 +41,33 @@ const adsCampaignsPage = navigation
   ?.children.find((page) => page.key === "ads_campaigns");
 
 describe("AdsCampaignsPage", () => {
-  it("renders delivery, reports, and system tabs with the campaign table", () => {
+  it("shows only delivery management with the campaign table", () => {
     if (!adsCampaignsPage) throw new Error("ads_campaigns page not found");
 
     const { container } = render(<AdsCampaignsPage page={adsCampaignsPage} />);
 
     expect(screen.getByRole("tab", { name: "投放管理" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "数据报表" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "系统能力" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "数据报表" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "系统能力" })).not.toBeInTheDocument();
 
     expect(screen.getByRole("button", { name: /创建广告活动/ })).toBeInTheDocument();
     expect(container).toHaveTextContent("广告活动");
-    expect(container).toHaveTextContent("YC00002-手动-ZMS-0803");
+    return screen.findByText("接口活动-7").then(element => {
+      expect(element).toBeInTheDocument();
+      expect(container).not.toHaveTextContent("YC00002-手动-ZMS-0803");
+    });
   });
 
-  it("switches to reports and system capability tabs", () => {
+  it.each(["reports", "system"])("ignores the hidden cached tab %s", (tab) => {
     if (!adsCampaignsPage) throw new Error("ads_campaigns page not found");
+    writePageStateCache("ads-campaigns:ads_campaigns:main-tab", tab);
 
     render(<AdsCampaignsPage page={adsCampaignsPage} />);
 
-    fireEvent.click(screen.getAllByRole("tab", { name: "数据报表" })[0]);
-    expect(screen.getByText("今日广告活动数据")).toBeInTheDocument();
-
-    fireEvent.click(screen.getAllByRole("tab", { name: "系统能力" })[0]);
-    expect(screen.getByText("推荐清单")).toBeInTheDocument();
-    expect(screen.getByText("快照任务")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "投放管理", selected: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /创建广告活动/ })).toBeInTheDocument();
+    expect(screen.queryByText("今日广告活动数据")).not.toBeInTheDocument();
+    expect(screen.queryByText("推荐清单")).not.toBeInTheDocument();
+    expect(screen.queryByText("快照任务")).not.toBeInTheDocument();
   });
 });

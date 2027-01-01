@@ -41,6 +41,7 @@ interface CreateNegativeKeywordModalProps {
   currentCampaign: AdsCampaign | null;
   campaigns: AdsCampaign[];
   adGroups: CampaignDetailRow[];
+  onCampaignChange?: (id: string | undefined) => void;
   onCancel: () => void;
   onSubmit: (values: CreateNegativeKeywordValues) => void;
 }
@@ -57,6 +58,7 @@ function CreateNegativeKeywordModal({
   currentCampaign,
   campaigns,
   adGroups,
+  onCampaignChange,
   onCancel,
   onSubmit,
 }: CreateNegativeKeywordModalProps) {
@@ -100,6 +102,7 @@ function CreateNegativeKeywordModal({
   };
 
   const handleCampaignChange = (value: string) => {
+    onCampaignChange?.(value);
     setCampaignId(value);
     setAdGroupId(undefined);
     setManualText("");

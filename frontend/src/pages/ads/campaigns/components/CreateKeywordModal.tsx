@@ -45,6 +45,7 @@ interface CreateKeywordModalProps {
   currentCampaign: AdsCampaign | null;
   campaigns: AdsCampaign[];
   adGroups: CampaignDetailRow[];
+  onCampaignChange?: (id: string | undefined) => void;
   onCancel: () => void;
   onSubmit: (values: CreateKeywordValues) => void;
 }
@@ -97,6 +98,7 @@ function CreateKeywordModal({
   currentCampaign,
   campaigns,
   adGroups,
+  onCampaignChange,
   onCancel,
   onSubmit,
 }: CreateKeywordModalProps) {
@@ -150,6 +152,7 @@ function CreateKeywordModal({
   };
 
   const handleCampaignChange = (value: string) => {
+    onCampaignChange?.(value);
     setCampaignId(value);
     setAdGroupId(undefined);
     setKeywordSearch("");

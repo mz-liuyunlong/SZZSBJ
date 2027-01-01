@@ -16,8 +16,15 @@ export type CampaignDetailTab =
   | "searchTerms";
 
 export interface AdsCampaign {
+  campaignId?: string;
+  advertiserId?: string;
+  storeId?: string;
+  sourceAccount?: string;
+  biddingStrategy?: string;
+  rawStatus?: string;
   id: string;
   account: string;
+  owner?: string;
   name: string;
   type: CampaignType;
   target: string;
@@ -43,6 +50,7 @@ export interface AdsCampaign {
 
 export interface CampaignFilters {
   accounts: string[];
+  owners?: string[];
   datePreset?: CampaignDatePreset;
   dateRange?: [string, string];
   adTypes: CampaignType[];
@@ -52,6 +60,8 @@ export interface CampaignFilters {
 }
 
 export interface CampaignDetailRow {
+  entityId?: string;
+  rawStatus?: string;
   id: string;
   status?: CampaignStatus;
   account?: string;

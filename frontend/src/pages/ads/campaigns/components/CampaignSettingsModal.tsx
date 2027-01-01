@@ -69,22 +69,23 @@ interface CampaignSettingsFormValues {
 
 const toInitialValues = (
   campaign: AdsCampaign | null,
-): CampaignSettingsFormValues => ({
+): Partial<CampaignSettingsFormValues> => ({
   name: campaign?.name ?? "",
-  startDate: campaign?.startDate ? dayjs(campaign.startDate) : dayjs(),
+  startDate: campaign?.startDate && campaign.startDate !== "--" ? dayjs(campaign.startDate) : undefined,
   endDate:
     campaign?.endDate && campaign.endDate !== "--"
       ? dayjs(campaign.endDate)
       : undefined,
-  budgetType: "daily",
-  dailyBudget: campaign?.dailyBudget ?? 0,
-  biddingStrategy: "fixed",
-  placementSearchIngrid: true,
-  placementSearchCarousel: true,
-  placementItemBuybox: true,
-  placementItemCarousel: true,
+  budgetType: campaign?.budgetType === "每日预算" ? "daily" : undefined,
+  dailyBudget: campaign?.dailyBudget ?? undefined,
+  biddingStrategy: campaign?.biddingStrategy === "fixed" || campaign?.biddingStrategy === "dynamic"
+    ? campaign.biddingStrategy : undefined,
+  placementSearchIngrid: undefined,
+  placementSearchCarousel: undefined,
+  placementItemBuybox: undefined,
+  placementItemCarousel: undefined,
   multiplierBuyBox: undefined,
-  multiplierSearchIngrid: 0,
+  multiplierSearchIngrid: undefined,
   multiplierPc: undefined,
   multiplierApp: undefined,
   multiplierMobile: undefined,
